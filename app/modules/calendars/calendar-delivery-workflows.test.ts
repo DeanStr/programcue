@@ -218,6 +218,62 @@ describe("calendar delivery workflows", () => {
     });
   });
 
+  it("does not send a calendar email automatically long after the operation's first attempt", async () => {
+    const { testEnv, queued, sessionId } = await scheduledSpeakerEnvironment();
+    const result = await new CalendarService(testEnv).queueLifecycle(viewer, {
+      sessionId,
+      personId: "person-demo-speaker",
+      method: "REQUEST",
+      provider: "email_ics",
+      idempotencyKey: `calendar-email-window-${crypto.randomUUID()}`,
+    });
+    // An earlier attempt 30 hours ago may have reached the provider, whose
+    // idempotency key no longer absorbs a repeat.
+    await testEnv.DB.prepare(
+      `UPDATE operation_jobs
+          SET first_attempt_at = unixepoch() - ?
+        WHERE id = (
+          SELECT communication.operation_id
+            FROM calendar_invitations invitation
+            JOIN communication_deliveries delivery
+              ON delivery.id = invitation.delivery_id
+            JOIN communications communication
+              ON communication.id = delivery.communication_id
+           WHERE invitation.id = ?
+        )`,
+    )
+      .bind(30 * 3_600, result.invitationId)
+      .run();
+    let providerCalls = 0;
+    const provider = new ResendEmailProvider(
+      "calendar-email-window-key",
+      async () => {
+        providerCalls += 1;
+        return Response.json({ id: "must-not-send-after-the-window" });
+      },
+    );
+
+    await processCalendarSync(queued[0], testEnv, { email: provider });
+
+    expect(providerCalls).toBe(0);
+    await expect(
+      testEnv.DB.prepare(
+        `SELECT invitation.status, delivery.status AS deliveryStatus,
+                delivery.failure_code AS failureCode
+           FROM calendar_invitations invitation
+           JOIN communication_deliveries delivery
+             ON delivery.id = invitation.delivery_id
+          WHERE invitation.id = ?`,
+      )
+        .bind(result.invitationId)
+        .first(),
+    ).resolves.toEqual({
+      status: "failed",
+      deliveryStatus: "failed",
+      failureCode: "EmailRetryWindowExpiredError",
+    });
+  });
+
   it("rejects unsafe durable calendar recipients before calling the provider", async () => {
     const { testEnv, queued, sessionId } = await scheduledSpeakerEnvironment();
     const service = new CalendarService(testEnv);

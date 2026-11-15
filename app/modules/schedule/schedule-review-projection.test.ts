@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   buildScheduleReviewProjection,
-  hashScheduleReviewProjection,
   parseScheduleReviewProjection,
   SCHEDULE_REVIEW_PROJECTION_MAX_BYTES,
   ScheduleReviewProjectionError,
@@ -66,12 +65,8 @@ describe("schedule review projection", () => {
     expect(parseScheduleReviewProjection(serialized)).toEqual(
       JSON.parse(serialized),
     );
-    await expect(hashScheduleReviewProjection(serialized)).resolves.toMatch(
-      /^[0-9a-f]{64}$/u,
-    );
-    expect(await hashScheduleReviewProjection(serialized)).toBe(
-      await hashScheduleReviewProjection(serialized),
-    );
+    await expect(sha256Hex(serialized)).resolves.toMatch(/^[0-9a-f]{64}$/u);
+    expect(await sha256Hex(serialized)).toBe(await sha256Hex(serialized));
   });
 
   it("uses the internal entry id only as a non-serialized sort tie-breaker", () => {

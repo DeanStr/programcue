@@ -9,31 +9,41 @@ import {
   EvaluationStateError,
 } from "./evaluation-errors";
 import { reviewAbstentionSchema } from "./evaluation-schema";
-import { EvaluationServiceFoundation } from "./evaluation-service-foundation.server";
+import {
+  assertViewerEvent,
+  type EvaluationContext,
+  projectCommand,
+} from "./evaluation-service-foundation.server";
 import { reviewableSubmissionSql } from "./evaluation-submission-review-eligibility.server";
 
 type ReviewerActionOrigin = Extract<AuditOrigin, "participant_ui" | "api">;
 
-export class EvaluationReviewAbstentionWorkflow extends EvaluationServiceFoundation {
-  async abstain(viewer: Viewer, input: unknown, origin: ReviewerActionOrigin) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.review.abstain",
-      input,
-      undefined,
-      () => this.abstainD1(viewer, input, origin),
-    );
-  }
+export async function abstain(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ReviewerActionOrigin,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.review.abstain",
+    input,
+    undefined,
+    () => abstainD1(context, viewer, input, origin),
+  );
+}
 
-  protected async abstainD1(
-    viewer: Viewer,
-    input: unknown,
-    origin: ReviewerActionOrigin,
-  ) {
-    await this.assertViewerEvent(viewer);
-    const parsed = reviewAbstentionSchema.parse(input);
-    const assignment = await this.env.DB.prepare(
-      `SELECT assignment.id, assignment.revision,
+async function abstainD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ReviewerActionOrigin,
+) {
+  await assertViewerEvent(context, viewer);
+  const parsed = reviewAbstentionSchema.parse(input);
+  const assignment = await context.env.DB.prepare(
+    `SELECT assignment.id, assignment.revision,
               assignment.round_id AS roundId,
               assignment.submission_id AS submissionId,
               assignment.session_id AS sessionId
@@ -67,35 +77,35 @@ export class EvaluationReviewAbstentionWorkflow extends EvaluationServiceFoundat
             OR (assignment.session_id IS NOT NULL
                 AND session.status NOT IN ('cancelled','archived'))
           )`,
+  )
+    .bind(
+      viewer.organisationId,
+      parsed.assignmentId,
+      viewer.eventId,
+      viewer.personId,
     )
-      .bind(
-        viewer.organisationId,
-        parsed.assignmentId,
-        viewer.eventId,
-        viewer.personId,
-      )
-      .first<{
-        id: string;
-        revision: number;
-        roundId: string;
-        submissionId: string | null;
-        sessionId: string | null;
-      }>();
-    if (!assignment) {
-      throw new EvaluationStateError(
-        "Assignment not found or cannot be returned.",
-      );
-    }
-    const targetId = assignment.submissionId ?? assignment.sessionId;
-    if (!targetId) {
-      throw new Error(`Evaluation assignment ${assignment.id} has no target.`);
-    }
-    const operationId = crypto.randomUUID();
-    const auditEventId = crypto.randomUUID();
-    const note = parsed.note || null;
-    const [returned] = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `UPDATE evaluator_assignments
+    .first<{
+      id: string;
+      revision: number;
+      roundId: string;
+      submissionId: string | null;
+      sessionId: string | null;
+    }>();
+  if (!assignment) {
+    throw new EvaluationStateError(
+      "Assignment not found or cannot be returned.",
+    );
+  }
+  const targetId = assignment.submissionId ?? assignment.sessionId;
+  if (!targetId) {
+    throw new Error(`Evaluation assignment ${assignment.id} has no target.`);
+  }
+  const operationId = crypto.randomUUID();
+  const auditEventId = crypto.randomUUID();
+  const note = parsed.note || null;
+  const [returned] = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `UPDATE evaluator_assignments
             SET status = 'recused', conflict_declared_at = NULL,
                 abstention_reason = ?, abstention_note = ?,
                 abstained_at = unixepoch(), revision = revision + 1,
@@ -132,17 +142,17 @@ export class EvaluationReviewAbstentionWorkflow extends EvaluationServiceFoundat
                    AND active_session.status NOT IN ('cancelled','archived')
               )
             )`,
-      ).bind(
-        parsed.reason,
-        note,
-        operationId,
-        assignment.id,
-        viewer.eventId,
-        viewer.personId,
-        assignment.revision,
-      ),
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (
+    ).bind(
+      parsed.reason,
+      note,
+      operationId,
+      assignment.id,
+      viewer.eventId,
+      viewer.personId,
+      assignment.revision,
+    ),
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (
            id, actor_kind, origin, metadata_version, organisation_id, event_id,
            actor_person_id, action, entity_type, entity_id, correlation_id,
            metadata_json, created_at
@@ -154,27 +164,27 @@ export class EvaluationReviewAbstentionWorkflow extends EvaluationServiceFoundat
              WHERE assignment.id = ? AND assignment.event_id = ?
                AND assignment.last_operation_id = ?
           )`,
-      ).bind(
-        auditEventId,
-        origin,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        assignment.id,
-        operationId,
-        JSON.stringify({
-          reason: parsed.reason,
-          roundId: assignment.roundId,
-          targetType: assignment.submissionId ? "submission" : "session",
-          targetId,
-        }),
-        assignment.id,
-        viewer.eventId,
-        operationId,
-      ),
-      atomicBatchGuardStatement(
-        this.env,
-        `EXISTS (
+    ).bind(
+      auditEventId,
+      origin,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      assignment.id,
+      operationId,
+      JSON.stringify({
+        reason: parsed.reason,
+        roundId: assignment.roundId,
+        targetType: assignment.submissionId ? "submission" : "session",
+        targetId,
+      }),
+      assignment.id,
+      viewer.eventId,
+      operationId,
+    ),
+    atomicBatchGuardStatement(
+      context.env,
+      `EXISTS (
            SELECT 1 FROM evaluator_assignments assignment
             WHERE assignment.id = ? AND assignment.event_id = ?
               AND assignment.last_operation_id = ?
@@ -198,39 +208,38 @@ export class EvaluationReviewAbstentionWorkflow extends EvaluationServiceFoundat
               AND audit.entity_type = 'evaluator_assignment'
               AND audit.entity_id = ? AND audit.correlation_id = ?
          ))`,
-        [
-          assignment.id,
-          viewer.eventId,
-          operationId,
-          assignment.id,
-          viewer.eventId,
-          viewer.personId,
-          assignment.revision + 1,
-          parsed.reason,
-          note,
-          operationId,
-          auditEventId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          origin,
-          assignment.id,
-          operationId,
-        ],
-      ),
-    ]).catch((error: unknown) => {
-      if (isAtomicBatchGuardError(error)) {
-        throw new Error(
-          "The assignment return could not record its complete audit evidence.",
-          { cause: error },
-        );
-      }
-      throw error;
-    });
-    if ((returned.meta.changes ?? 0) !== 1) {
-      throw new EvaluationRevisionConflictError(
-        "This assignment changed before it could be returned.",
+      [
+        assignment.id,
+        viewer.eventId,
+        operationId,
+        assignment.id,
+        viewer.eventId,
+        viewer.personId,
+        assignment.revision + 1,
+        parsed.reason,
+        note,
+        operationId,
+        auditEventId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        origin,
+        assignment.id,
+        operationId,
+      ],
+    ),
+  ]).catch((error: unknown) => {
+    if (isAtomicBatchGuardError(error)) {
+      throw new Error(
+        "The assignment return could not record its complete audit evidence.",
+        { cause: error },
       );
     }
+    throw error;
+  });
+  if ((returned.meta.changes ?? 0) !== 1) {
+    throw new EvaluationRevisionConflictError(
+      "This assignment changed before it could be returned.",
+    );
   }
 }

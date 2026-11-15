@@ -5,10 +5,16 @@ import {
   readBoundedResponseText,
 } from "~/platform/http/read-response";
 import {
+  isTransientHttpStatus,
+  parseRetryAfterSeconds,
+} from "~/platform/operations/provider-retry";
+import { bytesToBase64, bytesToHex } from "~/platform/security/bytes";
+import {
   credentialKeyCandidates,
   RotatingCredentialKeyConfigurationError,
   rotatingCredentialKeyring,
 } from "~/platform/security/rotating-credential-key.server";
+import { sha256Bytes, sha256Hex } from "~/platform/security/sha256";
 import type { CalendarMethod } from "./calendar-schema";
 
 const PROVIDER_REQUEST_TIMEOUT_MS = 20_000;
@@ -56,10 +62,53 @@ export class CalendarProviderRequestError extends Error {
     readonly provider: string,
     readonly status: number,
     message: string,
+    readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = "CalendarProviderRequestError";
   }
+
+  /** HTTP 408, 429 and 5xx responses may succeed on a bounded retry. */
+  get transient() {
+    return isTransientHttpStatus(this.status);
+  }
+}
+
+/**
+ * The request never produced a response: a network failure or a timeout. The
+ * provider may or may not have applied it. Lifecycle writes are safe to repeat
+ * (deterministic Google event ids, Microsoft transaction ids, idempotent
+ * updates and deletes), so the failure is transient.
+ */
+export class CalendarProviderTransportError extends Error {
+  readonly transient = true;
+
+  constructor(
+    readonly provider: string,
+    cause: unknown,
+  ) {
+    super(
+      `${provider} calendar could not be reached: ${cause instanceof Error ? cause.message : String(cause)}`.slice(
+        0,
+        500,
+      ),
+      { cause },
+    );
+    this.name = "CalendarProviderTransportError";
+  }
+}
+
+function transportCheckedFetcher(
+  provider: string,
+  fetcher: typeof fetch,
+): typeof fetch {
+  return async (input, init) => {
+    try {
+      return await fetcher(input, init);
+    } catch (error) {
+      throw new CalendarProviderTransportError(provider, error);
+    }
+  };
 }
 
 export type CalendarOAuthCallbackPhase =
@@ -93,16 +142,6 @@ function assertProviderEventId(value: string, provider: string) {
     );
 }
 
-async function stableProviderToken(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
 async function parseProviderResponse(
   provider: string,
   response: Response,
@@ -125,6 +164,7 @@ async function parseProviderResponse(
       provider,
       response.status,
       `${provider} calendar returned HTTP ${response.status}${body ? `: ${body.slice(0, 500)}` : "."}`,
+      parseRetryAfterSeconds(response.headers.get("retry-after")),
     );
   }
   if (response.status === 204 && existingId)
@@ -162,7 +202,7 @@ export class GoogleCalendarProvider implements DirectCalendarProvider {
     fetcher: typeof fetch = fetch,
     private readonly baseUrl = "https://www.googleapis.com/calendar/v3",
   ) {
-    this.fetcher = (input, init) => fetcher(input, init);
+    this.fetcher = transportCheckedFetcher(this.name, fetcher);
   }
 
   async apply(input: CalendarProviderMutation) {
@@ -198,7 +238,7 @@ export class GoogleCalendarProvider implements DirectCalendarProvider {
     // provider's deleted/tombstoned event.
     const deterministicEventId =
       input.externalEventId ??
-      (await stableProviderToken(`${input.uid}:${input.sequence}`));
+      (await sha256Hex(`${input.uid}:${input.sequence}`));
     const event = {
       summary: input.title,
       description: input.description,
@@ -330,7 +370,7 @@ export class MicrosoftCalendarProvider implements DirectCalendarProvider {
     fetcher: typeof fetch = fetch,
     private readonly baseUrl = "https://graph.microsoft.com/v1.0/me/events",
   ) {
-    this.fetcher = (input, init) => fetcher(input, init);
+    this.fetcher = transportCheckedFetcher(this.name, fetcher);
   }
 
   async apply(input: CalendarProviderMutation) {
@@ -413,7 +453,7 @@ export class MicrosoftCalendarProvider implements DirectCalendarProvider {
         signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
         body: JSON.stringify({
           ...event,
-          transactionId: `programcue-${await stableProviderToken(`${input.uid}:${input.sequence}`)}`,
+          transactionId: `programcue-${await sha256Hex(`${input.uid}:${input.sequence}`)}`,
         }),
       }),
     );
@@ -528,12 +568,6 @@ function base64Bytes(value: string) {
   }
 }
 
-function bytesBase64(value: Uint8Array) {
-  let binary = "";
-  for (const byte of value) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
 async function calendarCredentialKeyring(
   base64Key: string | undefined,
   previousBase64Key?: string,
@@ -570,10 +604,6 @@ export type CalendarCredentialContext = {
 
 const calendarCredentialGenerationSchema = z.string().regex(/^[a-f0-9]{32}$/u);
 
-function bytesHex(bytes: Uint8Array) {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export async function calendarCredentialGeneration(encrypted: string) {
   try {
     const envelope = z
@@ -584,11 +614,7 @@ export async function calendarCredentialGeneration(encrypted: string) {
       .parse(JSON.parse(encrypted));
     return envelope.generation;
   } catch {
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(encrypted),
-    );
-    return bytesHex(new Uint8Array(digest).slice(0, 16));
+    return bytesToHex((await sha256Bytes(encrypted)).slice(0, 16));
   }
 }
 
@@ -616,7 +642,8 @@ export async function encryptCalendarCredentials(
 ) {
   const credentials = calendarCredentialsSchema.parse(input);
   const generation = calendarCredentialGenerationSchema.parse(
-    preservedGeneration ?? bytesHex(crypto.getRandomValues(new Uint8Array(16))),
+    preservedGeneration ??
+      bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
   );
   const { active } = await calendarCredentialKeyring(base64Key);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -633,8 +660,8 @@ export async function encryptCalendarCredentials(
     version: 2,
     keyId: active.id,
     generation,
-    iv: bytesBase64(iv),
-    ciphertext: bytesBase64(new Uint8Array(ciphertext)),
+    iv: bytesToBase64(iv),
+    ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
   });
 }
 

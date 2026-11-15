@@ -1,5 +1,5 @@
 import { z } from "zod";
-
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   AcceleventsProvider,
   acceleventsCredentialsSchema,
@@ -9,8 +9,8 @@ import {
   acceleventsTrackPayloadSchema,
 } from "../../app/modules/integrations/accelevents-provider.server";
 import { acceleventsRunItemDiffSchema } from "../../app/modules/integrations/accelevents-run-contract";
-import { decryptIntegrationCredentials } from "../../app/modules/integrations/integration-credentials.server";
 import { integrationRunMessageSchema } from "../../app/modules/integrations/integration-service.server";
+import { decryptIntegrationCredentials } from "../../app/platform/security/integration-credentials.server";
 import {
   assertOperationClaim,
   errorDetails,
@@ -100,15 +100,9 @@ async function stableMappingId(
   entityType: string,
   entityId: string,
 ) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(
-      `${connectionId}\u0000${entityType}\u0000${entityId}`,
-    ),
+  const hash = await sha256Hex(
+    `${connectionId}\u0000${entityType}\u0000${entityId}`,
   );
-  const hash = Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
   return `accelevents:${hash}`;
 }
 

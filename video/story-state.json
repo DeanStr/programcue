@@ -324,7 +324,7 @@
       "id": "ai-result-feedback",
       "checks": [
         {
-          "path": "app/modules/ai/assistant-result-panel.tsx",
+          "path": "app/components/assistant-result-panel.tsx",
           "contains": [
             "Was this AI result useful?",
             "Helpful",

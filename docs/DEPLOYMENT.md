@@ -111,15 +111,43 @@ the single ordered entry point:
 npm run deploy
 ```
 
-The command runs the complete release gate once and retains that build. Before
-any remote mutation it requires a clean checkout, configuration and secret
-preflights, D1 integrity, the immutable deployed migration baseline and an
-applied ledger that is an exact prefix of the local migration order. It then
-applies migrations, requires the exact remote ledger and deployed schema,
-deploys the unchanged tested artifact with the checkout's full Git revision and
-confirms production health reports that revision. The protected release
-workflow invokes this same entry point. Lower-level `deploy:*` commands are not
-a substitute for the ordinary release command.
+The command first requires every migration to be frozen in
+`scripts/migration-manifest.json` (`npm run db:migrations:freeze`, then
+commit), then runs the complete release gate once and retains that build.
+Before any remote mutation it requires a clean checkout, configuration and
+secret preflights, D1 integrity, unchanged frozen migrations and an applied
+ledger that is an exact prefix of the frozen order.
+
+With nothing pending it validates the schema and deploys. Otherwise it lists
+the pending migrations, deploys the tested build with `MAINTENANCE_MODE=true`
+(HTTP 503; Queue and cron work paused), waits for maintenance health and
+drains, prints the pre-migration D1 Time Travel bookmark, migrates, requires
+the exact schema and redeploys the same build with maintenance off; the smoke
+check then confirms the live revision. Expect seven to ten minutes of downtime
+for a migration release, and avoid 02:17 UTC, when the daily backup would be
+skipped (`d1-backup-skipped`; take a manual backup afterwards).
+
+The drain waits 330 seconds, because an active Durable Object can keep the
+previous release's code for up to 300 seconds, then polls production until
+three consecutive checks find no Queue operation holding an unexpired claim
+lease. If Queue work is still running after 15 more minutes the release stops
+in maintenance without migrating; rerun it. The drain is evidence that the
+previous release has stopped, not proof, so a migration must never break the
+previous release's code: drop, rename or repurpose an object only in a release
+after the one that stopped using it.
+
+Queue messages are acknowledged unprocessed during maintenance. Their D1
+operations are re-dispatched by stalled-operation recovery, so expect
+`stalled-operation-redispatched` logs within about 15 minutes after the window
+ends. The dead-letter queue is a forensic copy only.
+
+After a failure production stays in maintenance and the error names the
+recovery: rerun the release from the same commit; fix forward a migration that
+is not yet in the remote ledger; or restore the printed bookmark and then
+`npx wrangler rollback`. Never roll the Worker back past an applied migration
+without restoring the database first. The protected release workflow invokes
+this same entry point. Lower-level `deploy:*` commands are not a substitute
+for the ordinary release command.
 
 The manually dispatched [Production release workflow](../.github/workflows/release.yml)
 uses this same entry point. Configure repository branch protection to require

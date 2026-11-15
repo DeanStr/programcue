@@ -5,9 +5,8 @@ import {
 } from "~/platform/http/read-body";
 import { requestCorrelationId } from "~/platform/observability/request-correlation";
 import { mayExposeInternalErrors } from "~/platform/runtime-environment.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { API_KEY_SCOPES, type ApiKeyScope } from "./api-key-service.server";
-
-const encoder = new TextEncoder();
 
 export class ApiError extends Error {
   constructor(
@@ -93,13 +92,6 @@ export function apiFailure(
   );
 }
 
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 export function requireIdempotencyKey(request: Request) {
   const key = request.headers.get("idempotency-key")?.trim() ?? "";
   if (!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) {
@@ -113,7 +105,7 @@ export function requireIdempotencyKey(request: Request) {
 }
 
 export function apiRequestHash(value: unknown) {
-  return sha256(JSON.stringify(value));
+  return sha256Hex(JSON.stringify(value));
 }
 
 const scopesSchema = z.array(z.enum(API_KEY_SCOPES)).max(API_KEY_SCOPES.length);
@@ -125,6 +117,13 @@ export function requireApiMethod(request: Request, method: "POST") {
       "METHOD_NOT_ALLOWED",
       `This endpoint requires ${method}`,
     );
+  }
+}
+
+/** Rejects cookie-authenticated API mutations unless Origin exactly matches. */
+export function requireSameOrigin(request: Request, message: string) {
+  if (request.headers.get("origin") !== new URL(request.url).origin) {
+    throw new ApiError(403, "SAME_ORIGIN_REQUIRED", message);
   }
 }
 
@@ -150,7 +149,7 @@ export async function requireApiKey(
       "Bearer API key authentication is required",
     );
 
-  const keyHash = await sha256(token);
+  const keyHash = await sha256Hex(token);
   const key = await env.DB.prepare(
     `
     SELECT id, organisation_id AS organisationId, event_id AS eventId,

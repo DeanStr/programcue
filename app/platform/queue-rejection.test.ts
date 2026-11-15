@@ -96,6 +96,7 @@ describe("unsupported Queue messages", () => {
 
     const exhausted = await createOperation();
     const exhaustedRetry = vi.fn();
+    const exhaustedAck = vi.fn();
     await handleProgramCueQueueMessage(
       {
         id: "pre-claim-exhausted",
@@ -103,11 +104,14 @@ describe("unsupported Queue messages", () => {
         attempts: PROGRAM_CUE_QUEUE_MAX_ATTEMPTS,
         body: exhausted,
         retry: exhaustedRetry,
-        ack: vi.fn(),
+        ack: exhaustedAck,
       } satisfies Message,
       failNextPrepare(testEnv),
     );
-    expect(exhaustedRetry).toHaveBeenCalledOnce();
+    // The final failure is recorded in D1, so the message is acknowledged
+    // rather than dead-lettered.
+    expect(exhaustedRetry).not.toHaveBeenCalled();
+    expect(exhaustedAck).toHaveBeenCalledOnce();
     await expect(
       env.DB.prepare(
         `SELECT status, progress_failed AS progressFailed,

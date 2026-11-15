@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { optionalCredentialFreeHttpsUrlSchema } from "~/modules/events/https-url";
+import { optionalCredentialFreeHttpsUrlSchema } from "~/lib/https-url";
 import { restrictedMarkdownLink } from "./restricted-markdown";
 
 export const PUBLIC_SITE_SECTION_TYPES = [
@@ -31,6 +31,15 @@ export const PUBLIC_EVENT_NAVIGATION_LABELS = {
 
 export type PublicSiteSectionType = (typeof PUBLIC_SITE_SECTION_TYPES)[number];
 export type PublicSitePageType = (typeof PUBLIC_SITE_PAGE_TYPES)[number];
+
+export const publicSiteSectionLabels: Record<PublicSiteSectionType, string> = {
+  introduction: "Event introduction",
+  featured_speakers: "Featured speakers",
+  featured_sessions: "Featured sessions",
+  statistics: "Programme statistics",
+  venue: "Venue and map",
+  faq: "Frequently asked questions",
+};
 
 const boundedText = (maximum: number, message: string) =>
   z.string().trim().max(maximum, message);

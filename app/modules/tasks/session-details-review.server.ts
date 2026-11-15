@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { sessionFormatLabelSql } from "~/modules/events/event-configuration";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 
 export const SESSION_DETAILS_REVIEW_PRESET = "session_details_review_v1";
 export const SESSION_DETAILS_REVIEW_TEMPLATE_INTENT =
@@ -97,13 +98,7 @@ export async function sessionDetailsFingerprint(
     fields.trackId,
     fields.trackName,
   ]);
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(canonical),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(canonical);
 }
 
 export async function loadParticipantSessionDetailsReview(

@@ -5,6 +5,7 @@ import {
   atomicBatchGuardStatement,
   isAtomicBatchGuardError,
 } from "~/platform/database/atomic-batch-guard.server";
+import { assertNotEvaluationCredentialActor } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import {
   type WebhookEndpointListItem,
   WebhookEndpointService,
@@ -775,6 +776,7 @@ export class WebhookService {
     endpointId: string,
     suppliedIdempotencyKey: string = crypto.randomUUID(),
   ) {
+    assertNotEvaluationCredentialActor(viewer);
     const idempotencyKey = `webhook-test:${endpointId}:${suppliedIdempotencyKey}`;
     const existing = await this.env.DB.prepare(
       `SELECT delivery.id AS deliveryId, item.operation_id AS operationId,

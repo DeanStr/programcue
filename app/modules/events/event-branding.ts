@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { optionalCredentialFreeHttpsUrlSchema } from "./https-url";
+import { optionalCredentialFreeHttpsUrlSchema } from "~/lib/https-url";
 
 export const eventBrandAssetKindSchema = z.enum(["logo", "banner"]);
 export type EventBrandAssetKind = z.infer<typeof eventBrandAssetKindSchema>;

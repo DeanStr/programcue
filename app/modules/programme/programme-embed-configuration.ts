@@ -1,4 +1,4 @@
-import { eventLocalCalendarDate } from "~/modules/schedule/schedule-time";
+import { eventLocalCalendarDate } from "~/lib/schedule-time";
 
 export const PROGRAMME_EMBED_CONTROLS = [
   "search",

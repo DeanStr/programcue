@@ -1,20 +1,33 @@
+import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 
-export abstract class ResourceServiceBase {
-  constructor(protected readonly env: CloudflareEnvironment) {}
+export type ResourceContext = {
+  env: CloudflareEnvironment;
+  airtable: AirtableProviderBoundary;
+};
 
-  protected async assertEvent(viewer: Viewer) {
-    const row = await this.env.DB.prepare(
-      "SELECT 1 FROM events WHERE id = ? AND organisation_id = ?",
-    )
-      .bind(viewer.eventId, viewer.organisationId)
-      .first();
-    if (!row)
-      throw new Response("This event could not be found.", { status: 404 });
-  }
+export function createResourceContext(
+  env: CloudflareEnvironment,
+  dependencies: { airtable?: AirtableProviderBoundary } = {},
+): ResourceContext {
+  return {
+    env,
+    airtable: dependencies.airtable ?? new AirtableProviderBoundary(env),
+  };
+}
 
-  protected pageSelect() {
-    return `
+export async function assertEvent(context: ResourceContext, viewer: Viewer) {
+  const row = await context.env.DB.prepare(
+    "SELECT 1 FROM events WHERE id = ? AND organisation_id = ?",
+  )
+    .bind(viewer.eventId, viewer.organisationId)
+    .first();
+  if (!row)
+    throw new Response("This event could not be found.", { status: 404 });
+}
+
+export function pageSelect() {
+  return `
       SELECT rp.id, rp.status,
              rv.title AS title,
              rv.slug AS slug,
@@ -32,5 +45,4 @@ export abstract class ResourceServiceBase {
                     candidate.version_number DESC LIMIT 1
         )
     `;
-  }
 }

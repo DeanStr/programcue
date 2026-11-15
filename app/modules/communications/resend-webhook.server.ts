@@ -1,3 +1,5 @@
+import { constantTimeEqual } from "~/platform/security/bytes";
+
 export class WebhookVerificationError extends Error {
   constructor(message: string) {
     super(message);
@@ -23,14 +25,6 @@ function base64Bytes(value: string) {
       "The webhook secret or signature is not valid base64.",
     );
   }
-}
-
-function constantTimeEqual(left: Uint8Array, right: Uint8Array) {
-  if (left.byteLength !== right.byteLength) return false;
-  let different = 0;
-  for (let index = 0; index < left.byteLength; index += 1)
-    different |= left[index] ^ right[index];
-  return different === 0;
 }
 
 export async function verifyResendWebhook({

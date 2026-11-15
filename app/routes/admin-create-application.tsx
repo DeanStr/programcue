@@ -1,7 +1,6 @@
 import { data, Link, redirect, useActionData } from "react-router";
 import { SubmissionService } from "~/modules/submissions/submission-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import type { Route } from "./+types/admin-create-application";
 import {
   adminCreationFailure,
@@ -16,22 +15,11 @@ export const meta: Route.MetaFunction = () => [
   { title: "Create application record · Program Cue" },
 ];
 
-async function viewerFor(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  return {
-    env,
-    viewer: await requireCurrentEventRole(request, env, [
-      "owner",
-      "administrator",
-    ]),
-  };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new SubmissionService(env);
   const [routingTeams, routingTracks, sessionFormats] = await Promise.all([
     service.listRoutingTeams(viewer),
@@ -53,7 +41,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       headers: { allow: "POST" },
     });
   }
-  const { env, viewer } = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const formData = await request.formData();
   if (formData.get("_intent") !== "create_manual_application") {
     throw new Response("Unsupported application-record action", {

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { ButtonAnchor, ButtonLink } from "~/components/ui/button";
-import { eventBoundaryCalendarDate } from "~/modules/schedule/schedule-time";
+import { eventBoundaryCalendarDate } from "~/lib/schedule-time";
 import {
   formFieldsInDisplayOrder,
   type StoredSubmissionFormSchema,

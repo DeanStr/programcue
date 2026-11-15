@@ -511,6 +511,8 @@ export class OperationService {
       UPDATE operation_jobs
          SET status = 'queued', last_error = NULL,
              claim_token = NULL, claim_expires_at = NULL,
+             recovery_dispatch_count = 0, next_attempt_at = NULL,
+             first_attempt_at = NULL,
              content_zip_storage_cleaned_at = CASE
                WHEN type = 'content.zip.export' THEN NULL
                ELSE content_zip_storage_cleaned_at

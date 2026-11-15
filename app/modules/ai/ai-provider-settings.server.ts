@@ -1,7 +1,8 @@
 import { z } from "zod";
 
-import { isCredentialFreeHttpsUrl } from "~/modules/events/https-url";
+import { isCredentialFreeHttpsUrl } from "~/lib/https-url";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { WORKERS_AI_MODEL } from "./workers-ai-provider.server";
 
 export const aiProviderKeys = ["workers_ai", "openai", "anthropic"] as const;
@@ -68,19 +69,13 @@ export async function aiProviderConfirmation(
         ).href;
   const destination =
     provider === "workers_ai" ? endpoint : new URL(endpoint).origin;
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(
-      JSON.stringify([provider, model, revision, endpoint]),
-    ),
-  );
   return {
     providerLabel: aiProviderLabels[provider],
     model,
     destination,
-    configuration: Array.from(new Uint8Array(digest), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join(""),
+    configuration: await sha256Hex(
+      JSON.stringify([provider, model, revision, endpoint]),
+    ),
   };
 }
 
@@ -201,6 +196,15 @@ export class AiProviderSettingsService {
   async save(viewer: Viewer, raw: unknown) {
     assertOrganisationOwner(viewer);
     const input = settingsInputSchema.parse(raw);
+    // Evaluation sessions share one access code and are not attributable to a
+    // person, so they cannot move the organisation onto the installation's
+    // paid external provider keys.
+    if (viewer.evaluation === true && input.provider !== "workers_ai") {
+      throw new Response(
+        "Evaluation sessions can use only the Workers AI provider.",
+        { status: 403 },
+      );
+    }
     const operationId = `assistant-provider-settings:${crypto.randomUUID()}`;
     const nextRevision = input.revision + 1;
     const mutation =

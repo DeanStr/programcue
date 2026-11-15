@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
-import type { ContextualAiResult } from "./ai-types";
+import type { ContextualAiResult } from "~/modules/ai/ai-types";
 import { ContextualAiResultPanel } from "./assistant-result-panel";
 
 const attribution = {

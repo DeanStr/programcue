@@ -21,27 +21,18 @@ import {
   SessionSpeakerService,
   SessionSpeakerStateError,
 } from "~/modules/speakers/session-speaker-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import type { Viewer } from "~/platform/auth/authorize.server";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import { recordRouteChange } from "~/platform/realtime/route-realtime.server";
 import type { Route } from "./+types/admin-content-session";
 
 export const handle = adminRecordBreadcrumbHandle(["current", "title"]);
 
-async function administrator(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  return { env, viewer };
-}
-
 export async function loader({ request, context, params }: Route.LoaderArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const historyCursor = new URL(request.url).searchParams.get("history");
   try {
     const [content, customFields, speakers] = await Promise.all([
@@ -72,7 +63,10 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       headers: { allow: "POST" },
     });
   }
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
   const service = new ContentManagementService(env);
@@ -174,7 +168,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
 
 async function sessionSpeakerAction(
   env: CloudflareEnvironment,
-  viewer: Awaited<ReturnType<typeof administrator>>["viewer"],
+  viewer: Viewer,
   sessionId: string,
   form: FormData,
 ) {

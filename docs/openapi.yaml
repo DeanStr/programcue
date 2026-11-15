@@ -466,6 +466,9 @@ paths:
         instead of disclosing rotated credentials. Creating or rotating webhook
         credentials additionally requires a session created within the last
         fifteen minutes; stale sessions receive RECENT_AUTHENTICATION_REQUIRED.
+        Production-evaluation sessions cannot satisfy that requirement and
+        receive EVALUATION_CREDENTIALS_UNAVAILABLE for every webhook-endpoints
+        command and for integration-connections connect.
       security: [{ sessionAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/EventId"

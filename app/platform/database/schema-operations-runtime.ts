@@ -54,6 +54,11 @@ export const operationJobs = sqliteTable(
     claimToken: text("claim_token"),
     claimExpiresAt: integer("claim_expires_at"),
     dispatchedAt: integer("dispatched_at"),
+    recoveryDispatchCount: integer("recovery_dispatch_count")
+      .notNull()
+      .default(0),
+    nextAttemptAt: integer("next_attempt_at"),
+    firstAttemptAt: integer("first_attempt_at"),
     startedAt: integer("started_at"),
     completedAt: integer("completed_at"),
     contentZipStorageCleanedAt: integer("content_zip_storage_cleaned_at"),

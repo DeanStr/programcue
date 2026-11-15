@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { ScheduleService } from "~/modules/schedule/schedule-service.server";
 import {
   approveScheduledTestContent,
@@ -7,7 +8,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer as viewer,
 } from "~/modules/schedule/schedule-service-test-fixture";
-import { eventLocalTimeEpoch } from "~/modules/schedule/schedule-time";
 import { unavailableDirectSessionSpeakerEmails } from "~/modules/speakers/speaker-invitation.server";
 import { SpeakerService } from "~/modules/speakers/speaker-service.server";
 import { SubmissionService } from "./submission-service.server";
@@ -240,5 +240,22 @@ describe("invited-speaker session preparation", () => {
         speakers: [{ name: "Unrelated", email }],
       }),
     ).rejects.toThrow(/wait for acceptance/);
+  });
+
+  it("checks a 120-email speaker list within D1's bound-parameter limit", async () => {
+    const record = await prospect();
+    const unknownEmails = Array.from(
+      { length: 119 },
+      (_, index) =>
+        `unknown-speaker-${index}-${crypto.randomUUID()}@example.com`,
+    );
+    expect(
+      await unavailableDirectSessionSpeakerEmails({
+        env: scheduleTestEnv,
+        organisationId: viewer.organisationId,
+        eventId: "other-event",
+        emails: [record.email.toUpperCase(), ...unknownEmails],
+      }),
+    ).toEqual([record.email.toLowerCase()]);
   });
 });

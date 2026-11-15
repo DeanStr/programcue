@@ -19,6 +19,7 @@ import {
   requireApiKey,
   requireApiMethod,
   requireIdempotencyKey,
+  requireSameOrigin,
 } from "./api.server";
 
 afterEach(() => vi.restoreAllMocks());
@@ -172,6 +173,32 @@ describe("API method boundaries", () => {
         ),
       ).toThrowError(
         expect.objectContaining({ status: 405, code: "METHOD_NOT_ALLOWED" }),
+      );
+    }
+  });
+
+  it("requires an exact same-origin Origin header for browser API mutations", () => {
+    const request = (origin?: string) =>
+      new Request("https://example.test/api/command", {
+        method: "POST",
+        headers: origin ? { origin } : {},
+      });
+    expect(() =>
+      requireSameOrigin(request("https://example.test"), "Same origin only"),
+    ).not.toThrow();
+    for (const origin of [
+      undefined,
+      "https://evil.test",
+      "http://example.test",
+    ]) {
+      expect(() =>
+        requireSameOrigin(request(origin), "Same origin only"),
+      ).toThrowError(
+        expect.objectContaining({
+          status: 403,
+          code: "SAME_ORIGIN_REQUIRED",
+          message: "Same origin only",
+        }),
       );
     }
   });

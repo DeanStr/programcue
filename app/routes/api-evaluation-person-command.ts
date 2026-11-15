@@ -6,6 +6,7 @@ import {
   apiSuccess,
   correlationId,
   readJson,
+  requireSameOrigin,
 } from "~/platform/api/api.server";
 import { evaluationApiError } from "~/platform/api/api-evaluation-commands.server";
 import { requireEventRole } from "~/platform/auth/authorize.server";
@@ -80,16 +81,6 @@ const reopenSchema = z
   })
   .strict();
 
-function requireSameOrigin(request: Request) {
-  if (request.headers.get("origin") !== new URL(request.url).origin) {
-    throw new ApiError(
-      403,
-      "SAME_ORIGIN_REQUIRED",
-      "Authenticated-person evaluation commands require an exact same-origin request",
-    );
-  }
-}
-
 async function recordPersonChange(
   env: CloudflareEnvironment,
   viewer: Awaited<ReturnType<typeof requireEventRole>>,
@@ -134,7 +125,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
         "Evaluation person commands require POST",
       );
     }
-    requireSameOrigin(request);
+    requireSameOrigin(
+      request,
+      "Authenticated-person evaluation commands require an exact same-origin request",
+    );
     if (!params.eventId) {
       throw new ApiError(404, "EVENT_NOT_FOUND", "Event not found");
     }

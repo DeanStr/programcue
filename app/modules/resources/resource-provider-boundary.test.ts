@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { ResourceAuthoringService } from "./resource-authoring-service.server";
-import { ResourceParticipantService } from "./resource-participant-service.server";
+import { acknowledge } from "./resource-participant-service.server";
+import { createResourceContext } from "./resource-service-base.server";
 
 const admin: Viewer = {
   personId: "person-demo-admin",
@@ -44,9 +45,15 @@ describe("resource Airtable authority", () => {
       }).publish(admin, "resource-id", 1),
     ).rejects.toBe(unavailable);
     await expect(
-      new ResourceParticipantService(env as unknown as CloudflareEnvironment, {
-        airtable,
-      }).acknowledge(speaker, "resource-id", "version-id", null),
+      acknowledge(
+        createResourceContext(env as unknown as CloudflareEnvironment, {
+          airtable,
+        }),
+        speaker,
+        "resource-id",
+        "version-id",
+        null,
+      ),
     ).rejects.toBe(unavailable);
     expect(executeIdempotent).toHaveBeenCalledTimes(2);
     expect(executeIdempotent.mock.calls.map((call) => call[1])).toEqual([

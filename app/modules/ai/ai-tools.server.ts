@@ -1,4 +1,5 @@
-import { AiProposalToolExecutor } from "./ai-proposal-tool-executor.server";
+import { createAiProposalExecutorContext } from "./ai-proposal-executor-foundation.server";
+import { executeProposalTool } from "./ai-proposal-tool-executor.server";
 
 export { prepareReminderSendProposal } from "./ai-proposal-tool-executor.server";
 
@@ -106,12 +107,16 @@ export class AiToolExecutor {
       case "propose_schedule_publication":
       case "propose_accelevents_run":
       case "propose_task":
-        return new AiProposalToolExecutor(
-          this.env,
-          this.viewer,
-          this.runId,
-          this.model,
-        ).execute(name, encodedArguments);
+        return executeProposalTool(
+          createAiProposalExecutorContext(
+            this.env,
+            this.viewer,
+            this.runId,
+            this.model,
+          ),
+          name,
+          encodedArguments,
+        );
     }
     throw new AiToolPermissionError(`Tool ${name} is not allow-listed.`);
   }

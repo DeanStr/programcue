@@ -1,12 +1,31 @@
 import { z } from "zod";
 import {
+  isCredentialFreeHttpsUrl,
+  optionalCredentialFreeHttpsUrlSchema,
+} from "~/lib/https-url";
+import {
   type EventFilePolicy,
   eventFilePolicySchema,
 } from "~/modules/files/file-policy";
-import {
-  isCredentialFreeHttpsUrl,
-  optionalCredentialFreeHttpsUrlSchema,
-} from "./https-url";
+
+// Event start and end dates are stored as UTC day boundaries in epoch seconds.
+export function startOfDayEpoch(date: string) {
+  return Math.floor(Date.parse(`${date}T00:00:00Z`) / 1_000);
+}
+
+export function endOfDayEpoch(date: string) {
+  return Math.floor(Date.parse(`${date}T23:59:59Z`) / 1_000);
+}
+
+export function dateFromEpoch(epoch: number) {
+  return new Date(epoch * 1_000).toISOString().slice(0, 10);
+}
+
+export function nextYearDate(value: string) {
+  const parsed = new Date(`${value}T12:00:00Z`);
+  parsed.setUTCFullYear(parsed.getUTCFullYear() + 1);
+  return parsed.toISOString().slice(0, 10);
+}
 
 export function isSupportedIanaTimezone(value: string) {
   try {

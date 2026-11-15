@@ -9,7 +9,10 @@ import {
   WORKERS_AI_MODEL,
   WorkersAiProvider,
 } from "./ai-provider.server";
-import { AI_PROVIDER_RESPONSE_MAX_BYTES } from "./openai-responses-provider.server";
+import {
+  AI_PROVIDER_RESPONSE_MAX_BYTES,
+  AiProviderError,
+} from "./openai-responses-provider.server";
 
 const admin: Viewer = {
   personId: "person-demo-admin",
@@ -116,6 +119,24 @@ describe("organisation AI provider boundary", () => {
       model: WORKERS_AI_MODEL,
       revision: 2,
     });
+  });
+
+  it("refuses an external provider for an evaluation session", async () => {
+    const settings = new AiProviderSettingsService(
+      env as unknown as CloudflareEnvironment,
+    );
+    const before = await settings.getSelection(owner.organisationId);
+    const refusal = await settings
+      .save(
+        { ...owner, evaluation: true },
+        { provider: "openai", model: "gpt-5", revision: before?.revision ?? 0 },
+      )
+      .catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(Response);
+    expect((refusal as Response).status).toBe(403);
+    await expect(settings.getSelection(owner.organisationId)).resolves.toEqual(
+      before,
+    );
   });
 
   it("rolls back the provider CAS when its audit cannot commit", async () => {
@@ -655,6 +676,7 @@ describe("organisation AI provider boundary", () => {
       'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Anthropic "}}',
       'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"stream"}}',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}',
       'event: message_stop\ndata: {"type":"message_stop"}',
       "",
     ].join("\n\n");
@@ -683,6 +705,125 @@ describe("organisation AI provider boundary", () => {
       output_text: "Anthropic stream",
     });
     expect(providerResponse.body?.locked).toBe(false);
+  });
+
+  it.each([
+    ["max_tokens", "Partial answer that was cut"],
+    ["refusal", "I can't help with"],
+  ])(
+    "rejects an Anthropic message that stopped for %s instead of accepting partial text",
+    async (stopReason, partialText) => {
+      const provider = new AnthropicMessagesProvider(
+        { apiKey: "test-anthropic-key-with-more-than-twenty-characters" },
+        "claude-sonnet-4-6",
+        vi.fn<typeof fetch>().mockResolvedValue(
+          providerJson({
+            id: `msg-${stopReason}`,
+            model: "claude-sonnet-4-6",
+            content: [{ type: "text", text: partialText }],
+            stop_reason: stopReason,
+            usage: {
+              input_tokens: 10,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+              output_tokens: 4_000,
+            },
+          }),
+        ),
+      );
+      const failure = await provider
+        .create({
+          instructions: "Answer concisely.",
+          input: "Explain readiness.",
+          safetyIdentifier: "pc_test",
+        })
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(AiProviderError);
+      expect(failure).toMatchObject({
+        message: `Anthropic response ended with ${stopReason}; no result was accepted.`,
+        response: {
+          id: `msg-${stopReason}`,
+          status: "incomplete",
+          incomplete_details: { reason: stopReason },
+          output: [],
+          usage: { output_tokens: 4_000 },
+        },
+      });
+      expect(
+        (failure as AiProviderError).response?.output_text,
+      ).toBeUndefined();
+    },
+  );
+
+  it.each(["max_tokens", "refusal"])(
+    "rejects a streamed Anthropic message whose final stop reason is %s",
+    async (stopReason) => {
+      const body = [
+        'data: {"type":"message_start","message":{"id":"msg-stream-stop","model":"claude-sonnet-4-6"}}',
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Partial"}}',
+        'data: {"type":"content_block_stop","index":0}',
+        `data: {"type":"message_delta","delta":{"stop_reason":"${stopReason}"},"usage":{"output_tokens":7}}`,
+        'data: {"type":"message_stop"}',
+        "",
+      ].join("\n\n");
+      const failure = await new AnthropicMessagesProvider(
+        { apiKey: "test-anthropic-key-with-more-than-twenty-characters" },
+        "claude-sonnet-4-6",
+        vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(body, {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        ),
+      )
+        .create({
+          instructions: "Answer concisely.",
+          input: "Stream a result.",
+          safetyIdentifier: "pc_test",
+          onTextDelta: () => {},
+        })
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(AiProviderError);
+      expect(failure).toMatchObject({
+        message: `Anthropic response ended with ${stopReason}; no result was accepted.`,
+        response: {
+          id: "msg-stream-stop",
+          status: "incomplete",
+          incomplete_details: { reason: stopReason },
+          usage: { output_tokens: 7 },
+        },
+      });
+      expect(
+        (failure as AiProviderError).response?.usage_is_partial,
+      ).toBeUndefined();
+    },
+  );
+
+  it("rejects an Anthropic stream that ends without a stop reason", async () => {
+    const body = [
+      'data: {"type":"message_start","message":{"id":"msg-no-stop","model":"claude-sonnet-4-6"}}',
+      'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Text"}}',
+      'data: {"type":"message_stop"}',
+      "",
+    ].join("\n\n");
+    await expect(
+      new AnthropicMessagesProvider(
+        { apiKey: "test-anthropic-key-with-more-than-twenty-characters" },
+        "claude-sonnet-4-6",
+        vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(body, {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        ),
+      ).create({
+        instructions: "Answer concisely.",
+        input: "Stream a result.",
+        safetyIdentifier: "pc_test",
+        onTextDelta: () => {},
+      }),
+    ).rejects.toThrow(
+      "Anthropic response ended with no stop reason; no result was accepted.",
+    );
   });
 
   it("cancels and unlocks a rejected Anthropic stream", async () => {

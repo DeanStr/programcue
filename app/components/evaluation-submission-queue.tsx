@@ -10,8 +10,8 @@ import { useConfirm } from "~/components/ui/confirm-dialog";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { EventDateTime } from "~/components/ui/event-date-time";
 import { EmptyState } from "~/components/ui/states";
-import { statusPresentation } from "~/components/ui/status-presentation";
 import { shortReference } from "~/lib/short-reference";
+import { statusPresentation } from "~/lib/status-presentation";
 import { availableEvaluationAssignmentTargets } from "~/modules/evaluations/evaluation-assignment-availability";
 
 export function EvaluationSubmissionQueue() {

@@ -234,16 +234,6 @@ export function candidateBindings(viewer: Viewer) {
   return participantIdBindings(viewer.eventId);
 }
 
-export async function sha256Hex(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 export function completionId(eventId: string) {
   return `${RETENTION_COMPLETION_PREFIX}${eventId}`;
 }
@@ -317,14 +307,19 @@ export function mapStatement(
   );
 }
 
-export abstract class ParticipantRetentionFoundation {
-  protected readonly airtable: AirtableProviderBoundary;
-  protected projectionDepth = 0;
-  constructor(
-    protected readonly env: CloudflareEnvironment,
-    dependencies: { airtable?: AirtableProviderBoundary } = {},
-  ) {
-    this.airtable =
-      dependencies.airtable ?? new AirtableProviderBoundary(this.env);
-  }
+export type ParticipantRetentionContext = {
+  env: CloudflareEnvironment;
+  airtable: AirtableProviderBoundary;
+  projectionDepth: number;
+};
+
+export function createParticipantRetentionContext(
+  env: CloudflareEnvironment,
+  dependencies: { airtable?: AirtableProviderBoundary } = {},
+): ParticipantRetentionContext {
+  return {
+    env,
+    airtable: dependencies.airtable ?? new AirtableProviderBoundary(env),
+    projectionDepth: 0,
+  };
 }

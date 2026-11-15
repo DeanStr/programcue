@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
+import { eventLocalCalendarDate } from "~/lib/schedule-time";
 import { publicProgrammeSurfacePath } from "~/modules/programme/programme-presentation";
 import {
   clearedPublicProgrammeFacetMessage,
   clearUnavailablePublicProgrammeFacets,
 } from "~/modules/programme/public-programme-filter-state";
-import { eventLocalCalendarDate } from "~/modules/schedule/schedule-time";
 import {
   distinctSorted,
   formatDay,

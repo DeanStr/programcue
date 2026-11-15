@@ -1,6 +1,10 @@
 import { env } from "cloudflare:test";
 import { RouterContextProvider } from "react-router";
 import { beforeEach, describe, expect, it } from "vitest";
+import {
+  eventLocalExclusiveEndEpoch,
+  eventLocalTimeEpoch,
+} from "~/lib/schedule-time";
 import { PublicProgrammeService } from "~/modules/programme/public-programme-service.server";
 import { ScheduleService } from "~/modules/schedule/schedule-service.server";
 import {
@@ -9,10 +13,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer as viewer,
 } from "~/modules/schedule/schedule-service-test-fixture";
-import {
-  eventLocalExclusiveEndEpoch,
-  eventLocalTimeEpoch,
-} from "~/modules/schedule/schedule-time";
 import { ensureDemoSubmissionForm } from "~/modules/submissions/demo-submissions.server";
 import { cloudflareContext } from "~/platform/cloudflare-context";
 import { loader as publicProgrammePageLoader } from "~/routes/public-programme";

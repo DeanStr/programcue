@@ -14,7 +14,6 @@ import {
 import {
   ApplicantSessionService,
   evaluationApplicantSessionContext,
-  hashApplicantToken,
 } from "./applicant-session.server";
 
 import {
@@ -35,6 +34,7 @@ declare module "cloudflare:test" {
   }
 }
 
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   cookiePair,
   directSessionAnswers,
@@ -851,7 +851,7 @@ describe("Submissions D1 vertical slice", () => {
         `UPDATE verification_tokens SET expires_at = unixepoch() - 1
           WHERE value = ?`,
       )
-        .bind(await hashApplicantToken(rawToken))
+        .bind(await sha256Hex(rawToken))
         .run();
       await expect(
         applicantSessions.get(
@@ -1061,10 +1061,10 @@ describe("Submissions D1 vertical slice", () => {
           protectedForm.id,
           protectedDraft.draftId,
           protectedEmail,
-          await hashApplicantToken(
+          await sha256Hex(
             `application-code:${evaluationEnvironment.BETTER_AUTH_SECRET}:${protectedForm.id}:${protectedEmail}:${protectedCode}`,
           ),
-          await hashApplicantToken(
+          await sha256Hex(
             protectedEvaluationContext!.session.fixtureGeneration,
           ),
         ),

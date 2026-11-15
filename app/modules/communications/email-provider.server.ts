@@ -1,4 +1,5 @@
 import { requireRuntimeMode } from "~/platform/runtime-environment.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import type { EmailProvider, EmailProviderName } from "./email-provider";
 import { MailpitEmailProvider } from "./mailpit.server";
 import { ResendEmailProvider } from "./resend.server";
@@ -176,12 +177,6 @@ export async function emailIdempotencyKey(
   purpose: string,
   ...values: string[]
 ) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify([purpose, ...values])),
-  );
-  const token = [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  const token = await sha256Hex(JSON.stringify([purpose, ...values]));
   return `${purpose}:${token}`;
 }

@@ -9,6 +9,7 @@ import {
 import type { AirtableRecord, AirtableTable } from "./airtable-client.server";
 import { AirtableEventDataRepository } from "./airtable-event-data-repository.server";
 import { AirtableMigrationService } from "./airtable-migration-service.server";
+import { stableValue } from "./airtable-programme-codec.server";
 import { AirtableProgrammeRepository } from "./airtable-programme-repository.server";
 import { AirtableRoomRepository } from "./airtable-room-repository.server";
 
@@ -408,5 +409,15 @@ describe("Airtable authoritative room repository", () => {
         rooms.getConnectionSummary(viewer.organisationId, viewer.eventId),
       ).resolves.toMatchObject({ status: "needs_attention" });
     });
+  });
+});
+
+describe("stable Airtable hash input", () => {
+  it("sorts object keys recursively without reordering arrays", () => {
+    expect(
+      JSON.stringify(
+        stableValue({ b: [{ d: 1, c: 2 }, 3], a: { z: null, y: "x" } }),
+      ),
+    ).toBe('{"a":{"y":"x","z":null},"b":[{"c":2,"d":1},3]}');
   });
 });

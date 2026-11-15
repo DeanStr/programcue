@@ -2,117 +2,132 @@ import { z } from "zod";
 import { requireValue } from "~/lib/required-value";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { WebhookService } from "~/platform/operations/webhook-service.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
+  assertEvent,
+  dependenciesComplete,
+  dependentRevisionSnapshot,
   fixedDateEndEpoch,
-  hashUndoSecret,
   isSessionDetailsReviewConfiguration,
   parseTaskEvidenceDetails,
   participantActionableTaskSql,
+  projectCommand,
+  queueTaskWebhook,
   randomUndoSecret,
+  refreshStates,
+  requireTaskWebhookReadiness,
   statusProgress,
   structuredTaskForm,
   type TaskCompletionMutationResult,
+  type TaskContext,
   type TaskRow,
-  TaskServiceFoundation,
   TaskStateError,
   type TemplateRow,
   taskConfiguration,
   taskReadinessRelevantSql,
 } from "./task-service-foundation.server";
 
-export class TaskAdministrationWorkflows extends TaskServiceFoundation {
-  async extendSpeakerDeadline(viewer: Viewer, rawInput: unknown) {
-    return this.projectCommand(
-      viewer,
-      "task.deadline.extend",
-      rawInput,
-      () => this.extendSpeakerDeadlineD1(viewer, rawInput),
-      { replay: "reject" },
-    );
-  }
+export async function extendSpeakerDeadline(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "task.deadline.extend",
+    rawInput,
+    () => extendSpeakerDeadlineD1(context, viewer, rawInput),
+    { replay: "reject" },
+  );
+}
 
-  protected async extendSpeakerDeadlineD1(viewer: Viewer, rawInput: unknown) {
-    const event = await this.assertEvent(viewer);
-    const input = z
-      .object({
-        taskId: z.string().min(1),
-        revision: z.coerce.number().int().positive(),
-        dueDate: z.iso.date(),
-        reason: z
-          .string()
-          .trim()
-          .min(5, "Explain why this deadline is changing.")
-          .max(1_000),
-      })
-      .parse(rawInput);
-    const dueAt = requireValue(
-      fixedDateEndEpoch(input.dueDate, event.timezone),
-      "Required fixedDateEndEpoch(input.dueDate, event.timezone) is unavailable.",
-    );
-    if (dueAt <= Math.floor(Date.now() / 1_000)) {
-      throw new TaskStateError("Choose a future deadline extension date.");
-    }
-    const task = await this.env.DB.prepare(
-      `SELECT id, due_at AS dueAt, status, target_type AS targetType
+async function extendSpeakerDeadlineD1(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+) {
+  const event = await assertEvent(context, viewer);
+  const input = z
+    .object({
+      taskId: z.string().min(1),
+      revision: z.coerce.number().int().positive(),
+      dueDate: z.iso.date(),
+      reason: z
+        .string()
+        .trim()
+        .min(5, "Explain why this deadline is changing.")
+        .max(1_000),
+    })
+    .parse(rawInput);
+  const dueAt = requireValue(
+    fixedDateEndEpoch(input.dueDate, event.timezone),
+    "Required fixedDateEndEpoch(input.dueDate, event.timezone) is unavailable.",
+  );
+  if (dueAt <= Math.floor(Date.now() / 1_000)) {
+    throw new TaskStateError("Choose a future deadline extension date.");
+  }
+  const task = await context.env.DB.prepare(
+    `SELECT id, due_at AS dueAt, status, target_type AS targetType
          FROM task_instances
         WHERE id = ? AND event_id = ? AND revision = ?`,
-    )
-      .bind(input.taskId, viewer.eventId, input.revision)
-      .first<{
-        id: string;
-        dueAt: number | null;
-        status: string;
-        targetType: string;
-      }>();
-    if (!task) {
-      throw new TaskStateError(
-        "The task changed. Refresh before extending its deadline.",
-      );
-    }
-    if (task.targetType !== "speaker") {
-      throw new TaskStateError(
-        "Per-participant deadline extensions apply only to speaker tasks.",
-      );
-    }
-    if (["completed", "waived"].includes(task.status)) {
-      throw new TaskStateError(
-        "Completed or waived tasks do not need a deadline extension.",
-      );
-    }
-    if (task.dueAt === null) {
-      throw new TaskStateError(
-        "This task has no existing deadline to extend. Set a deadline on its template instead.",
-      );
-    }
-    if (dueAt <= task.dueAt) {
-      throw new TaskStateError(
-        "The new deadline must be later than the current deadline.",
-      );
-    }
-    await this.requireTaskWebhookReadiness(viewer, "task.updated");
-    const operationId = crypto.randomUUID();
-    const auditEventId = crypto.randomUUID();
-    const webhook = new WebhookService(this.env);
-    const preparedWebhook = await webhook.prepareEventForAudit(
-      viewer,
-      {
-        eventType: "task.updated",
-        entityType: "task",
-        entityId: task.id,
-        idempotencyKey: `task.deadline.extended:${task.id}:${operationId}`,
-        correlationId: operationId,
-        data: {
-          action: "deadline_extended",
-          priorDueAt: task.dueAt,
-          dueAt,
-          reason: input.reason,
-        },
-      },
-      auditEventId,
+  )
+    .bind(input.taskId, viewer.eventId, input.revision)
+    .first<{
+      id: string;
+      dueAt: number | null;
+      status: string;
+      targetType: string;
+    }>();
+  if (!task) {
+    throw new TaskStateError(
+      "The task changed. Refresh before extending its deadline.",
     );
-    const statements = [
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (
+  }
+  if (task.targetType !== "speaker") {
+    throw new TaskStateError(
+      "Per-participant deadline extensions apply only to speaker tasks.",
+    );
+  }
+  if (["completed", "waived"].includes(task.status)) {
+    throw new TaskStateError(
+      "Completed or waived tasks do not need a deadline extension.",
+    );
+  }
+  if (task.dueAt === null) {
+    throw new TaskStateError(
+      "This task has no existing deadline to extend. Set a deadline on its template instead.",
+    );
+  }
+  if (dueAt <= task.dueAt) {
+    throw new TaskStateError(
+      "The new deadline must be later than the current deadline.",
+    );
+  }
+  await requireTaskWebhookReadiness(context, viewer, "task.updated");
+  const operationId = crypto.randomUUID();
+  const auditEventId = crypto.randomUUID();
+  const webhook = new WebhookService(context.env);
+  const preparedWebhook = await webhook.prepareEventForAudit(
+    viewer,
+    {
+      eventType: "task.updated",
+      entityType: "task",
+      entityId: task.id,
+      idempotencyKey: `task.deadline.extended:${task.id}:${operationId}`,
+      correlationId: operationId,
+      data: {
+        action: "deadline_extended",
+        priorDueAt: task.dueAt,
+        dueAt,
+        reason: input.reason,
+      },
+    },
+    auditEventId,
+  );
+  const statements = [
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (
            id, actor_kind, origin, metadata_version, organisation_id, event_id,
            actor_person_id, action, entity_type, entity_id, correlation_id,
            metadata_json, created_at
@@ -126,25 +141,25 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
                AND status NOT IN ('completed','waived')
                AND due_at IS NOT NULL AND due_at < ?
           )`,
-      ).bind(
-        auditEventId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        task.id,
-        operationId,
-        JSON.stringify({
-          priorDueAt: task.dueAt,
-          dueAt,
-          reason: input.reason,
-        }),
-        task.id,
-        viewer.eventId,
-        input.revision,
+    ).bind(
+      auditEventId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      task.id,
+      operationId,
+      JSON.stringify({
+        priorDueAt: task.dueAt,
         dueAt,
-      ),
-      this.env.DB.prepare(
-        `UPDATE task_instances AS task
+        reason: input.reason,
+      }),
+      task.id,
+      viewer.eventId,
+      input.revision,
+      dueAt,
+    ),
+    context.env.DB.prepare(
+      `UPDATE task_instances AS task
             SET due_at = ?,
                 status = CASE
                   WHEN status = 'overdue' AND EXISTS (
@@ -182,72 +197,73 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
               SELECT 1 FROM audit_events
                WHERE id = ? AND organisation_id = ? AND event_id = ?
             )`,
-      ).bind(
-        dueAt,
-        operationId,
-        task.id,
-        viewer.eventId,
-        input.revision,
-        dueAt,
-        auditEventId,
-        viewer.organisationId,
-        viewer.eventId,
-      ),
-      ...preparedWebhook.statements,
-    ];
-    const [audit, updated] = await this.env.DB.batch(statements);
-    if ((audit.meta.changes ?? 0) !== 1 || (updated.meta.changes ?? 0) !== 1) {
-      throw new TaskStateError(
-        "The task changed. Refresh before extending its deadline.",
-      );
-    }
-    const deliveries = await webhook.dispatchPreparedEvent(preparedWebhook);
-    return {
-      taskId: task.id,
+    ).bind(
       dueAt,
-      webhookWarning: deliveries.some(
-        (delivery) => delivery.status === "queue_failed",
-      )
-        ? "The deadline was extended, but one or more outbound webhooks need a queue retry."
-        : null,
-    };
-  }
-
-  async getAdminWorkspace(viewer: Viewer) {
-    await this.projectCommand(
-      viewer,
-      "task.state.refresh.administration",
-      { requestedAt: Date.now() },
-      () => this.refreshStates(viewer.eventId),
+      operationId,
+      task.id,
+      viewer.eventId,
+      input.revision,
+      dueAt,
+      auditEventId,
+      viewer.organisationId,
+      viewer.eventId,
+    ),
+    ...preparedWebhook.statements,
+  ];
+  const [audit, updated] = await context.env.DB.batch(statements);
+  if ((audit.meta.changes ?? 0) !== 1 || (updated.meta.changes ?? 0) !== 1) {
+    throw new TaskStateError(
+      "The task changed. Refresh before extending its deadline.",
     );
-    await this.airtable.assertReadable(viewer);
-    return this.getAdminWorkspaceD1(viewer);
   }
+  const deliveries = await webhook.dispatchPreparedEvent(preparedWebhook);
+  return {
+    taskId: task.id,
+    dueAt,
+    webhookWarning: deliveries.some(
+      (delivery) => delivery.status === "queue_failed",
+    )
+      ? "The deadline was extended, but one or more outbound webhooks need a queue retry."
+      : null,
+  };
+}
 
-  protected async getAdminWorkspaceD1(viewer: Viewer) {
-    const event = await this.assertEvent(viewer);
-    const [
-      templates,
-      tasks,
-      speakers,
-      sessions,
-      dependencyRows,
-      evidence,
-      comments,
-    ] = await Promise.all([
-      this.env.DB.prepare(
-        `
+export async function getAdminWorkspace(context: TaskContext, viewer: Viewer) {
+  await projectCommand(
+    context,
+    viewer,
+    "task.state.refresh.administration",
+    { requestedAt: Date.now() },
+    () => refreshStates(context, viewer.eventId),
+  );
+  await context.airtable.assertReadable(viewer);
+  return getAdminWorkspaceD1(context, viewer);
+}
+
+async function getAdminWorkspaceD1(context: TaskContext, viewer: Viewer) {
+  const event = await assertEvent(context, viewer);
+  const [
+    templates,
+    tasks,
+    speakers,
+    sessions,
+    dependencyRows,
+    evidence,
+    comments,
+  ] = await Promise.all([
+    context.env.DB.prepare(
+      `
         SELECT id, name, description, target_type AS targetType, task_type AS taskType, impact,
                evidence_mode AS evidenceMode, due_anchor AS dueAnchor, due_offset_minutes AS dueOffsetMinutes,
                fixed_due_at AS fixedDueAt, auto_assign_on_acceptance AS autoAssignOnAcceptance,
                configuration_json AS configurationJson, status
           FROM task_templates WHERE event_id = ? ORDER BY status, name
       `,
-      )
-        .bind(viewer.eventId)
-        .all<TemplateRow>(),
-      this.env.DB.prepare(
-        `
+    )
+      .bind(viewer.eventId)
+      .all<TemplateRow>(),
+    context.env.DB.prepare(
+      `
         SELECT ti.id, ti.template_id AS templateId, ti.target_type AS targetType, ti.target_id AS targetId,
                target_session.title AS targetLabel,
                ti.owner_person_id AS ownerPersonId, p.display_name AS ownerName, ti.title, ti.description,
@@ -278,11 +294,11 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
            AND target_session.event_id = ti.event_id
          WHERE ti.event_id = ? ORDER BY ti.status, ti.due_at IS NULL, ti.due_at, ti.title
       `,
-      )
-        .bind(viewer.eventId)
-        .all<TaskRow & { blockingDependenciesJson: string }>(),
-      this.env.DB.prepare(
-        `
+    )
+      .bind(viewer.eventId)
+      .all<TaskRow & { blockingDependenciesJson: string }>(),
+    context.env.DB.prepare(
+      `
         SELECT DISTINCT p.id, p.display_name AS name, p.email
           FROM people p
           JOIN event_speaker_workflows workflow
@@ -290,30 +306,30 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
            AND workflow.status IN ('prospect','invited','confirmed')
          ORDER BY p.display_name, p.id
       `,
-      )
-        .bind(viewer.eventId)
-        .all<{ id: string; name: string; email: string }>(),
-      this.env.DB.prepare(
-        `
+    )
+      .bind(viewer.eventId)
+      .all<{ id: string; name: string; email: string }>(),
+    context.env.DB.prepare(
+      `
         SELECT id, title AS name, status
           FROM sessions
          WHERE event_id = ? AND status NOT IN ('cancelled','archived')
          ORDER BY title, id
       `,
-      )
-        .bind(viewer.eventId)
-        .all<{ id: string; name: string; status: string }>(),
-      this.env.DB.prepare(
-        `
+    )
+      .bind(viewer.eventId)
+      .all<{ id: string; name: string; status: string }>(),
+    context.env.DB.prepare(
+      `
         SELECT template_id AS templateId, depends_on_template_id AS dependsOnTemplateId
           FROM task_template_dependencies
          WHERE template_id IN (SELECT id FROM task_templates WHERE event_id = ?)
       `,
-      )
-        .bind(viewer.eventId)
-        .all<{ templateId: string; dependsOnTemplateId: string }>(),
-      this.env.DB.prepare(
-        `
+    )
+      .bind(viewer.eventId)
+      .all<{ templateId: string; dependsOnTemplateId: string }>(),
+    context.env.DB.prepare(
+      `
         SELECT te.id, te.task_id AS taskId, te.file_asset_id AS fileAssetId, te.evidence_json AS evidenceJson,
                te.status, te.created_at AS createdAt, p.display_name AS submittedBy,
                CASE WHEN te.file_asset_id IS NOT NULL AND EXISTS (
@@ -330,20 +346,20 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
           FROM task_evidence te JOIN people p ON p.id = te.submitted_by_person_id
          WHERE te.event_id = ? ORDER BY te.created_at DESC
       `,
-      )
-        .bind(viewer.eventId)
-        .all<{
-          id: string;
-          taskId: string;
-          fileAssetId: string | null;
-          evidenceJson: string;
-          status: string;
-          createdAt: number;
-          submittedBy: string;
-          downloadAvailable: number;
-        }>(),
-      this.env.DB.prepare(
-        `
+    )
+      .bind(viewer.eventId)
+      .all<{
+        id: string;
+        taskId: string;
+        fileAssetId: string | null;
+        evidenceJson: string;
+        status: string;
+        createdAt: number;
+        submittedBy: string;
+        downloadAvailable: number;
+      }>(),
+    context.env.DB.prepare(
+      `
         SELECT tc.id, tc.task_id AS taskId, tc.body, tc.visibility,
                tc.created_at AS createdAt, p.display_name AS authorName
           FROM task_comments tc
@@ -351,90 +367,99 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
          WHERE tc.event_id = ?
          ORDER BY tc.created_at, tc.id
       `,
-      )
-        .bind(viewer.eventId)
-        .all<{
-          id: string;
-          taskId: string;
-          body: string;
-          visibility: "participant" | "administrator";
-          createdAt: number;
-          authorName: string;
-        }>(),
-    ]);
-    return {
-      eventTimezone: event.timezone,
-      participantSupportUrl: event.participantSupportUrl,
-      eventTarget: { id: event.id, name: event.name },
-      templates: templates.results.map((template) => ({
-        ...template,
-        preset: taskConfiguration(template.configurationJson).preset ?? null,
-        dependencies: dependencyRows.results
-          .filter((row) => row.templateId === template.id)
-          .map((row) => row.dependsOnTemplateId),
-      })),
-      tasks: tasks.results.map(({ blockingDependenciesJson, ...task }) => {
-        const isSessionDetailsReview = isSessionDetailsReviewConfiguration(
-          task.configurationJson,
+    )
+      .bind(viewer.eventId)
+      .all<{
+        id: string;
+        taskId: string;
+        body: string;
+        visibility: "participant" | "administrator";
+        createdAt: number;
+        authorName: string;
+      }>(),
+  ]);
+  return {
+    eventTimezone: event.timezone,
+    participantSupportUrl: event.participantSupportUrl,
+    eventTarget: { id: event.id, name: event.name },
+    templates: templates.results.map((template) => ({
+      ...template,
+      preset: taskConfiguration(template.configurationJson).preset ?? null,
+      dependencies: dependencyRows.results
+        .filter((row) => row.templateId === template.id)
+        .map((row) => row.dependsOnTemplateId),
+    })),
+    tasks: tasks.results.map(({ blockingDependenciesJson, ...task }) => {
+      const isSessionDetailsReview = isSessionDetailsReviewConfiguration(
+        task.configurationJson,
+      );
+      const taskEvidence = task.evidenceJson
+        ? parseTaskEvidenceDetails(task.id, task.evidenceJson)
+        : null;
+      if (
+        isSessionDetailsReview &&
+        task.status === "completed" &&
+        !taskEvidence?.sessionDetailsReview
+      ) {
+        throw new Error(
+          `Completed session-details review task ${task.id} is missing its canonical review evidence.`,
         );
-        const taskEvidence = task.evidenceJson
-          ? parseTaskEvidenceDetails(task.id, task.evidenceJson)
-          : null;
-        if (
-          isSessionDetailsReview &&
-          task.status === "completed" &&
-          !taskEvidence?.sessionDetailsReview
-        ) {
-          throw new Error(
-            `Completed session-details review task ${task.id} is missing its canonical review evidence.`,
-          );
-        }
-        return {
-          ...task,
-          blockingDependencies: z
-            .array(z.object({ id: z.string(), title: z.string() }))
-            .parse(JSON.parse(blockingDependenciesJson)),
-          isSessionDetailsReview,
-          participantActionable: task.participantActionable === 1,
-          readinessRelevant: task.readinessRelevant === 1,
-          formFields: structuredTaskForm(task.configurationJson)?.fields ?? [],
-          evidence: evidence.results
-            .filter((item) => item.taskId === task.id)
-            .map((item) => ({
-              ...item,
-              downloadAvailable: item.downloadAvailable === 1,
-              details: parseTaskEvidenceDetails(task.id, item.evidenceJson),
-            })),
-          comments: comments.results.filter((item) => item.taskId === task.id),
-        };
-      }),
-      speakers: speakers.results,
-      sessions: sessions.results,
-    };
-  }
+      }
+      return {
+        ...task,
+        blockingDependencies: z
+          .array(z.object({ id: z.string(), title: z.string() }))
+          .parse(JSON.parse(blockingDependenciesJson)),
+        isSessionDetailsReview,
+        participantActionable: task.participantActionable === 1,
+        readinessRelevant: task.readinessRelevant === 1,
+        formFields: structuredTaskForm(task.configurationJson)?.fields ?? [],
+        evidence: evidence.results
+          .filter((item) => item.taskId === task.id)
+          .map((item) => ({
+            ...item,
+            downloadAvailable: item.downloadAvailable === 1,
+            details: parseTaskEvidenceDetails(task.id, item.evidenceJson),
+          })),
+        comments: comments.results.filter((item) => item.taskId === task.id),
+      };
+    }),
+    speakers: speakers.results,
+    sessions: sessions.results,
+  };
+}
 
-  async administerTask(viewer: Viewer, rawInput: unknown) {
-    return this.projectCommand(
-      viewer,
-      "task.administer",
-      rawInput,
-      () => this.administerTaskD1(viewer, rawInput),
-      { replay: "reject" },
-    );
-  }
+export async function administerTask(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "task.administer",
+    rawInput,
+    () => administerTaskD1(context, viewer, rawInput),
+    { replay: "reject" },
+  );
+}
 
-  protected async administerTaskD1(viewer: Viewer, rawInput: unknown) {
-    await this.assertEvent(viewer);
-    const input = z
-      .object({
-        taskId: z.string().min(1),
-        revision: z.coerce.number().int().positive(),
-        intent: z.enum(["approve", "complete", "waive", "reopen"]),
-        reason: z.string().trim().max(1_000).default(""),
-      })
-      .parse(rawInput);
-    const task = await this.env.DB.prepare(
-      `
+async function administerTaskD1(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+) {
+  await assertEvent(context, viewer);
+  const input = z
+    .object({
+      taskId: z.string().min(1),
+      revision: z.coerce.number().int().positive(),
+      intent: z.enum(["approve", "complete", "waive", "reopen"]),
+      reason: z.string().trim().max(1_000).default(""),
+    })
+    .parse(rawInput);
+  const task = await context.env.DB.prepare(
+    `
       SELECT id, template_id AS templateId, target_type AS targetType, target_id AS targetId,
              owner_person_id AS ownerPersonId, NULL AS ownerName, title, description,
              task_type AS taskType, impact, status, readiness_state AS readinessState,
@@ -447,44 +472,44 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
              last_operation_id AS lastOperationId
         FROM task_instances WHERE id = ? AND event_id = ?
     `,
-    )
-      .bind(input.taskId, viewer.eventId)
-      .first<TaskRow>();
-    if (!task) throw new TaskStateError("Task not found.");
-    if (task.revision !== input.revision)
-      throw new TaskStateError(
-        "The task changed. Refresh before applying the action.",
-      );
-    if (
-      isSessionDetailsReviewConfiguration(task.configurationJson) &&
-      (input.intent === "approve" || input.intent === "complete")
-    ) {
-      throw new TaskStateError(
-        "Session details can only be confirmed by a participant. Waive the task or leave it awaiting participant review.",
-      );
-    }
-    if (input.intent === "waive" && input.reason.length < 5)
-      throw new TaskStateError("Explain why this requirement is being waived.");
-    const allowedStatuses: Record<
-      typeof input.intent,
-      ReadonlyArray<TaskRow["status"]>
-    > = {
-      approve: ["submitted"],
-      complete: ["not_started", "in_progress", "blocked", "overdue"],
-      waive: ["not_started", "in_progress", "blocked", "submitted", "overdue"],
-      reopen: ["completed", "waived"],
-    };
-    if (!allowedStatuses[input.intent].includes(task.status)) {
-      throw new TaskStateError(
-        `A task in ${task.status.replaceAll("_", " ")} state cannot be ${input.intent === "reopen" ? "reopened" : `${input.intent}d`}. Refresh before applying the action.`,
-      );
-    }
-    if (
-      ["approve", "complete"].includes(input.intent) &&
-      task.taskType === "file_upload"
-    ) {
-      const safe = await this.env.DB.prepare(
-        `
+  )
+    .bind(input.taskId, viewer.eventId)
+    .first<TaskRow>();
+  if (!task) throw new TaskStateError("Task not found.");
+  if (task.revision !== input.revision)
+    throw new TaskStateError(
+      "The task changed. Refresh before applying the action.",
+    );
+  if (
+    isSessionDetailsReviewConfiguration(task.configurationJson) &&
+    (input.intent === "approve" || input.intent === "complete")
+  ) {
+    throw new TaskStateError(
+      "Session details can only be confirmed by a participant. Waive the task or leave it awaiting participant review.",
+    );
+  }
+  if (input.intent === "waive" && input.reason.length < 5)
+    throw new TaskStateError("Explain why this requirement is being waived.");
+  const allowedStatuses: Record<
+    typeof input.intent,
+    ReadonlyArray<TaskRow["status"]>
+  > = {
+    approve: ["submitted"],
+    complete: ["not_started", "in_progress", "blocked", "overdue"],
+    waive: ["not_started", "in_progress", "blocked", "submitted", "overdue"],
+    reopen: ["completed", "waived"],
+  };
+  if (!allowedStatuses[input.intent].includes(task.status)) {
+    throw new TaskStateError(
+      `A task in ${task.status.replaceAll("_", " ")} state cannot be ${input.intent === "reopen" ? "reopened" : `${input.intent}d`}. Refresh before applying the action.`,
+    );
+  }
+  if (
+    ["approve", "complete"].includes(input.intent) &&
+    task.taskType === "file_upload"
+  ) {
+    const safe = await context.env.DB.prepare(
+      `
         SELECT 1 FROM task_evidence te
         JOIN file_assets fa ON fa.id = te.file_asset_id AND fa.event_id = te.event_id
         JOIN file_versions fv
@@ -494,77 +519,77 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
           AND fv.scan_status = 'clean' AND fv.signature_status = 'valid' AND fv.released_at IS NOT NULL
         LIMIT 1
       `,
-      )
-        .bind(task.id)
-        .first();
-      if (!safe)
-        throw new TaskStateError(
-          "File evidence is still quarantined or failed scanning; it cannot be approved.",
-        );
-    }
-    if (
-      ["approve", "complete"].includes(input.intent) &&
-      !(await this.dependenciesComplete(task.id))
-    ) {
+    )
+      .bind(task.id)
+      .first();
+    if (!safe)
       throw new TaskStateError(
-        "Complete the prerequisite tasks first, or explicitly waive this requirement with a reason.",
+        "File evidence is still quarantined or failed scanning; it cannot be approved.",
       );
-    }
-    await this.requireTaskWebhookReadiness(viewer, "task.updated");
-    const nextStatus: TaskRow["status"] =
-      input.intent === "waive"
-        ? "waived"
-        : input.intent === "reopen"
-          ? "not_started"
-          : "completed";
-    const progress = statusProgress(nextStatus);
-    const operationId = crypto.randomUUID();
-    const auditEventId = crypto.randomUUID();
-    const preparedWebhook = await new WebhookService(
-      this.env,
-    ).prepareEventForAudit(
-      viewer,
-      {
-        eventType: "task.updated",
-        entityType: "task",
-        entityId: task.id,
-        idempotencyKey: `task.updated:${task.id}:${operationId}`,
-        correlationId: operationId,
-        data: { action: input.intent, status: nextStatus },
-      },
-      auditEventId,
+  }
+  if (
+    ["approve", "complete"].includes(input.intent) &&
+    !(await dependenciesComplete(context, task.id))
+  ) {
+    throw new TaskStateError(
+      "Complete the prerequisite tasks first, or explicitly waive this requirement with a reason.",
     );
-    const undoSecret = randomUndoSecret();
-    const undoTokenHash = await hashUndoSecret(undoSecret);
-    const undoExpiresAt = Math.floor(Date.now() / 1_000) + 300;
-    const dependentRevisions =
-      input.intent === "complete"
-        ? await this.dependentRevisionSnapshot(task.id)
-        : [];
-    const undoResult = JSON.stringify({
-      version: 1,
-      taskId: task.id,
-      completionRevision: task.revision + 1,
-      evidenceId: null,
-      dependentRevisions,
-      undoTokenHash,
-      undoExpiresAt,
-      undoneAt: null,
-      undoOperationId: null,
-      before: {
-        status: task.status,
-        readinessState: task.readinessState,
-        readinessPercent: task.readinessPercent,
-        evidenceJson: task.evidenceJson,
-        waiverJson: task.waiverJson,
-        submittedAt: task.submittedAt,
-        completedAt: task.completedAt,
-        completedByPersonId: task.completedByPersonId,
-      },
-    });
-    const results = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `
+  }
+  await requireTaskWebhookReadiness(context, viewer, "task.updated");
+  const nextStatus: TaskRow["status"] =
+    input.intent === "waive"
+      ? "waived"
+      : input.intent === "reopen"
+        ? "not_started"
+        : "completed";
+  const progress = statusProgress(nextStatus);
+  const operationId = crypto.randomUUID();
+  const auditEventId = crypto.randomUUID();
+  const preparedWebhook = await new WebhookService(
+    context.env,
+  ).prepareEventForAudit(
+    viewer,
+    {
+      eventType: "task.updated",
+      entityType: "task",
+      entityId: task.id,
+      idempotencyKey: `task.updated:${task.id}:${operationId}`,
+      correlationId: operationId,
+      data: { action: input.intent, status: nextStatus },
+    },
+    auditEventId,
+  );
+  const undoSecret = randomUndoSecret();
+  const undoTokenHash = await sha256Hex(undoSecret);
+  const undoExpiresAt = Math.floor(Date.now() / 1_000) + 300;
+  const dependentRevisions =
+    input.intent === "complete"
+      ? await dependentRevisionSnapshot(context, task.id)
+      : [];
+  const undoResult = JSON.stringify({
+    version: 1,
+    taskId: task.id,
+    completionRevision: task.revision + 1,
+    evidenceId: null,
+    dependentRevisions,
+    undoTokenHash,
+    undoExpiresAt,
+    undoneAt: null,
+    undoOperationId: null,
+    before: {
+      status: task.status,
+      readinessState: task.readinessState,
+      readinessPercent: task.readinessPercent,
+      evidenceJson: task.evidenceJson,
+      waiverJson: task.waiverJson,
+      submittedAt: task.submittedAt,
+      completedAt: task.completedAt,
+      completedByPersonId: task.completedByPersonId,
+    },
+  });
+  const results = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `
         UPDATE task_instances SET status = ?, readiness_state = ?, readiness_percent = ?,
           waiver_json = CASE WHEN ? = 'waive' THEN ? ELSE NULL END,
           completed_at = CASE WHEN ? IN ('approve','complete','waive') THEN unixepoch() ELSE NULL END,
@@ -589,25 +614,25 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
              )
            )
       `,
-      ).bind(
-        nextStatus,
-        progress.readiness,
-        progress.percent,
-        input.intent,
-        JSON.stringify({ reason: input.reason, by: viewer.personId }),
-        input.intent,
-        input.intent,
-        viewer.personId,
-        operationId,
-        task.id,
-        viewer.eventId,
-        task.revision,
-        ...allowedStatuses[input.intent],
-        input.intent,
-        input.intent,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      nextStatus,
+      progress.readiness,
+      progress.percent,
+      input.intent,
+      JSON.stringify({ reason: input.reason, by: viewer.personId }),
+      input.intent,
+      input.intent,
+      viewer.personId,
+      operationId,
+      task.id,
+      viewer.eventId,
+      task.revision,
+      ...allowedStatuses[input.intent],
+      input.intent,
+      input.intent,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE task_evidence SET status = 'approved', reviewed_by_person_id = ?, reviewed_at = unixepoch()
          WHERE task_id = ? AND status = 'submitted' AND ? = 'approve'
            AND EXISTS (
@@ -615,17 +640,17 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
               WHERE id = ? AND event_id = ? AND revision = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        viewer.personId,
-        task.id,
-        input.intent,
-        task.id,
-        viewer.eventId,
-        task.revision + 1,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      viewer.personId,
+      task.id,
+      input.intent,
+      task.id,
+      viewer.eventId,
+      task.revision + 1,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, correlation_id, metadata_json, created_at
         ) SELECT ?, 'person', 'admin_ui', 1, ?, ?, ?, ?, 'task_instance', ?, ?, ?, unixepoch()
@@ -634,22 +659,22 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
             WHERE id = ? AND event_id = ? AND revision = ? AND last_operation_id = ?
          )
       `,
-      ).bind(
-        auditEventId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        `task.${input.intent}`,
-        task.id,
-        operationId,
-        JSON.stringify({ reason: input.reason }),
-        task.id,
-        viewer.eventId,
-        task.revision + 1,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      auditEventId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      `task.${input.intent}`,
+      task.id,
+      operationId,
+      JSON.stringify({ reason: input.reason }),
+      task.id,
+      viewer.eventId,
+      task.revision + 1,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO operation_jobs (
           id, organisation_id, event_id, requested_by_person_id, type,
           idempotency_key, correlation_id, status, payload_json, result_json,
@@ -698,44 +723,43 @@ export class TaskAdministrationWorkflows extends TaskServiceFoundation {
                 )
            )
       `,
-      ).bind(
-        operationId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        `task-completion:${operationId}`,
-        operationId,
-        JSON.stringify({ taskId: task.id, intent: "complete" }),
-        undoResult,
-        input.intent,
-        task.id,
-        viewer.eventId,
-        task.revision + 1,
-        operationId,
-        viewer.organisationId,
-        JSON.stringify(dependentRevisions),
-        JSON.stringify(dependentRevisions),
-      ),
-      ...preparedWebhook.statements,
-    ]);
-    const updated = results[0];
-    if ((updated.meta.changes ?? 0) !== 1)
-      throw new TaskStateError(
-        "The task changed. Refresh before applying the action.",
-      );
-    await this.refreshStates(viewer.eventId);
-    const undoOffered = (results[3]?.meta.changes ?? 0) === 1;
-    const webhookWarning = await this.queueTaskWebhook(viewer, "admin_ui", {
-      eventType: "task.updated",
-      taskId: task.id,
+    ).bind(
       operationId,
-      data: { action: input.intent, status: nextStatus },
-    });
-    return {
-      taskId: task.id,
-      undoToken: undoOffered ? `${operationId}.${undoSecret}` : null,
-      undoExpiresAt: undoOffered ? undoExpiresAt : null,
-      webhookWarning,
-    } satisfies TaskCompletionMutationResult;
-  }
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      `task-completion:${operationId}`,
+      operationId,
+      JSON.stringify({ taskId: task.id, intent: "complete" }),
+      undoResult,
+      input.intent,
+      task.id,
+      viewer.eventId,
+      task.revision + 1,
+      operationId,
+      viewer.organisationId,
+      JSON.stringify(dependentRevisions),
+      JSON.stringify(dependentRevisions),
+    ),
+    ...preparedWebhook.statements,
+  ]);
+  const updated = results[0];
+  if ((updated.meta.changes ?? 0) !== 1)
+    throw new TaskStateError(
+      "The task changed. Refresh before applying the action.",
+    );
+  await refreshStates(context, viewer.eventId);
+  const undoOffered = (results[3]?.meta.changes ?? 0) === 1;
+  const webhookWarning = await queueTaskWebhook(context, viewer, "admin_ui", {
+    eventType: "task.updated",
+    taskId: task.id,
+    operationId,
+    data: { action: input.intent, status: nextStatus },
+  });
+  return {
+    taskId: task.id,
+    undoToken: undoOffered ? `${operationId}.${undoSecret}` : null,
+    undoExpiresAt: undoOffered ? undoExpiresAt : null,
+    webhookWarning,
+  } satisfies TaskCompletionMutationResult;
 }

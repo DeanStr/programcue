@@ -10,7 +10,9 @@ import { emailDeliveryIssue } from "../../app/modules/communications/email-deliv
 import { TRACKED_DELIVERY_EMAIL_TAG } from "../../app/modules/communications/email-provider";
 import { createEmailProvider } from "../../app/modules/communications/email-provider.server";
 import { renderProgramCueEmail } from "../../app/modules/communications/email-templates/render-email.server";
+import { assertEvaluationRecipientAllowed } from "../../app/platform/evaluation/evaluation-outbound-policy.server";
 import {
+  assertEmailRetryWindowOpen,
   QueueClaimLeaseLostError,
   renewOperationClaim,
 } from "./claim-infrastructure";
@@ -81,13 +83,15 @@ export async function deliverCalendarProvider(input: {
     const delivery = await env.DB.prepare(
       `
       SELECT d.id, d.recipient_address AS address, d.idempotency_key AS idempotencyKey,
-             d.status, d.provider AS provider,
+             d.status, d.provider AS provider, d.created_at AS createdAt,
              d.provider_message_id AS providerMessageId,
              c.id AS communicationId, sp.from_name AS fromName, sp.from_email AS fromEmail,
-             sp.reply_to_email AS replyToEmail, sp.provider AS senderProvider
+             sp.reply_to_email AS replyToEmail, sp.provider AS senderProvider,
+             o.first_attempt_at AS operationFirstAttemptAt
         FROM communication_deliveries d
         JOIN communications c ON c.id = d.communication_id AND c.event_id = d.event_id
         JOIN sender_profiles sp ON sp.id = c.sender_profile_id AND sp.event_id = c.event_id
+        JOIN operation_jobs o ON o.id = c.operation_id AND o.event_id = c.event_id
        WHERE d.id = ? AND d.event_id = ? AND c.operation_id = ?
          AND c.status <> 'cancelled' AND sp.status = 'verified'
     `,
@@ -99,12 +103,14 @@ export async function deliverCalendarProvider(input: {
         idempotencyKey: string;
         status: string;
         provider: string | null;
+        createdAt: number;
         providerMessageId: string | null;
         senderProvider: string;
         communicationId: string;
         fromName: string;
         fromEmail: string;
         replyToEmail: string | null;
+        operationFirstAttemptAt: number | null;
       }>();
     if (!delivery)
       throw new Error("Calendar email sender or delivery is unavailable.");
@@ -117,6 +123,12 @@ export async function deliverCalendarProvider(input: {
     if (delivery.status === "sent" && delivery.providerMessageId) {
       providerEventId = delivery.providerMessageId;
     } else {
+      assertEmailRetryWindowOpen(delivery.operationFirstAttemptAt);
+      await assertEvaluationRecipientAllowed(
+        env,
+        message.organisationId,
+        delivery.address,
+      );
       const emailProvider = dependencies.email ?? createEmailProvider(env);
       if (
         delivery.provider !== emailProvider.name ||
@@ -151,7 +163,8 @@ export async function deliverCalendarProvider(input: {
       const deliveryClaim = await env.DB.prepare(
         `UPDATE communication_deliveries
         SET status = 'sending', attempt_count = attempt_count + 1,
-            failure_code = NULL, failure_message = NULL, updated_at = unixepoch()
+            failure_code = NULL, failure_message = NULL, next_attempt_at = NULL,
+            updated_at = unixepoch()
         WHERE id = ? AND event_id = ? AND status IN ('queued','failed','sending')
           AND EXISTS (
             SELECT 1 FROM calendar_invitations ci
@@ -195,7 +208,10 @@ export async function deliverCalendarProvider(input: {
         attachments: [
           {
             filename: "program-cue-invitation.ics",
-            content: generateInvitationIcs(message.payload),
+            content: generateInvitationIcs(
+              message.payload,
+              new Date(delivery.createdAt * 1_000),
+            ),
             contentType: `text/calendar; charset=utf-8; method=${message.payload.method}`,
           },
         ],

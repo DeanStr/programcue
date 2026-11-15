@@ -137,14 +137,16 @@ export function buildDecisionStatements(input: DecisionStatementInput) {
            AND current_speaker.submission_id = submissions.id
            AND (
              current_speaker.person_id IS NULL
-             OR current_speaker.person_id NOT IN (${speakerMemberships.map(() => "?").join(",")})
+             OR current_speaker.person_id NOT IN (SELECT value FROM json_each(?))
            )
       )`
     : "0";
   const speakerSetBindings = speakerMemberships.length
     ? [
         speakerMemberships.length,
-        ...speakerMemberships.map((membership) => membership.personId),
+        JSON.stringify(
+          speakerMemberships.map((membership) => membership.personId),
+        ),
       ]
     : [];
   if (roundId && !planId) {

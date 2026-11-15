@@ -1,5 +1,7 @@
 import { Agent } from "agents";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
+import { assistantStreamFailureMessage } from "./ai-assistant-errors";
 import { AiAssistantService } from "./ai-assistant-service.server";
 import { AiProviderSettingsService } from "./ai-provider.server";
 
@@ -16,18 +18,8 @@ export type ProgramCueAgentState = {
   } | null;
 };
 
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 async function viewerScopeFingerprint(viewer: Viewer) {
-  return sha256(
+  return sha256Hex(
     `${viewer.organisationId}:${viewer.eventId}:${viewer.personId}`,
   );
 }
@@ -146,22 +138,7 @@ export class ProgramCueEventAgent extends Agent<
         this.recordAssistantResult(result);
         send("result", result);
       } catch (error) {
-        const known = new Set([
-          "AiAssistantBusyError",
-          "AiConfigurationError",
-          "AiContextTooLargeError",
-          "AiPermissionError",
-          "AiProviderError",
-          "AiToolPermissionError",
-          "AiToolValidationError",
-          "ZodError",
-        ]);
-        send("error", {
-          message:
-            error instanceof Error && known.has(error.name)
-              ? error.message
-              : "The assistant stream failed before producing a result.",
-        });
+        send("error", { message: assistantStreamFailureMessage(error) });
       } finally {
         await pendingWrite;
         if (open) await writer.close();

@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { AirtableEventDataRepository } from "./airtable-event-data-repository.server";
+import { stableValue } from "./airtable-programme-codec.server";
 import { AirtableProgrammeRepository } from "./airtable-programme-repository.server";
 import {
   AIRTABLE_REPOSITORY_PROVIDER,
@@ -163,23 +165,7 @@ function counts(items: AirtableMigrationPlanItem[]) {
 }
 
 async function fingerprint(items: AirtableMigrationPlanItem[]) {
-  const stableValue = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(stableValue);
-    if (value && typeof value === "object")
-      return Object.fromEntries(
-        Object.entries(value as Record<string, unknown>)
-          .sort(([left], [right]) => left.localeCompare(right))
-          .map(([key, entry]) => [key, stableValue(entry)]),
-      );
-    return value;
-  };
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(stableValue(items))),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(JSON.stringify(stableValue(items)));
 }
 
 type AirtableMigrationDependencies = {

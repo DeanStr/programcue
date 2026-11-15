@@ -9,64 +9,80 @@ import {
   evaluationTeamSchema,
 } from "./evaluation-schema";
 import {
+  assertEvaluationManager,
+  assertViewerEvent,
+  commandClaimStatements,
   type EvaluationAdminActor,
   type EvaluationApiCommand,
+  type EvaluationContext,
   type EvaluationRoundReviewerResult,
-  EvaluationServiceFoundation,
   evaluationAuditActor,
+  evaluationCommandGuard,
+  prepareApiCommand,
+  projectCommand,
+  readApiCommand,
+  recoverApiCommand,
   roundReviewerCommandResultSchema,
 } from "./evaluation-service-foundation.server";
 
-export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundation {
-  async saveTeam(viewer: Viewer, input: unknown) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.team.save",
-      input,
-      undefined,
-      () => this.saveTeamD1(viewer, input),
-    );
-  }
+export async function saveTeam(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.team.save",
+    input,
+    undefined,
+    () => saveTeamD1(context, viewer, input),
+  );
+}
 
-  protected async saveTeamD1(viewer: Viewer, input: unknown) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const parsed = evaluationTeamSchema.parse(input);
-    if (parsed.chairPersonId) {
-      const chair = await this.env.DB.prepare(
-        `
+async function saveTeamD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const parsed = evaluationTeamSchema.parse(input);
+  if (parsed.chairPersonId) {
+    const chair = await context.env.DB.prepare(
+      `
         SELECT 1 FROM memberships
          WHERE event_id = ? AND person_id = ?
            AND role = 'committee_chair' AND accepted_at IS NOT NULL
            AND revoked_at IS NULL
       `,
-      )
-        .bind(viewer.eventId, parsed.chairPersonId)
-        .first();
-      if (!chair) {
-        throw new EvaluationStateError(
-          "The team chair must have an active committee-chair membership for this event.",
-        );
-      }
+    )
+      .bind(viewer.eventId, parsed.chairPersonId)
+      .first();
+    if (!chair) {
+      throw new EvaluationStateError(
+        "The team chair must have an active committee-chair membership for this event.",
+      );
     }
-    const duplicate = await this.env.DB.prepare(
-      `
+  }
+  const duplicate = await context.env.DB.prepare(
+    `
       SELECT id FROM evaluation_teams
        WHERE event_id = ? AND name = ? AND (? IS NULL OR id <> ?)
       `,
-    )
-      .bind(viewer.eventId, parsed.name, parsed.teamId, parsed.teamId)
-      .first();
-    if (duplicate) {
-      throw new EvaluationStateError(
-        "An evaluation team with that name already exists.",
-      );
-    }
-    const teamId = parsed.teamId ?? crypto.randomUUID();
-    const operationId = crypto.randomUUID();
-    const mutation = parsed.teamId
-      ? this.env.DB.prepare(
-          `
+  )
+    .bind(viewer.eventId, parsed.name, parsed.teamId, parsed.teamId)
+    .first();
+  if (duplicate) {
+    throw new EvaluationStateError(
+      "An evaluation team with that name already exists.",
+    );
+  }
+  const teamId = parsed.teamId ?? crypto.randomUUID();
+  const operationId = crypto.randomUUID();
+  const mutation = parsed.teamId
+    ? context.env.DB.prepare(
+        `
           UPDATE evaluation_teams
              SET name = ?, description = ?, chair_person_id = ?, status = ?,
                  updated_at = unixepoch()
@@ -82,18 +98,18 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                )
              )
         `,
-        ).bind(
-          parsed.name,
-          parsed.description || null,
-          parsed.chairPersonId,
-          parsed.status,
-          teamId,
-          viewer.eventId,
-          parsed.chairPersonId,
-          parsed.chairPersonId,
-        )
-      : this.env.DB.prepare(
-          `
+      ).bind(
+        parsed.name,
+        parsed.description || null,
+        parsed.chairPersonId,
+        parsed.status,
+        teamId,
+        viewer.eventId,
+        parsed.chairPersonId,
+        parsed.chairPersonId,
+      )
+    : context.env.DB.prepare(
+        `
           INSERT INTO evaluation_teams (
             id, event_id, name, description, chair_person_id, status,
             created_at, updated_at
@@ -112,49 +128,44 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                )
              )
         `,
-        ).bind(
-          teamId,
-          parsed.name,
-          parsed.description || null,
-          parsed.chairPersonId,
-          parsed.status,
-          viewer.eventId,
-          viewer.organisationId,
-          parsed.chairPersonId,
-          parsed.chairPersonId,
-        );
-    const statements = [mutation];
-    statements.push(
-      this.env.DB.prepare(
-        `
+      ).bind(
+        teamId,
+        parsed.name,
+        parsed.description || null,
+        parsed.chairPersonId,
+        parsed.status,
+        viewer.eventId,
+        viewer.organisationId,
+        parsed.chairPersonId,
+        parsed.chairPersonId,
+      );
+  const statements = [mutation];
+  statements.push(
+    context.env.DB.prepare(
+      `
         UPDATE evaluation_team_members SET role = 'evaluator'
          WHERE team_id = ? AND event_id = ? AND role = 'chair'
            AND removed_at IS NULL
            AND (? IS NULL OR person_id <> ?)
       `,
-      ).bind(
-        teamId,
-        viewer.eventId,
-        parsed.chairPersonId,
-        parsed.chairPersonId,
-      ),
-    );
-    if (parsed.chairPersonId) {
-      statements.push(
-        this.env.DB.prepare(
-          `
+    ).bind(teamId, viewer.eventId, parsed.chairPersonId, parsed.chairPersonId),
+  );
+  if (parsed.chairPersonId) {
+    statements.push(
+      context.env.DB.prepare(
+        `
           INSERT INTO evaluation_team_members (
             team_id, event_id, person_id, role, joined_at, removed_at
           ) VALUES (?, ?, ?, 'chair', unixepoch(), NULL)
           ON CONFLICT(team_id, person_id) DO UPDATE SET
             role = 'chair', joined_at = unixepoch(), removed_at = NULL
         `,
-        ).bind(teamId, viewer.eventId, parsed.chairPersonId),
-      );
-    }
-    statements.push(
-      this.env.DB.prepare(
-        `
+      ).bind(teamId, viewer.eventId, parsed.chairPersonId),
+    );
+  }
+  statements.push(
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
           entity_type, entity_id, metadata_json, created_at
@@ -165,64 +176,73 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
             WHERE id = ? AND event_id = ? AND name = ? AND status = ?
          )
       `,
-      ).bind(
-        operationId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        parsed.teamId ? "evaluation.team.updated" : "evaluation.team.created",
-        teamId,
-        JSON.stringify({ status: parsed.status }),
-        teamId,
-        viewer.eventId,
-        parsed.name,
-        parsed.status,
-      ),
-    );
-    const [changed] = await this.env.DB.batch(statements);
-    if ((changed.meta.changes ?? 0) !== 1) {
-      if (parsed.chairPersonId) {
-        const chairStillAuthorised = await this.env.DB.prepare(
-          `
+    ).bind(
+      operationId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      parsed.teamId ? "evaluation.team.updated" : "evaluation.team.created",
+      teamId,
+      JSON.stringify({ status: parsed.status }),
+      teamId,
+      viewer.eventId,
+      parsed.name,
+      parsed.status,
+    ),
+  );
+  const [changed] = await context.env.DB.batch(statements);
+  if ((changed.meta.changes ?? 0) !== 1) {
+    if (parsed.chairPersonId) {
+      const chairStillAuthorised = await context.env.DB.prepare(
+        `
           SELECT 1 FROM memberships
            WHERE event_id = ? AND person_id = ?
              AND role = 'committee_chair' AND accepted_at IS NOT NULL
              AND revoked_at IS NULL
         `,
-        )
-          .bind(viewer.eventId, parsed.chairPersonId)
-          .first();
-        if (!chairStillAuthorised) {
-          throw new EvaluationStateError(
-            "The selected team chair no longer has active committee-chair access.",
-          );
-        }
+      )
+        .bind(viewer.eventId, parsed.chairPersonId)
+        .first();
+      if (!chairStillAuthorised) {
+        throw new EvaluationStateError(
+          "The selected team chair no longer has active committee-chair access.",
+        );
       }
-      throw new EvaluationStateError(
-        "The evaluation team was not found in this event.",
-      );
     }
-    return teamId;
-  }
-
-  async changeTeamMember(viewer: Viewer, input: unknown) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.team_member.change",
-      input,
-      undefined,
-      () => this.changeTeamMemberD1(viewer, input),
+    throw new EvaluationStateError(
+      "The evaluation team was not found in this event.",
     );
   }
+  return teamId;
+}
 
-  protected async changeTeamMemberD1(viewer: Viewer, input: unknown) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const parsed = evaluationTeamMemberSchema.parse(input);
-    const authorisedPerson =
-      parsed.operation === "add"
-        ? await this.env.DB.prepare(
-            `
+export async function changeTeamMember(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.team_member.change",
+    input,
+    undefined,
+    () => changeTeamMemberD1(context, viewer, input),
+  );
+}
+
+async function changeTeamMemberD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const parsed = evaluationTeamMemberSchema.parse(input);
+  const authorisedPerson =
+    parsed.operation === "add"
+      ? await context.env.DB.prepare(
+          `
             SELECT 1 FROM memberships m
             JOIN evaluation_teams t ON t.event_id = m.event_id
              WHERE t.id = ? AND t.event_id = ? AND t.status = 'active'
@@ -230,46 +250,46 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                AND m.revoked_at IS NULL
                AND m.role IN ('evaluator','committee_chair')
           `,
-          )
-            .bind(parsed.teamId, viewer.eventId, parsed.personId)
-            .first()
-        : await this.env.DB.prepare(
-            `
+        )
+          .bind(parsed.teamId, viewer.eventId, parsed.personId)
+          .first()
+      : await context.env.DB.prepare(
+          `
             SELECT 1 FROM evaluation_team_members tm
             JOIN evaluation_teams t
               ON t.id = tm.team_id AND t.event_id = tm.event_id
              WHERE tm.team_id = ? AND tm.event_id = ? AND tm.person_id = ?
                AND tm.removed_at IS NULL AND t.status = 'active'
           `,
-          )
-            .bind(parsed.teamId, viewer.eventId, parsed.personId)
-            .first();
-    if (!authorisedPerson) {
-      throw new EvaluationStateError(
-        "The person or active team was not found in this event.",
-      );
-    }
-    if (parsed.operation === "add" && parsed.role === "chair") {
-      const membership = await this.env.DB.prepare(
-        `
+        )
+          .bind(parsed.teamId, viewer.eventId, parsed.personId)
+          .first();
+  if (!authorisedPerson) {
+    throw new EvaluationStateError(
+      "The person or active team was not found in this event.",
+    );
+  }
+  if (parsed.operation === "add" && parsed.role === "chair") {
+    const membership = await context.env.DB.prepare(
+      `
         SELECT 1 FROM memberships
          WHERE event_id = ? AND person_id = ? AND role = 'committee_chair'
            AND accepted_at IS NOT NULL AND revoked_at IS NULL
       `,
-      )
-        .bind(viewer.eventId, parsed.personId)
-        .first();
-      if (!membership) {
-        throw new EvaluationStateError(
-          "Only an active committee chair can be the chair of an evaluation team.",
-        );
-      }
+    )
+      .bind(viewer.eventId, parsed.personId)
+      .first();
+    if (!membership) {
+      throw new EvaluationStateError(
+        "Only an active committee chair can be the chair of an evaluation team.",
+      );
     }
-    const operationId = crypto.randomUUID();
-    const mutation =
-      parsed.operation === "add"
-        ? this.env.DB.prepare(
-            `
+  }
+  const operationId = crypto.randomUUID();
+  const mutation =
+    parsed.operation === "add"
+      ? context.env.DB.prepare(
+          `
             INSERT INTO evaluation_team_members (
               team_id, event_id, person_id, role, joined_at, removed_at
             )
@@ -289,15 +309,15 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
             ON CONFLICT(team_id, person_id) DO UPDATE SET
               role = excluded.role, joined_at = unixepoch(), removed_at = NULL
           `,
-          ).bind(
-            parsed.personId,
-            parsed.role,
-            parsed.teamId,
-            viewer.eventId,
-            parsed.personId,
-          )
-        : this.env.DB.prepare(
-            `
+        ).bind(
+          parsed.personId,
+          parsed.role,
+          parsed.teamId,
+          viewer.eventId,
+          parsed.personId,
+        )
+      : context.env.DB.prepare(
+          `
             UPDATE evaluation_team_members SET removed_at = unixepoch()
              WHERE team_id = ? AND event_id = ? AND person_id = ?
                AND removed_at IS NULL
@@ -308,19 +328,19 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                     AND t.status = 'active'
                )
           `,
-          ).bind(parsed.teamId, viewer.eventId, parsed.personId);
-    const statements: D1PreparedStatement[] = [mutation];
-    if (parsed.operation === "add" && parsed.role === "chair") {
-      statements.push(
-        this.env.DB.prepare(
-          `
+        ).bind(parsed.teamId, viewer.eventId, parsed.personId);
+  const statements: D1PreparedStatement[] = [mutation];
+  if (parsed.operation === "add" && parsed.role === "chair") {
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE evaluation_team_members SET role = 'evaluator'
            WHERE team_id = ? AND event_id = ? AND person_id <> ?
              AND role = 'chair' AND removed_at IS NULL
         `,
-        ).bind(parsed.teamId, viewer.eventId, parsed.personId),
-        this.env.DB.prepare(
-          `
+      ).bind(parsed.teamId, viewer.eventId, parsed.personId),
+      context.env.DB.prepare(
+        `
           UPDATE evaluation_teams SET chair_person_id = ?, updated_at = unixepoch()
            WHERE id = ? AND event_id = ? AND status = 'active'
              AND EXISTS (
@@ -331,12 +351,12 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                   AND tm.removed_at IS NULL
              )
         `,
-        ).bind(parsed.personId, parsed.teamId, viewer.eventId, parsed.personId),
-      );
-    } else if (parsed.operation === "add") {
-      statements.push(
-        this.env.DB.prepare(
-          `
+      ).bind(parsed.personId, parsed.teamId, viewer.eventId, parsed.personId),
+    );
+  } else if (parsed.operation === "add") {
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE evaluation_teams SET chair_person_id = NULL,
                  updated_at = unixepoch()
            WHERE id = ? AND event_id = ? AND chair_person_id = ?
@@ -348,22 +368,22 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                   AND tm.removed_at IS NULL
              )
         `,
-        ).bind(parsed.teamId, viewer.eventId, parsed.personId, parsed.personId),
-      );
-    } else if (parsed.operation === "remove") {
-      statements.push(
-        this.env.DB.prepare(
-          `
+      ).bind(parsed.teamId, viewer.eventId, parsed.personId, parsed.personId),
+    );
+  } else if (parsed.operation === "remove") {
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE evaluation_teams SET chair_person_id = NULL,
                  updated_at = unixepoch()
            WHERE id = ? AND event_id = ? AND chair_person_id = ?
         `,
-        ).bind(parsed.teamId, viewer.eventId, parsed.personId),
-      );
-    }
-    statements.push(
-      this.env.DB.prepare(
-        `
+      ).bind(parsed.teamId, viewer.eventId, parsed.personId),
+    );
+  }
+  statements.push(
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
           entity_type, entity_id, metadata_json, created_at
@@ -387,82 +407,86 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
              ))
            )
       `,
-      ).bind(
-        operationId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        parsed.operation === "add"
-          ? "evaluation.team.member.added"
-          : "evaluation.team.member.removed",
-        parsed.teamId,
-        JSON.stringify({
-          personId: parsed.personId,
-          role: parsed.role,
-        }),
-        parsed.teamId,
-        viewer.eventId,
-        parsed.operation,
-        parsed.teamId,
-        viewer.eventId,
-        parsed.personId,
-        parsed.role,
-        parsed.operation,
-        parsed.teamId,
-        viewer.eventId,
-        parsed.personId,
-      ),
-    );
-    const results = await this.env.DB.batch(statements);
-    const changed = results[0];
-    const audited = results.at(-1);
-    if (
-      (changed?.meta.changes ?? 0) !== 1 ||
-      (audited?.meta.changes ?? 0) !== 1
-    ) {
-      throw new EvaluationStateError(
-        parsed.operation === "remove"
-          ? "The person is not an active member of this team."
-          : "The team member could not be saved.",
-      );
-    }
-  }
-
-  async changeRoundReviewerPool(
-    viewer: EvaluationAdminActor,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.round_reviewer.change",
-      input,
-      command,
-      () => this.changeRoundReviewerPoolD1(viewer, input, command),
-    );
-  }
-
-  protected async changeRoundReviewerPoolD1(
-    viewer: EvaluationAdminActor,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ): Promise<EvaluationRoundReviewerResult> {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const commandState = await this.prepareApiCommand(
-      viewer,
-      "evaluation.round_reviewer.change",
-      command,
-      roundReviewerCommandResultSchema,
-    );
-    if (commandState.replay) return commandState.replay;
-    const auditActor = evaluationAuditActor(viewer);
-    const commandGuard = this.commandGuard(commandState.prepared);
-    const parsed = evaluationRoundReviewerSchema.parse(input);
-    const membership =
+    ).bind(
+      operationId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
       parsed.operation === "add"
-        ? await this.env.DB.prepare(
-            `
+        ? "evaluation.team.member.added"
+        : "evaluation.team.member.removed",
+      parsed.teamId,
+      JSON.stringify({
+        personId: parsed.personId,
+        role: parsed.role,
+      }),
+      parsed.teamId,
+      viewer.eventId,
+      parsed.operation,
+      parsed.teamId,
+      viewer.eventId,
+      parsed.personId,
+      parsed.role,
+      parsed.operation,
+      parsed.teamId,
+      viewer.eventId,
+      parsed.personId,
+    ),
+  );
+  const results = await context.env.DB.batch(statements);
+  const changed = results[0];
+  const audited = results.at(-1);
+  if (
+    (changed?.meta.changes ?? 0) !== 1 ||
+    (audited?.meta.changes ?? 0) !== 1
+  ) {
+    throw new EvaluationStateError(
+      parsed.operation === "remove"
+        ? "The person is not an active member of this team."
+        : "The team member could not be saved.",
+    );
+  }
+}
+
+export async function changeRoundReviewerPool(
+  context: EvaluationContext,
+  viewer: EvaluationAdminActor,
+  input: unknown,
+  command?: EvaluationApiCommand,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.round_reviewer.change",
+    input,
+    command,
+    () => changeRoundReviewerPoolD1(context, viewer, input, command),
+  );
+}
+
+async function changeRoundReviewerPoolD1(
+  context: EvaluationContext,
+  viewer: EvaluationAdminActor,
+  input: unknown,
+  command?: EvaluationApiCommand,
+): Promise<EvaluationRoundReviewerResult> {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const commandState = await prepareApiCommand(
+    context,
+    viewer,
+    "evaluation.round_reviewer.change",
+    command,
+    roundReviewerCommandResultSchema,
+  );
+  if (commandState.replay) return commandState.replay;
+  const auditActor = evaluationAuditActor(viewer);
+  const commandGuard = evaluationCommandGuard(commandState.prepared);
+  const parsed = evaluationRoundReviewerSchema.parse(input);
+  const membership =
+    parsed.operation === "add"
+      ? await context.env.DB.prepare(
+          `
             SELECT 1
               FROM memberships m
               JOIN events e
@@ -471,11 +495,11 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                AND m.accepted_at IS NOT NULL AND m.revoked_at IS NULL
                AND m.role IN ('evaluator','committee_chair')
           `,
-          )
-            .bind(viewer.organisationId, viewer.eventId, parsed.personId)
-            .first()
-        : await this.env.DB.prepare(
-            `
+        )
+          .bind(viewer.organisationId, viewer.eventId, parsed.personId)
+          .first()
+      : await context.env.DB.prepare(
+          `
             SELECT 1
               FROM evaluation_round_reviewers pool
               JOIN evaluation_rounds round
@@ -487,27 +511,27 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
              WHERE pool.event_id = ? AND pool.round_id = ? AND pool.person_id = ?
                AND round.status <> 'archived' AND plan.status <> 'archived'
           `,
+        )
+          .bind(
+            viewer.organisationId,
+            viewer.eventId,
+            parsed.roundId,
+            parsed.personId,
           )
-            .bind(
-              viewer.organisationId,
-              viewer.eventId,
-              parsed.roundId,
-              parsed.personId,
-            )
-            .first();
-    if (!membership) {
-      throw new EvaluationStateError(
-        parsed.operation === "add"
-          ? "Only an active evaluator or committee chair in this event can join a round pool."
-          : "The evaluator is not in this round pool.",
-      );
-    }
-    const operationId = crypto.randomUUID();
-    const mutations =
+          .first();
+  if (!membership) {
+    throw new EvaluationStateError(
       parsed.operation === "add"
-        ? [
-            this.env.DB.prepare(
-              `
+        ? "Only an active evaluator or committee chair in this event can join a round pool."
+        : "The evaluator is not in this round pool.",
+    );
+  }
+  const operationId = crypto.randomUUID();
+  const mutations =
+    parsed.operation === "add"
+      ? [
+          context.env.DB.prepare(
+            `
             INSERT INTO evaluation_round_reviewers (
               id, event_id, round_id, person_id, added_by_person_id,
               revision, created_at, updated_at
@@ -531,20 +555,20 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
               revision = evaluation_round_reviewers.revision + 1,
               updated_at = unixepoch(), added_by_person_id = excluded.added_by_person_id
           `,
-            ).bind(
-              crypto.randomUUID(),
-              parsed.personId,
-              viewer.personId,
-              viewer.organisationId,
-              parsed.personId,
-              parsed.roundId,
-              viewer.eventId,
-              ...commandGuard.bindings,
-            ),
-          ]
-        : [
-            this.env.DB.prepare(
-              `
+          ).bind(
+            crypto.randomUUID(),
+            parsed.personId,
+            viewer.personId,
+            viewer.organisationId,
+            parsed.personId,
+            parsed.roundId,
+            viewer.eventId,
+            ...commandGuard.bindings,
+          ),
+        ]
+      : [
+          context.env.DB.prepare(
+            `
             UPDATE evaluator_assignments
                SET status = 'cancelled', revision = revision + 1,
                    last_operation_id = ?, cancellation_reason = 'reviewer_removed'
@@ -563,16 +587,16 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                )
                ${commandGuard.sql}
           `,
-            ).bind(
-              operationId,
-              viewer.eventId,
-              parsed.roundId,
-              parsed.personId,
-              viewer.organisationId,
-              ...commandGuard.bindings,
-            ),
-            this.env.DB.prepare(
-              `
+          ).bind(
+            operationId,
+            viewer.eventId,
+            parsed.roundId,
+            parsed.personId,
+            viewer.organisationId,
+            ...commandGuard.bindings,
+          ),
+          context.env.DB.prepare(
+            `
             DELETE FROM evaluation_round_reviewers
              WHERE event_id = ? AND round_id = ? AND person_id = ?
                AND EXISTS (
@@ -588,15 +612,15 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                )
                ${commandGuard.sql}
           `,
-            ).bind(
-              viewer.eventId,
-              parsed.roundId,
-              parsed.personId,
-              viewer.organisationId,
-              ...commandGuard.bindings,
-            ),
-            this.env.DB.prepare(
-              `
+          ).bind(
+            viewer.eventId,
+            parsed.roundId,
+            parsed.personId,
+            viewer.organisationId,
+            ...commandGuard.bindings,
+          ),
+          context.env.DB.prepare(
+            `
             UPDATE submissions
                SET status = 'submitted', revision = revision + 1,
                    last_operation_id = ?, updated_at = unixepoch()
@@ -617,10 +641,10 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                     AND cancelled.cancellation_reason = 'reviewer_removed'
                )
           `,
-            ).bind(operationId, viewer.eventId, parsed.personId, operationId),
-          ];
-    const audit = this.env.DB.prepare(
-      `
+          ).bind(operationId, viewer.eventId, parsed.personId, operationId),
+        ];
+  const audit = context.env.DB.prepare(
+    `
       INSERT INTO audit_events (
         id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, actor_id, action,
         entity_type, entity_id, metadata_json, created_at
@@ -647,42 +671,43 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
        )
        ${commandGuard.sql}
     `,
-    ).bind(
-      operationId,
-      auditActor.actorKind,
-      auditActor.origin,
-      viewer.organisationId,
-      viewer.eventId,
-      auditActor.personId,
-      auditActor.actorId,
-      parsed.operation === "add"
-        ? "evaluation.round.reviewer.added"
-        : "evaluation.round.reviewer.removed",
-      parsed.roundId,
-      parsed.personId,
-      viewer.eventId,
-      parsed.roundId,
-      parsed.personId,
-      operationId,
-      viewer.organisationId,
-      parsed.roundId,
-      viewer.eventId,
-      ...commandGuard.bindings,
-    );
-    const commandStatements = this.commandClaimStatements(
-      commandState.prepared,
-    );
-    const domainStatementIndex = commandStatements.length;
-    const auditIndex = domainStatementIndex + mutations.length;
-    const statements: D1PreparedStatement[] = [
-      ...commandStatements,
-      ...mutations,
-      audit,
-    ];
-    if (commandState.prepared) {
-      statements.push(
-        this.env.DB.prepare(
-          `
+  ).bind(
+    operationId,
+    auditActor.actorKind,
+    auditActor.origin,
+    viewer.organisationId,
+    viewer.eventId,
+    auditActor.personId,
+    auditActor.actorId,
+    parsed.operation === "add"
+      ? "evaluation.round.reviewer.added"
+      : "evaluation.round.reviewer.removed",
+    parsed.roundId,
+    parsed.personId,
+    viewer.eventId,
+    parsed.roundId,
+    parsed.personId,
+    operationId,
+    viewer.organisationId,
+    parsed.roundId,
+    viewer.eventId,
+    ...commandGuard.bindings,
+  );
+  const commandStatements = commandClaimStatements(
+    context,
+    commandState.prepared,
+  );
+  const domainStatementIndex = commandStatements.length;
+  const auditIndex = domainStatementIndex + mutations.length;
+  const statements: D1PreparedStatement[] = [
+    ...commandStatements,
+    ...mutations,
+    audit,
+  ];
+  if (commandState.prepared) {
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE idempotency_records
              SET status = 'completed', response_status = 200,
                  response_json = json_object(
@@ -712,65 +737,64 @@ export class EvaluationConfigurationWorkflows extends EvaluationServiceFoundatio
                   AND committed_audit.action = ?
              )
         `,
-        ).bind(
-          parsed.roundId,
-          parsed.personId,
-          parsed.operation,
-          parsed.operation,
-          viewer.eventId,
-          parsed.roundId,
-          parsed.personId,
-          operationId,
-          parsed.roundId,
-          commandState.prepared.recordId,
-          viewer.organisationId,
-          viewer.eventId,
-          commandState.prepared.actor.actorId,
-          commandState.prepared.input.idempotencyKey,
-          commandState.prepared.input.requestHash,
-          operationId,
-          parsed.operation === "add"
-            ? "evaluation.round.reviewer.added"
-            : "evaluation.round.reviewer.removed",
-        ),
-      );
-    }
-    const results = await this.env.DB.batch(statements);
-    const changed =
-      results[domainStatementIndex + (parsed.operation === "add" ? 0 : 1)];
-    const audited = results[auditIndex];
-    const commandCompleted = commandState.prepared
-      ? (results.at(-1)?.meta.changes ?? 0) === 1
-      : true;
-    if (
-      (changed?.meta.changes ?? 0) !== 1 ||
-      (audited?.meta.changes ?? 0) !== 1 ||
-      !commandCompleted
-    ) {
-      const replay = await this.recoverApiCommand(commandState.prepared);
-      if (replay) return replay;
-      throw new EvaluationRevisionConflictError(
-        "The round reviewer pool changed before it could be saved. Refresh and try again.",
-      );
-    }
-    const result: EvaluationRoundReviewerResult = {
-      roundId: parsed.roundId,
-      personId: parsed.personId,
-      operation: parsed.operation,
-      cancelledAssignmentCount:
-        parsed.operation === "remove"
-          ? (results[domainStatementIndex]?.meta.changes ?? 0)
-          : 0,
-    };
-    if (commandState.prepared) {
-      const replay = await this.readApiCommand(commandState.prepared);
-      if (!replay) {
-        throw new Error(
-          "The evaluation reviewer-pool command did not commit an idempotency result.",
-        );
-      }
-      return replay;
-    }
-    return result;
+      ).bind(
+        parsed.roundId,
+        parsed.personId,
+        parsed.operation,
+        parsed.operation,
+        viewer.eventId,
+        parsed.roundId,
+        parsed.personId,
+        operationId,
+        parsed.roundId,
+        commandState.prepared.recordId,
+        viewer.organisationId,
+        viewer.eventId,
+        commandState.prepared.actor.actorId,
+        commandState.prepared.input.idempotencyKey,
+        commandState.prepared.input.requestHash,
+        operationId,
+        parsed.operation === "add"
+          ? "evaluation.round.reviewer.added"
+          : "evaluation.round.reviewer.removed",
+      ),
+    );
   }
+  const results = await context.env.DB.batch(statements);
+  const changed =
+    results[domainStatementIndex + (parsed.operation === "add" ? 0 : 1)];
+  const audited = results[auditIndex];
+  const commandCompleted = commandState.prepared
+    ? (results.at(-1)?.meta.changes ?? 0) === 1
+    : true;
+  if (
+    (changed?.meta.changes ?? 0) !== 1 ||
+    (audited?.meta.changes ?? 0) !== 1 ||
+    !commandCompleted
+  ) {
+    const replay = await recoverApiCommand(context, commandState.prepared);
+    if (replay) return replay;
+    throw new EvaluationRevisionConflictError(
+      "The round reviewer pool changed before it could be saved. Refresh and try again.",
+    );
+  }
+  const result: EvaluationRoundReviewerResult = {
+    roundId: parsed.roundId,
+    personId: parsed.personId,
+    operation: parsed.operation,
+    cancelledAssignmentCount:
+      parsed.operation === "remove"
+        ? (results[domainStatementIndex]?.meta.changes ?? 0)
+        : 0,
+  };
+  if (commandState.prepared) {
+    const replay = await readApiCommand(context, commandState.prepared);
+    if (!replay) {
+      throw new Error(
+        "The evaluation reviewer-pool command did not commit an idempotency result.",
+      );
+    }
+    return replay;
+  }
+  return result;
 }

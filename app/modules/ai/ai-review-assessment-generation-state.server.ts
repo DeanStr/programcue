@@ -10,7 +10,12 @@ import {
   AiReviewAssessmentIntentConflictError,
   AiReviewAssessmentStateError,
 } from "./ai-review-assessment-errors";
-import { AiReviewAssessmentFoundation } from "./ai-review-assessment-foundation.server";
+import {
+  type AiReviewAssessmentContext,
+  assertViewerEvent,
+  generationRequestHash,
+  generationTargetKey,
+} from "./ai-review-assessment-foundation.server";
 import {
   assertAssessmentAdministrator,
   epochSeconds,
@@ -19,47 +24,47 @@ import {
   generationReconciliationInputSchema,
 } from "./ai-review-assessment-support.server";
 
-export class AiReviewAssessmentGenerationState extends AiReviewAssessmentFoundation {
-  protected async reserveGeneration(
-    viewer: Viewer,
-    input: {
-      generationIntentId: string;
-      targetKey: string;
-      payload: GenerationOperationPayload;
-    },
-  ): Promise<
-    | { kind: "claimed"; claimToken: string }
-    | { kind: "existing"; operation: GenerationOperationRow }
-  > {
-    const claimToken = crypto.randomUUID();
-    const now = epochSeconds(this.now());
-    const idempotencyKey = generationAttemptIdempotencyKey(
-      input.generationIntentId,
-      input.targetKey,
-      input.payload.retryOfOperationId,
-    );
-    const metadata = JSON.stringify({
-      operationId: input.generationIntentId,
-      retryOfOperationId: input.payload.retryOfOperationId,
-      assessmentId: input.payload.assessmentId,
-      roundId: input.payload.roundId,
-      submissionId: input.payload.submissionId,
-      provider: input.payload.provider,
-      model: input.payload.model,
-      roundRevision: input.payload.roundRevision,
-      scorecardId: input.payload.scorecardId,
-      scorecardVersion: input.payload.scorecardVersion,
-      submissionRevisionId: input.payload.submissionRevisionId,
-      submissionRevisionNumber: input.payload.submissionRevisionNumber,
-      sourceSnapshotSha256: input.payload.sourceSnapshotSha256,
-      modelInputSha256: input.payload.modelInputSha256,
-      promptVersion: input.payload.promptVersion,
-      criterionIds: input.payload.criterionIds,
-    });
-    await this.dependencies.beforeGenerationReserved?.();
-    await this.env.DB.batch([
-      this.env.DB.prepare(
-        `INSERT OR IGNORE INTO operation_jobs (
+export async function reserveGeneration(
+  context: AiReviewAssessmentContext,
+  viewer: Viewer,
+  input: {
+    generationIntentId: string;
+    targetKey: string;
+    payload: GenerationOperationPayload;
+  },
+): Promise<
+  | { kind: "claimed"; claimToken: string }
+  | { kind: "existing"; operation: GenerationOperationRow }
+> {
+  const claimToken = crypto.randomUUID();
+  const now = epochSeconds(context.now());
+  const idempotencyKey = generationAttemptIdempotencyKey(
+    input.generationIntentId,
+    input.targetKey,
+    input.payload.retryOfOperationId,
+  );
+  const metadata = JSON.stringify({
+    operationId: input.generationIntentId,
+    retryOfOperationId: input.payload.retryOfOperationId,
+    assessmentId: input.payload.assessmentId,
+    roundId: input.payload.roundId,
+    submissionId: input.payload.submissionId,
+    provider: input.payload.provider,
+    model: input.payload.model,
+    roundRevision: input.payload.roundRevision,
+    scorecardId: input.payload.scorecardId,
+    scorecardVersion: input.payload.scorecardVersion,
+    submissionRevisionId: input.payload.submissionRevisionId,
+    submissionRevisionNumber: input.payload.submissionRevisionNumber,
+    sourceSnapshotSha256: input.payload.sourceSnapshotSha256,
+    modelInputSha256: input.payload.modelInputSha256,
+    promptVersion: input.payload.promptVersion,
+    criterionIds: input.payload.criterionIds,
+  });
+  await context.dependencies.beforeGenerationReserved?.();
+  await context.env.DB.batch([
+    context.env.DB.prepare(
+      `INSERT OR IGNORE INTO operation_jobs (
          id, organisation_id, event_id, requested_by_person_id, type,
          idempotency_key, correlation_id, status, payload_json,
          progress_total, progress_completed, progress_failed, attempt_count,
@@ -124,33 +129,33 @@ export class AiReviewAssessmentGenerationState extends AiReviewAssessmentFoundat
                      ) = ?
             )
           )`,
-      ).bind(
-        input.generationIntentId,
-        viewer.personId,
-        idempotencyKey,
-        input.generationIntentId,
-        JSON.stringify(input.payload),
-        claimToken,
-        now + GENERATION_LEASE_SECONDS,
-        now,
-        now,
-        now,
-        input.payload.roundId,
-        input.payload.submissionId,
-        viewer.eventId,
-        viewer.organisationId,
-        input.payload.roundRevision,
-        input.payload.scorecardId,
-        input.payload.scorecardVersion,
-        input.payload.sourceSnapshotJson,
-        input.payload.submissionRevisionId,
-        input.payload.submissionRevisionNumber,
-        input.targetKey,
-        input.payload.retryOfOperationId,
-        input.payload.retryOfOperationId,
-      ),
-      this.env.DB.prepare(
-        `INSERT OR IGNORE INTO audit_events (
+    ).bind(
+      input.generationIntentId,
+      viewer.personId,
+      idempotencyKey,
+      input.generationIntentId,
+      JSON.stringify(input.payload),
+      claimToken,
+      now + GENERATION_LEASE_SECONDS,
+      now,
+      now,
+      now,
+      input.payload.roundId,
+      input.payload.submissionId,
+      viewer.eventId,
+      viewer.organisationId,
+      input.payload.roundRevision,
+      input.payload.scorecardId,
+      input.payload.scorecardVersion,
+      input.payload.sourceSnapshotJson,
+      input.payload.submissionRevisionId,
+      input.payload.submissionRevisionNumber,
+      input.targetKey,
+      input.payload.retryOfOperationId,
+      input.payload.retryOfOperationId,
+    ),
+    context.env.DB.prepare(
+      `INSERT OR IGNORE INTO audit_events (
          id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
          entity_type, entity_id, correlation_id, metadata_json, created_at
        )
@@ -169,32 +174,32 @@ export class AiReviewAssessmentGenerationState extends AiReviewAssessmentFoundat
                AND event.repository_provider = 'd1'
                AND event.participant_retention_completed_at IS NULL
           )`,
-      ).bind(
-        `ai-review-assessment-requested:${input.generationIntentId}`,
-        input.payload.submissionId,
-        metadata,
-        now,
-        input.generationIntentId,
-        viewer.eventId,
-        viewer.organisationId,
-        claimToken,
-      ),
-    ]);
-    const exactOperation = await this.operations.loadExactGenerationOperation(
+    ).bind(
+      `ai-review-assessment-requested:${input.generationIntentId}`,
+      input.payload.submissionId,
+      metadata,
+      now,
       input.generationIntentId,
-    );
-    const operation =
-      exactOperation ??
-      (input.payload.retryOfOperationId
-        ? null
-        : await this.operations.loadGenerationOperation(
-            input.generationIntentId,
-            viewer.eventId,
-            input.targetKey,
-          ));
-    if (!operation) {
-      const state = await this.env.DB.prepare(
-        `SELECT event.repository_provider AS repositoryProvider,
+      viewer.eventId,
+      viewer.organisationId,
+      claimToken,
+    ),
+  ]);
+  const exactOperation = await context.operations.loadExactGenerationOperation(
+    input.generationIntentId,
+  );
+  const operation =
+    exactOperation ??
+    (input.payload.retryOfOperationId
+      ? null
+      : await context.operations.loadGenerationOperation(
+          input.generationIntentId,
+          viewer.eventId,
+          input.targetKey,
+        ));
+  if (!operation) {
+    const state = await context.env.DB.prepare(
+      `SELECT event.repository_provider AS repositoryProvider,
               event.participant_retention_completed_at AS retentionCompletedAt,
               EXISTS (
                 SELECT 1
@@ -253,158 +258,158 @@ export class AiReviewAssessmentGenerationState extends AiReviewAssessmentFoundat
               ) AS retryAlreadyCreated
          FROM events event
         WHERE event.id = ? AND event.organisation_id = ?`,
+    )
+      .bind(
+        input.payload.submissionId,
+        input.payload.roundId,
+        input.payload.roundRevision,
+        input.payload.scorecardId,
+        input.payload.scorecardVersion,
+        input.payload.sourceSnapshotJson,
+        input.payload.submissionRevisionId,
+        input.payload.submissionRevisionNumber,
+        input.targetKey,
+        input.payload.retryOfOperationId,
+        viewer.eventId,
+        viewer.organisationId,
       )
-        .bind(
-          input.payload.submissionId,
-          input.payload.roundId,
-          input.payload.roundRevision,
-          input.payload.scorecardId,
-          input.payload.scorecardVersion,
-          input.payload.sourceSnapshotJson,
-          input.payload.submissionRevisionId,
-          input.payload.submissionRevisionNumber,
-          input.targetKey,
-          input.payload.retryOfOperationId,
-          viewer.eventId,
-          viewer.organisationId,
-        )
-        .first<{
-          repositoryProvider: string;
-          retentionCompletedAt: number | null;
-          targetIsCurrent: number | boolean;
-          generationInProgress: number | boolean;
-          retryAlreadyCreated: number | boolean;
-        }>();
-      if (!state) {
-        throw new Error(
-          "The authorised event disappeared during AI assessment reservation.",
-        );
-      }
-      if (state.repositoryProvider !== "d1") {
-        await this.assertViewerEvent(viewer);
-      }
-      if (state.retentionCompletedAt !== null) {
-        throw new AiReviewAssessmentStateError(
-          "Participant retention has completed for this event, so no new AI assessment can be generated.",
-        );
-      }
-      if (!state.targetIsCurrent) {
-        throw new AiReviewAssessmentStateError(
-          "The review cycle, rubric or proposal changed before the AI assessment was reserved. Refresh before generating it.",
-        );
-      }
-      if (state.generationInProgress) {
-        throw new AiReviewAssessmentStateError(
-          "An AI first-pass assessment attempt is already running for this exact round and submission.",
-        );
-      }
-      if (state.retryAlreadyCreated) {
-        throw new AiReviewAssessmentStateError(
-          "A newer retry already exists for this failed AI assessment attempt. Refresh before retrying the latest failure.",
-        );
-      }
-      throw new Error("The AI assessment operation could not be recorded.");
+      .first<{
+        repositoryProvider: string;
+        retentionCompletedAt: number | null;
+        targetIsCurrent: number | boolean;
+        generationInProgress: number | boolean;
+        retryAlreadyCreated: number | boolean;
+      }>();
+    if (!state) {
+      throw new Error(
+        "The authorised event disappeared during AI assessment reservation.",
+      );
     }
-    if (
-      operation.id === input.generationIntentId &&
-      operation.claimToken === claimToken
-    ) {
-      return { kind: "claimed", claimToken };
+    if (state.repositoryProvider !== "d1") {
+      await assertViewerEvent(context, viewer);
     }
-    return { kind: "existing", operation };
+    if (state.retentionCompletedAt !== null) {
+      throw new AiReviewAssessmentStateError(
+        "Participant retention has completed for this event, so no new AI assessment can be generated.",
+      );
+    }
+    if (!state.targetIsCurrent) {
+      throw new AiReviewAssessmentStateError(
+        "The review cycle, rubric or proposal changed before the AI assessment was reserved. Refresh before generating it.",
+      );
+    }
+    if (state.generationInProgress) {
+      throw new AiReviewAssessmentStateError(
+        "An AI first-pass assessment attempt is already running for this exact round and submission.",
+      );
+    }
+    if (state.retryAlreadyCreated) {
+      throw new AiReviewAssessmentStateError(
+        "A newer retry already exists for this failed AI assessment attempt. Refresh before retrying the latest failure.",
+      );
+    }
+    throw new Error("The AI assessment operation could not be recorded.");
   }
-
-  protected async assertReconciliationScope(
-    viewer: Viewer,
-    operation: GenerationOperationRow,
+  if (
+    operation.id === input.generationIntentId &&
+    operation.claimToken === claimToken
   ) {
-    if (
-      operation.organisationId !== viewer.organisationId ||
-      operation.eventId !== viewer.eventId ||
-      operation.type !== "ai.review_assessment.generate" ||
-      !operation.requestedByPersonId
-    ) {
-      throw new AiReviewAssessmentIntentConflictError();
-    }
-    const payload = parseGenerationOperationPayload(
-      operation.payloadJson,
+    return { kind: "claimed", claimToken };
+  }
+  return { kind: "existing", operation };
+}
+
+async function assertReconciliationScope(
+  viewer: Viewer,
+  operation: GenerationOperationRow,
+) {
+  if (
+    operation.organisationId !== viewer.organisationId ||
+    operation.eventId !== viewer.eventId ||
+    operation.type !== "ai.review_assessment.generate" ||
+    !operation.requestedByPersonId
+  ) {
+    throw new AiReviewAssessmentIntentConflictError();
+  }
+  const payload = parseGenerationOperationPayload(
+    operation.payloadJson,
+    operation.id,
+  );
+  const [requestHash, targetKey] = await Promise.all([
+    generationRequestHash(payload, payload),
+    generationTargetKey(payload),
+  ]);
+  if (
+    payload.generationIntentId !== operation.id ||
+    payload.requestHash !== requestHash ||
+    payload.targetKey !== targetKey ||
+    operation.idempotencyKey !==
+      generationAttemptIdempotencyKey(
+        operation.id,
+        targetKey,
+        payload.retryOfOperationId,
+      )
+  ) {
+    throw new AiReviewAssessmentIntentConflictError();
+  }
+  return payload;
+}
+
+export async function reconcileGenerationAttempt(
+  context: AiReviewAssessmentContext,
+  viewer: Viewer,
+  rawInput: unknown,
+) {
+  assertAssessmentAdministrator(viewer);
+  const event = await assertViewerEvent(context, viewer);
+  if (event.retentionCompletedAt !== null) {
+    throw new AiReviewAssessmentStateError(
+      "Participant retention has completed for this event, so AI assessment attempts cannot be reconciled.",
+    );
+  }
+  const input = generationReconciliationInputSchema.parse(rawInput);
+  const operation = await context.operations.loadExactGenerationOperation(
+    input.operationId,
+  );
+  if (!operation) {
+    throw new AiReviewAssessmentStateError(
+      "The AI assessment attempt is no longer available to reconcile.",
+    );
+  }
+  const payload = await assertReconciliationScope(viewer, operation);
+  try {
+    const assessment = await context.operations.settleGenerationOperation(
+      viewer,
+      operation,
+      payload,
+    );
+    return { status: "completed" as const, assessment };
+  } catch (error) {
+    if (!(error instanceof AiReviewAssessmentStateError)) throw error;
+    const settled = await context.operations.loadExactGenerationOperation(
       operation.id,
     );
-    const [requestHash, targetKey] = await Promise.all([
-      this.generationRequestHash(payload, payload),
-      this.generationTargetKey(payload),
-    ]);
-    if (
-      payload.generationIntentId !== operation.id ||
-      payload.requestHash !== requestHash ||
-      payload.targetKey !== targetKey ||
-      operation.idempotencyKey !==
-        generationAttemptIdempotencyKey(
-          operation.id,
-          targetKey,
-          payload.retryOfOperationId,
-        )
-    ) {
-      throw new AiReviewAssessmentIntentConflictError();
-    }
-    return payload;
-  }
-
-  async reconcileGenerationAttempt(viewer: Viewer, rawInput: unknown) {
-    assertAssessmentAdministrator(viewer);
-    const event = await this.assertViewerEvent(viewer);
-    if (event.retentionCompletedAt !== null) {
-      throw new AiReviewAssessmentStateError(
-        "Participant retention has completed for this event, so AI assessment attempts cannot be reconciled.",
+    if (!settled) {
+      throw new Error(
+        `AI assessment operation ${operation.id} disappeared during reconciliation.`,
       );
     }
-    const input = generationReconciliationInputSchema.parse(rawInput);
-    const operation = await this.operations.loadExactGenerationOperation(
-      input.operationId,
-    );
-    if (!operation) {
-      throw new AiReviewAssessmentStateError(
-        "The AI assessment attempt is no longer available to reconcile.",
-      );
-    }
-    const payload = await this.assertReconciliationScope(viewer, operation);
-    try {
-      const assessment = await this.operations.settleGenerationOperation(
-        viewer,
-        operation,
-        payload,
-      );
-      return { status: "completed" as const, assessment };
-    } catch (error) {
-      if (!(error instanceof AiReviewAssessmentStateError)) throw error;
-      const settled = await this.operations.loadExactGenerationOperation(
-        operation.id,
-      );
-      if (!settled) {
-        throw new Error(
-          `AI assessment operation ${operation.id} disappeared during reconciliation.`,
-        );
-      }
-      const settledPayload = await this.assertReconciliationScope(
+    const settledPayload = await assertReconciliationScope(viewer, settled);
+    if (settled.status === "completed") {
+      const assessment = await context.operations.settleGenerationOperation(
         viewer,
         settled,
+        settledPayload,
       );
-      if (settled.status === "completed") {
-        const assessment = await this.operations.settleGenerationOperation(
-          viewer,
-          settled,
-          settledPayload,
-        );
-        return { status: "completed" as const, assessment };
-      }
-      if (settled.status !== "failed") throw error;
-      if (!settled.resultJson) {
-        throw new Error(
-          `Failed AI assessment operation ${operation.id} has no result.`,
-        );
-      }
-      parseFailedGenerationResult(settled.resultJson, settled.id);
-      return { status: "failed" as const, operationId: settled.id };
+      return { status: "completed" as const, assessment };
     }
+    if (settled.status !== "failed") throw error;
+    if (!settled.resultJson) {
+      throw new Error(
+        `Failed AI assessment operation ${operation.id} has no result.`,
+      );
+    }
+    parseFailedGenerationResult(settled.resultJson, settled.id);
+    return { status: "failed" as const, operationId: settled.id };
   }
 }

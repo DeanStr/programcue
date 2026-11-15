@@ -9,6 +9,8 @@ import {
 } from "~/modules/speakers/speaker-service.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import type { OrganisationAdministrator } from "~/platform/auth/organisation.server";
+import { bytesToHex } from "~/platform/security/bytes";
+import { sha256Bytes } from "~/platform/security/sha256";
 import {
   contactScopeBindings,
   contactScopeCte,
@@ -49,16 +51,10 @@ async function outreachOperationIds(
 ) {
   const root = `crm.outreach:${organisationId}:${eventId}:${idempotencyKey}`;
   const deterministicUuid = async (label: string) => {
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(`${root}:${label}`),
-    );
-    const bytes = new Uint8Array(digest).slice(0, 16);
+    const bytes = (await sha256Bytes(`${root}:${label}`)).slice(0, 16);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    const hex = Array.from(bytes, (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
+    const hex = bytesToHex(bytes);
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   };
   const [operationId, templateId, versionId, auditId, draftId] =
@@ -172,7 +168,6 @@ export class CrmOutreachService {
       .bind(input.eventId, viewer.organisationId)
       .first<{ name: string; venueName: string | null; city: string | null }>();
     if (!event) throw new Response("Target event not found.", { status: 404 });
-    const placeholders = uniquePersonIds.map(() => "?").join(",");
     const contacts = await this.env.DB.prepare(
       `${contactScopeCte}
        SELECT person.id,
@@ -180,10 +175,10 @@ export class CrmOutreachService {
               person.email
          FROM organisation_contact_ids scoped JOIN people person ON person.id = scoped.person_id
          LEFT JOIN scoped_contact_profiles profile ON profile.person_id = person.id
-        WHERE person.id IN (${placeholders})
+        WHERE person.id IN (SELECT value FROM json_each(?))
         ORDER BY COALESCE(profile.display_name, person.display_name) COLLATE NOCASE`,
     )
-      .bind(...contactScopeBindings(viewer), ...uniquePersonIds)
+      .bind(...contactScopeBindings(viewer), JSON.stringify(uniquePersonIds))
       .all<{ id: string; name: string; email: string }>();
     if (contacts.results.length !== uniquePersonIds.length) {
       throw new CrmStateError(

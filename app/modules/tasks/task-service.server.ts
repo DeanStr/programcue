@@ -1,9 +1,32 @@
-import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
-import { ParticipantTaskWorkflows } from "./participant-task-workflows.server";
-import { TaskAdministrationWorkflows } from "./task-administration-workflows.server";
-import type { TaskTemplateWorkflows } from "./task-template-workflows.server";
+import type { ContextArguments } from "~/lib/context-arguments";
+import type { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
+import { addComment } from "./participant-task-comment-commands.server";
 import {
-  TaskTravelOnboardingWorkflows,
+  completeParticipant,
+  undoCompletion,
+} from "./participant-task-completion-commands.server";
+import { attachCompletedFileEvidence } from "./participant-task-evidence-commands.server";
+import {
+  listParticipantTaskSnapshot,
+  listParticipantTasks,
+} from "./participant-task-queries.server";
+import { assertFileEvidenceUploadAllowed } from "./participant-task-workflow-foundation.server";
+import {
+  administerTask,
+  extendSpeakerDeadline,
+  getAdminWorkspace,
+} from "./task-administration-workflows.server";
+import {
+  createTaskContext,
+  type TaskContext,
+} from "./task-service-foundation.server";
+import {
+  assignTemplate,
+  createSessionDetailsReviewTemplate,
+  createTemplate,
+} from "./task-template-workflows.server";
+import {
+  createTravelOnboardingTemplates,
   travelOnboardingTemplatesAreReady,
 } from "./task-travel-onboarding-workflows.server";
 
@@ -18,91 +41,71 @@ export {
 
 /** Stable task-domain façade over independent template, participant and admin workflows. */
 export class TaskService {
-  private readonly templates: TaskTravelOnboardingWorkflows;
-  private readonly participants: ParticipantTaskWorkflows;
-  private readonly administration: TaskAdministrationWorkflows;
+  private readonly context: TaskContext;
 
   constructor(
     env: CloudflareEnvironment,
     dependencies: { airtable?: AirtableProviderBoundary } = {},
   ) {
-    const airtable = dependencies.airtable ?? new AirtableProviderBoundary(env);
-    const collaborators = { airtable };
-    this.templates = new TaskTravelOnboardingWorkflows(env, collaborators);
-    this.participants = new ParticipantTaskWorkflows(env, collaborators);
-    this.administration = new TaskAdministrationWorkflows(env, collaborators);
+    this.context = createTaskContext(env, dependencies);
   }
 
-  createTemplate(...args: Parameters<TaskTemplateWorkflows["createTemplate"]>) {
-    return this.templates.createTemplate(...args);
+  createTemplate(...args: ContextArguments<typeof createTemplate>) {
+    return createTemplate(this.context, ...args);
   }
 
   createTravelOnboardingTemplates(
-    ...args: Parameters<
-      TaskTravelOnboardingWorkflows["createTravelOnboardingTemplates"]
-    >
+    ...args: ContextArguments<typeof createTravelOnboardingTemplates>
   ) {
-    return this.templates.createTravelOnboardingTemplates(...args);
+    return createTravelOnboardingTemplates(this.context, ...args);
   }
 
   createSessionDetailsReviewTemplate(
-    ...args: Parameters<
-      TaskTemplateWorkflows["createSessionDetailsReviewTemplate"]
-    >
+    ...args: ContextArguments<typeof createSessionDetailsReviewTemplate>
   ) {
-    return this.templates.createSessionDetailsReviewTemplate(...args);
+    return createSessionDetailsReviewTemplate(this.context, ...args);
   }
 
-  assignTemplate(...args: Parameters<TaskTemplateWorkflows["assignTemplate"]>) {
-    return this.templates.assignTemplate(...args);
+  assignTemplate(...args: ContextArguments<typeof assignTemplate>) {
+    return assignTemplate(this.context, ...args);
   }
 
-  listParticipantTasks(
-    ...args: Parameters<ParticipantTaskWorkflows["listParticipantTasks"]>
-  ) {
-    return this.participants.listParticipantTasks(...args);
+  listParticipantTasks(...args: ContextArguments<typeof listParticipantTasks>) {
+    return listParticipantTasks(this.context, ...args);
   }
 
   listParticipantTaskSnapshot(
-    ...args: Parameters<ParticipantTaskWorkflows["listParticipantTaskSnapshot"]>
+    ...args: ContextArguments<typeof listParticipantTaskSnapshot>
   ) {
-    return this.participants.listParticipantTaskSnapshot(...args);
+    return listParticipantTaskSnapshot(this.context, ...args);
   }
 
   assertFileEvidenceUploadAllowed(
-    ...args: Parameters<
-      ParticipantTaskWorkflows["assertFileEvidenceUploadAllowed"]
-    >
+    ...args: ContextArguments<typeof assertFileEvidenceUploadAllowed>
   ) {
-    return this.participants.assertFileEvidenceUploadAllowed(...args);
+    return assertFileEvidenceUploadAllowed(this.context, ...args);
   }
 
-  completeParticipant(
-    ...args: Parameters<ParticipantTaskWorkflows["completeParticipant"]>
-  ) {
-    return this.participants.completeParticipant(...args);
+  completeParticipant(...args: ContextArguments<typeof completeParticipant>) {
+    return completeParticipant(this.context, ...args);
   }
 
-  undoCompletion(
-    ...args: Parameters<ParticipantTaskWorkflows["undoCompletion"]>
-  ) {
-    return this.participants.undoCompletion(...args);
+  undoCompletion(...args: ContextArguments<typeof undoCompletion>) {
+    return undoCompletion(this.context, ...args);
   }
 
   attachCompletedFileEvidence(
-    ...args: Parameters<ParticipantTaskWorkflows["attachCompletedFileEvidence"]>
+    ...args: ContextArguments<typeof attachCompletedFileEvidence>
   ) {
-    return this.participants.attachCompletedFileEvidence(...args);
+    return attachCompletedFileEvidence(this.context, ...args);
   }
 
-  addComment(...args: Parameters<ParticipantTaskWorkflows["addComment"]>) {
-    return this.participants.addComment(...args);
+  addComment(...args: ContextArguments<typeof addComment>) {
+    return addComment(this.context, ...args);
   }
 
-  async getAdminWorkspace(
-    ...args: Parameters<TaskAdministrationWorkflows["getAdminWorkspace"]>
-  ) {
-    const workspace = await this.administration.getAdminWorkspace(...args);
+  async getAdminWorkspace(...args: ContextArguments<typeof getAdminWorkspace>) {
+    const workspace = await getAdminWorkspace(this.context, ...args);
     return {
       ...workspace,
       travelOnboardingReady: travelOnboardingTemplatesAreReady(
@@ -111,15 +114,13 @@ export class TaskService {
     };
   }
 
-  administerTask(
-    ...args: Parameters<TaskAdministrationWorkflows["administerTask"]>
-  ) {
-    return this.administration.administerTask(...args);
+  administerTask(...args: ContextArguments<typeof administerTask>) {
+    return administerTask(this.context, ...args);
   }
 
   extendSpeakerDeadline(
-    ...args: Parameters<TaskAdministrationWorkflows["extendSpeakerDeadline"]>
+    ...args: ContextArguments<typeof extendSpeakerDeadline>
   ) {
-    return this.administration.extendSpeakerDeadline(...args);
+    return extendSpeakerDeadline(this.context, ...args);
   }
 }

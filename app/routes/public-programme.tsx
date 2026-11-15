@@ -11,6 +11,7 @@ import {
   PUBLIC_PROGRAMME_CLIENT_SEARCH_PARAMETERS,
 } from "~/lib/client-search-revalidation";
 import { requireValue } from "~/lib/required-value";
+import { eventLocalCalendarDate } from "~/lib/schedule-time";
 import {
   ProgrammeEmbedConfigurationError,
   parseProgrammeEmbedSearchParameters,
@@ -38,7 +39,6 @@ import {
 } from "~/modules/programme/public-programme-service.server";
 import { publishedSocialCardRevision } from "~/modules/public-site/public-site-presentation";
 import { getValidatedPublishedPublicSite } from "~/modules/public-site/validated-public-site.server";
-import { eventLocalCalendarDate } from "~/modules/schedule/schedule-time";
 import {
   publishedProgrammeCacheHeaders,
   publishedProgrammeNotModified,
@@ -352,6 +352,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     ).toString();
     const cacheHeaders = await publishedProgrammeCacheHeaders(
       request,
+      env,
       site,
       `public-site-${site.revision}`,
       "live",
@@ -542,6 +543,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
   const embeddedCacheHeaders = embedded
     ? await publishedProgrammeCacheHeaders(
         request,
+        env,
         programme,
         managedEmbed
           ? `managed-embed-${managedEmbed.id}-${managedEmbed.revision}`

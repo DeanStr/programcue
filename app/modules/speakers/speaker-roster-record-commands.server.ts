@@ -7,7 +7,7 @@ import {
   existingPersonOrganisationRelationshipSql,
   organisationRelationshipBindings,
   unavailableExistingEmails,
-} from "~/modules/crm/crm-contact-scope.server";
+} from "~/modules/people/person-organisation-relationship.server";
 import { ApiError } from "~/platform/api/api.server";
 import { ApiPersonIdempotencyService } from "~/platform/api/api-person-idempotency.server";
 import type { Viewer } from "~/platform/auth/authorize.server";

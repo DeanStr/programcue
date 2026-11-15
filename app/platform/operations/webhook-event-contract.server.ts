@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { AuditOrigin } from "~/platform/audit/audit-contract";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { outboundWebhookEventTypeSchema } from "./webhook-schema";
 
 export const webhookQueueEventSchema = z
@@ -78,16 +79,6 @@ function canonicalJson(value: unknown) {
     return candidate;
   };
   return JSON.stringify(normalize(JSON.parse(serialized)));
-}
-
-async function sha256Hex(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 export function webhookPayloadData(

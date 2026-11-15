@@ -1,15 +1,12 @@
+import { constantTimeEqual } from "~/platform/security/bytes";
+import { sha256Bytes } from "~/platform/security/sha256";
+
 const MINIMUM_SECRET_LENGTH = 32;
 
 function bearerToken(request: Request) {
   const authorization = request.headers.get("authorization") ?? "";
   const match = /^Bearer ([^\s]+)$/u.exec(authorization);
   return match?.[1] ?? null;
-}
-
-async function digest(value: string) {
-  return new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
-  );
 }
 
 export class EvaluationFixtureAccessConfigurationError extends Error {
@@ -33,13 +30,10 @@ export async function requireEvaluationFixtureAccess(
   if (!supplied) throw new Response("Forbidden", { status: 403 });
 
   const [expectedDigest, suppliedDigest] = await Promise.all([
-    digest(expected),
-    digest(supplied),
+    sha256Bytes(expected),
+    sha256Bytes(supplied),
   ]);
-  let mismatch = expectedDigest.length ^ suppliedDigest.length;
-  const length = Math.max(expectedDigest.length, suppliedDigest.length);
-  for (let index = 0; index < length; index += 1) {
-    mismatch |= (expectedDigest[index] ?? 0) ^ (suppliedDigest[index] ?? 0);
+  if (!constantTimeEqual(expectedDigest, suppliedDigest)) {
+    throw new Response("Forbidden", { status: 403 });
   }
-  if (mismatch !== 0) throw new Response("Forbidden", { status: 403 });
 }

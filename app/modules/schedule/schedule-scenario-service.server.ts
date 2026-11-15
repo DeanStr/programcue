@@ -5,6 +5,7 @@ import {
   canonicalAutoPlacementSessionRevisions,
   computeAutoPlacements,
 } from "./schedule-auto-placement";
+import { previewAutoPlacement } from "./schedule-auto-placement-workflow.server";
 import {
   ScheduleConfigurationError,
   ScheduleNotFoundError,
@@ -16,6 +17,7 @@ import {
 } from "./schedule-schema";
 import type {
   ScheduleEventScope,
+  ScheduleWorkflowContext,
   ScheduleWorkspace,
 } from "./schedule-service.server";
 
@@ -138,25 +140,14 @@ function hydrateScenario(
   } satisfies ScheduleScenario;
 }
 
-export class ScheduleScenarioService {
-  constructor(
-    private readonly env: CloudflareEnvironment,
-    private readonly dependencies: {
-      getWorkspace: (viewer: ScheduleEventScope) => Promise<ScheduleWorkspace>;
-      previewAutoPlacement: (
-        viewer: ScheduleEventScope,
-      ) => Promise<AutoPlacementPreview>;
-    },
-  ) {}
-
-  async list(
-    viewer: ScheduleEventScope,
-    existingWorkspace?: ScheduleWorkspace,
-  ): Promise<ScheduleScenario[]> {
-    const workspace =
-      existingWorkspace ?? (await this.dependencies.getWorkspace(viewer));
-    const rows = await this.env.DB.prepare(
-      `SELECT scenario.id, scenario.name,
+export async function listScenarios(
+  context: ScheduleWorkflowContext,
+  viewer: ScheduleEventScope,
+  existingWorkspace?: ScheduleWorkspace,
+): Promise<ScheduleScenario[]> {
+  const workspace = existingWorkspace ?? (await context.getWorkspace(viewer));
+  const rows = await context.env.DB.prepare(
+    `SELECT scenario.id, scenario.name,
               scenario.created_at AS createdAt,
               scenario.created_by_person_id AS createdByPersonId,
               scenario.preview_json AS previewJson
@@ -168,88 +159,88 @@ export class ScheduleScenarioService {
           AND scenario.discarded_at IS NULL
         ORDER BY scenario.created_at DESC, scenario.id DESC
         LIMIT ?`,
-    )
-      .bind(
-        viewer.eventId,
-        viewer.organisationId,
-        MAX_ACTIVE_SCHEDULE_SCENARIOS,
-      )
-      .all<ScenarioRow>();
-    const currentComputation =
-      rows.results.length > 0 && workspace.version?.status === "draft"
-        ? computeAutoPlacements(workspace)
-        : undefined;
-    return rows.results.map((row) =>
-      hydrateScenario(row, workspace, currentComputation),
-    );
-  }
+  )
+    .bind(viewer.eventId, viewer.organisationId, MAX_ACTIVE_SCHEDULE_SCENARIOS)
+    .all<ScenarioRow>();
+  const currentComputation =
+    rows.results.length > 0 && workspace.version?.status === "draft"
+      ? computeAutoPlacements(workspace)
+      : undefined;
+  return rows.results.map((row) =>
+    hydrateScenario(row, workspace, currentComputation),
+  );
+}
 
-  async create(viewer: Viewer, input: unknown): Promise<ScheduleScenario> {
-    const parsed = scheduleScenarioCreateSchema.parse(input);
-    const replay = await this.env.DB.prepare(
-      `SELECT id, name, created_at AS createdAt,
+export async function createScenario(
+  context: ScheduleWorkflowContext,
+  viewer: Viewer,
+  input: unknown,
+): Promise<ScheduleScenario> {
+  const parsed = scheduleScenarioCreateSchema.parse(input);
+  const replay = await context.env.DB.prepare(
+    `SELECT id, name, created_at AS createdAt,
               created_by_person_id AS createdByPersonId,
               preview_json AS previewJson
          FROM schedule_scenarios
         WHERE id = ? AND event_id = ? AND organisation_id = ?
           AND created_by_person_id = ? AND discarded_at IS NULL`,
+  )
+    .bind(
+      parsed.scenarioId,
+      viewer.eventId,
+      viewer.organisationId,
+      viewer.personId,
     )
-      .bind(
-        parsed.scenarioId,
-        viewer.eventId,
-        viewer.organisationId,
-        viewer.personId,
-      )
-      .first<ScenarioRow>();
-    const workspace = await this.dependencies.getWorkspace(viewer);
-    if (replay) {
-      const saved = hydrateScenario(replay, workspace);
-      const selectedIdsMatch =
-        saved.preview.selectedSessionIds.length ===
-          parsed.selectedSessionIds.length &&
-        parsed.selectedSessionIds.every((sessionId) =>
-          saved.preview.selectedSessionIds.includes(sessionId),
-        );
-      if (replay.name !== parsed.name || !selectedIdsMatch) {
-        throw new ScheduleConfigurationError(
-          "This scenario creation identifier was already used with different details.",
-        );
-      }
-      return saved;
-    }
-    if (workspace.version?.status !== "draft") {
-      throw new ScheduleNotFoundError(
-        "Schedule scenarios require an active draft schedule.",
+    .first<ScenarioRow>();
+  const workspace = await context.getWorkspace(viewer);
+  if (replay) {
+    const saved = hydrateScenario(replay, workspace);
+    const selectedIdsMatch =
+      saved.preview.selectedSessionIds.length ===
+        parsed.selectedSessionIds.length &&
+      parsed.selectedSessionIds.every((sessionId) =>
+        saved.preview.selectedSessionIds.includes(sessionId),
       );
-    }
-    const preview = await this.dependencies.previewAutoPlacement(viewer);
-    if (!preview.placements.length) {
+    if (replay.name !== parsed.name || !selectedIdsMatch) {
       throw new ScheduleConfigurationError(
-        "There are no eligible unscheduled sessions to include in a scenario.",
+        "This scenario creation identifier was already used with different details.",
       );
     }
-    const proposedSessionIds = new Set(
-      preview.placements.map((placement) => placement.sessionId),
+    return saved;
+  }
+  if (workspace.version?.status !== "draft") {
+    throw new ScheduleNotFoundError(
+      "Schedule scenarios require an active draft schedule.",
     );
-    if (
-      parsed.selectedSessionIds.some(
-        (sessionId) => !proposedSessionIds.has(sessionId),
-      )
-    ) {
-      throw new ScheduleConfigurationError(
-        "The selected scenario placements are no longer available. Prepare a fresh proposal.",
-      );
-    }
-    const selectedIds = new Set(parsed.selectedSessionIds);
-    const selectedSessionIds = preview.placements
-      .map((placement) => placement.sessionId)
-      .filter((sessionId) => selectedIds.has(sessionId));
-    const savedPreview = { ...preview, selectedSessionIds };
-    const operationId = crypto.randomUUID();
-    const previewJson = JSON.stringify(savedPreview);
-    const results = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `INSERT OR IGNORE INTO schedule_scenarios (
+  }
+  const preview = await previewAutoPlacement(context, viewer);
+  if (!preview.placements.length) {
+    throw new ScheduleConfigurationError(
+      "There are no eligible unscheduled sessions to include in a scenario.",
+    );
+  }
+  const proposedSessionIds = new Set(
+    preview.placements.map((placement) => placement.sessionId),
+  );
+  if (
+    parsed.selectedSessionIds.some(
+      (sessionId) => !proposedSessionIds.has(sessionId),
+    )
+  ) {
+    throw new ScheduleConfigurationError(
+      "The selected scenario placements are no longer available. Prepare a fresh proposal.",
+    );
+  }
+  const selectedIds = new Set(parsed.selectedSessionIds);
+  const selectedSessionIds = preview.placements
+    .map((placement) => placement.sessionId)
+    .filter((sessionId) => selectedIds.has(sessionId));
+  const savedPreview = { ...preview, selectedSessionIds };
+  const operationId = crypto.randomUUID();
+  const previewJson = JSON.stringify(savedPreview);
+  const results = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `INSERT OR IGNORE INTO schedule_scenarios (
            id, organisation_id, event_id, schedule_version_id,
            created_by_person_id, name, base_schedule_revision,
            event_revision, policy_revision, preview_json,
@@ -270,30 +261,30 @@ export class ScheduleScenarioService {
                WHERE event_id = ? AND organisation_id = ?
                  AND discarded_at IS NULL
             ) < ?`,
-      ).bind(
-        parsed.scenarioId,
-        viewer.organisationId,
-        viewer.eventId,
-        preview.scheduleVersionId,
-        viewer.personId,
-        parsed.name,
-        preview.scheduleRevision,
-        preview.eventRevision,
-        preview.policyRevision,
-        previewJson,
-        operationId,
-        viewer.eventId,
-        viewer.organisationId,
-        preview.eventRevision,
-        preview.scheduleVersionId,
-        viewer.eventId,
-        preview.scheduleRevision,
-        viewer.eventId,
-        viewer.organisationId,
-        MAX_ACTIVE_SCHEDULE_SCENARIOS,
-      ),
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (
+    ).bind(
+      parsed.scenarioId,
+      viewer.organisationId,
+      viewer.eventId,
+      preview.scheduleVersionId,
+      viewer.personId,
+      parsed.name,
+      preview.scheduleRevision,
+      preview.eventRevision,
+      preview.policyRevision,
+      previewJson,
+      operationId,
+      viewer.eventId,
+      viewer.organisationId,
+      preview.eventRevision,
+      preview.scheduleVersionId,
+      viewer.eventId,
+      preview.scheduleRevision,
+      viewer.eventId,
+      viewer.organisationId,
+      MAX_ACTIVE_SCHEDULE_SCENARIOS,
+    ),
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (
            id, actor_kind, origin, metadata_version, organisation_id,
            event_id, actor_person_id, action, entity_type, entity_id,
            correlation_id, metadata_json, created_at
@@ -304,50 +295,54 @@ export class ScheduleScenarioService {
            FROM schedule_scenarios
           WHERE id = ? AND event_id = ? AND organisation_id = ?
             AND created_by_person_id = ? AND creation_operation_id = ?`,
-      ).bind(
-        operationId,
-        viewer.personId,
-        operationId,
-        JSON.stringify({
-          name: parsed.name,
-          scheduleVersionId: preview.scheduleVersionId,
-          scheduleRevision: preview.scheduleRevision,
-          placementCount: preview.placements.length,
-          selectedPlacementCount: selectedSessionIds.length,
-          unplacedCount: preview.unplaced.length,
-        }),
-        parsed.scenarioId,
-        viewer.eventId,
-        viewer.organisationId,
-        viewer.personId,
-        operationId,
-      ),
-    ]);
-    if (
-      (results[0]?.meta.changes ?? 0) !== 1 ||
-      (results[1]?.meta.changes ?? 0) !== 1
-    ) {
-      throw new ScheduleConfigurationError(
-        `The scenario could not be saved. Use a unique name, keep fewer than ${MAX_ACTIVE_SCHEDULE_SCENARIOS} active scenarios, and refresh the draft before retrying.`,
-      );
-    }
-    return {
-      id: parsed.scenarioId,
-      name: parsed.name,
-      createdAt: Math.floor(Date.now() / 1_000),
-      createdByPersonId: viewer.personId,
-      preview: savedPreview,
-      stale: false,
-      staleReason: null,
-    };
+    ).bind(
+      operationId,
+      viewer.personId,
+      operationId,
+      JSON.stringify({
+        name: parsed.name,
+        scheduleVersionId: preview.scheduleVersionId,
+        scheduleRevision: preview.scheduleRevision,
+        placementCount: preview.placements.length,
+        selectedPlacementCount: selectedSessionIds.length,
+        unplacedCount: preview.unplaced.length,
+      }),
+      parsed.scenarioId,
+      viewer.eventId,
+      viewer.organisationId,
+      viewer.personId,
+      operationId,
+    ),
+  ]);
+  if (
+    (results[0]?.meta.changes ?? 0) !== 1 ||
+    (results[1]?.meta.changes ?? 0) !== 1
+  ) {
+    throw new ScheduleConfigurationError(
+      `The scenario could not be saved. Use a unique name, keep fewer than ${MAX_ACTIVE_SCHEDULE_SCENARIOS} active scenarios, and refresh the draft before retrying.`,
+    );
   }
+  return {
+    id: parsed.scenarioId,
+    name: parsed.name,
+    createdAt: Math.floor(Date.now() / 1_000),
+    createdByPersonId: viewer.personId,
+    preview: savedPreview,
+    stale: false,
+    staleReason: null,
+  };
+}
 
-  async discard(viewer: Viewer, input: unknown) {
-    const parsed = scheduleScenarioDiscardSchema.parse(input);
-    const operationId = crypto.randomUUID();
-    const results = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `UPDATE schedule_scenarios
+export async function discardScenario(
+  context: ScheduleWorkflowContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  const parsed = scheduleScenarioDiscardSchema.parse(input);
+  const operationId = crypto.randomUUID();
+  const results = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `UPDATE schedule_scenarios
             SET discarded_at = unixepoch(), discard_operation_id = ?
           WHERE id = ? AND event_id = ? AND organisation_id = ?
             AND discarded_at IS NULL
@@ -355,16 +350,16 @@ export class ScheduleScenarioService {
               SELECT 1 FROM events
                WHERE id = ? AND organisation_id = ?
             )`,
-      ).bind(
-        operationId,
-        parsed.scenarioId,
-        viewer.eventId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.organisationId,
-      ),
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (
+    ).bind(
+      operationId,
+      parsed.scenarioId,
+      viewer.eventId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.organisationId,
+    ),
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (
            id, actor_kind, origin, metadata_version, organisation_id,
            event_id, actor_person_id, action, entity_type, entity_id,
            correlation_id, metadata_json, created_at
@@ -375,22 +370,21 @@ export class ScheduleScenarioService {
            FROM schedule_scenarios
           WHERE id = ? AND event_id = ? AND organisation_id = ?
             AND discarded_at IS NOT NULL AND discard_operation_id = ?`,
-      ).bind(
-        operationId,
-        viewer.personId,
-        operationId,
-        parsed.scenarioId,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-    ]);
-    if (
-      (results[0]?.meta.changes ?? 0) !== 1 ||
-      (results[1]?.meta.changes ?? 0) !== 1
-    ) {
-      throw new ScheduleNotFoundError("That schedule scenario was not found.");
-    }
-    return { scenarioId: parsed.scenarioId };
+    ).bind(
+      operationId,
+      viewer.personId,
+      operationId,
+      parsed.scenarioId,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+  ]);
+  if (
+    (results[0]?.meta.changes ?? 0) !== 1 ||
+    (results[1]?.meta.changes ?? 0) !== 1
+  ) {
+    throw new ScheduleNotFoundError("That schedule scenario was not found.");
   }
+  return { scenarioId: parsed.scenarioId };
 }

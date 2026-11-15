@@ -1,43 +1,47 @@
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { placeScheduleEntry } from "./schedule-place-command.server";
+import type { SchedulePlacementWorkflowContext } from "./schedule-placement-workflow-support.server";
 import type {
-  ScheduleEventScope,
   SchedulePlacementCommand,
   SchedulePlacementResult,
   ScheduleUnassignmentResult,
-  ScheduleWorkspace,
+  ScheduleWorkflowContext,
 } from "./schedule-service.server";
 import { unassignScheduleEntry } from "./schedule-unassign-command.server";
 import { undoSchedulePlacement } from "./schedule-undo-command.server";
 
-export class SchedulePlacementWorkflow {
-  constructor(
-    private readonly env: CloudflareEnvironment,
-    private readonly dependencies: {
-      getWorkspace: (viewer: ScheduleEventScope) => Promise<ScheduleWorkspace>;
-    },
-  ) {}
+/** Placement commands load the workspace without publication conflicts. */
+function placementContext(
+  context: ScheduleWorkflowContext,
+): SchedulePlacementWorkflowContext {
+  return {
+    env: context.env,
+    getWorkspace: (viewer) =>
+      context.getWorkspace(viewer, { includePublicationConflicts: false }),
+  };
+}
 
-  private context() {
-    return { env: this.env, getWorkspace: this.dependencies.getWorkspace };
-  }
+export function placeD1(
+  context: ScheduleWorkflowContext,
+  viewer: Viewer,
+  input: unknown,
+  command?: SchedulePlacementCommand,
+): Promise<SchedulePlacementResult> {
+  return placeScheduleEntry(placementContext(context), viewer, input, command);
+}
 
-  placeD1(
-    viewer: Viewer,
-    input: unknown,
-    command?: SchedulePlacementCommand,
-  ): Promise<SchedulePlacementResult> {
-    return placeScheduleEntry(this.context(), viewer, input, command);
-  }
+export function unassignD1(
+  context: ScheduleWorkflowContext,
+  viewer: Viewer,
+  input: unknown,
+): Promise<ScheduleUnassignmentResult> {
+  return unassignScheduleEntry(placementContext(context), viewer, input);
+}
 
-  unassignD1(
-    viewer: Viewer,
-    input: unknown,
-  ): Promise<ScheduleUnassignmentResult> {
-    return unassignScheduleEntry(this.context(), viewer, input);
-  }
-
-  undoD1(viewer: Viewer, input: unknown) {
-    return undoSchedulePlacement(this.context(), viewer, input);
-  }
+export function undoD1(
+  context: ScheduleWorkflowContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  return undoSchedulePlacement(placementContext(context), viewer, input);
 }

@@ -705,6 +705,187 @@ describe("production authentication routes", () => {
     );
   });
 
+  it("creates a person from Microsoft only when Microsoft verifies the email", async () => {
+    const testEnv = {
+      ...productionEnv(),
+      MICROSOFT_AUTH_CLIENT_ID: "microsoft-auth-client",
+      MICROSOFT_AUTH_CLIENT_SECRET: "microsoft-auth-secret",
+    } as unknown as CloudflareEnvironment;
+    async function microsoftSignIn(claims: Record<string, unknown>) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL | Request) => {
+          const url = String(input);
+          if (url.includes("challenges.cloudflare.com")) {
+            return Response.json({
+              success: true,
+              hostname: "localhost",
+              action: "social_sign_in",
+            });
+          }
+          if (url.includes("/oauth2/v2.0/token")) {
+            return Response.json({
+              access_token: "microsoft-access-token",
+              token_type: "Bearer",
+              expires_in: 3600,
+              scope: "openid email profile",
+              id_token: unsignedIdToken({ name: "New Person", ...claims }),
+            });
+          }
+          throw new Error(`Unexpected Microsoft request to ${url}`);
+        }),
+      );
+      const started = (await signInAction({
+        request: formRequest(
+          "http://localhost/sign-in",
+          {
+            _intent: "social_sign_in",
+            provider: "microsoft",
+            returnTo: "/sponsor",
+            "turnstile-token": "microsoft-new-person-turnstile",
+          },
+          { "cf-connecting-ip": "203.0.113.17" },
+        ),
+        params: {},
+        context: context(testEnv),
+      } as never)) as Response;
+      const state = new URL(started.headers.get("location")!).searchParams.get(
+        "state",
+      )!;
+      const stateCookie =
+        started.headers.get("set-cookie")?.split(";", 1)[0] ?? "";
+      const posted = await authApiAction({
+        request: formRequest(
+          "http://localhost/api/auth/callback/microsoft",
+          { state, code: `microsoft-code-${crypto.randomUUID()}` },
+          { origin: "https://login.microsoftonline.com" },
+        ),
+        params: { "*": "callback/microsoft" },
+        context: context(testEnv),
+      } as never);
+      return authApiLoader({
+        request: new Request(
+          new URL(posted.headers.get("location")!, "http://localhost"),
+          { headers: { cookie: stateCookie } },
+        ),
+        params: { "*": "callback/microsoft" },
+        context: context(testEnv),
+      } as never);
+    }
+    const identityRows = (email: string, oid: string) =>
+      env.DB.prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM people WHERE email = ?) AS people,
+           (SELECT COUNT(*) FROM auth_accounts
+             WHERE provider_id = 'microsoft' AND account_id = ?) AS accounts`,
+      )
+        .bind(email, oid)
+        .first();
+
+    const unprovenEmail = `unproven-${crypto.randomUUID()}@example.com`;
+    const unprovenOid = `oid-${crypto.randomUUID()}`;
+    const refused = await microsoftSignIn({
+      oid: unprovenOid,
+      email: unprovenEmail,
+    });
+    expect(refused.status).toBe(302);
+    const failure = new URL(
+      refused.headers.get("location")!,
+      "http://localhost",
+    );
+    expect(failure.pathname).toBe("/sign-in");
+    expect(failure.searchParams.get("provider")).toBe("microsoft");
+    expect(failure.searchParams.get("error")).toBe("email_not_verified");
+    expect(refused.headers.get("set-cookie") ?? "").not.toContain(
+      "better-auth.session_token=",
+    );
+    await expect(identityRows(unprovenEmail, unprovenOid)).resolves.toEqual({
+      people: 0,
+      accounts: 0,
+    });
+    const handoff = await signInLoader({
+      request: new Request(failure),
+      params: {},
+      context: context(testEnv),
+    } as never);
+    if (handoff instanceof Response) {
+      throw new Error("The email-proof handoff unexpectedly redirected.");
+    }
+    expect(handoff.microsoftNeedsEmailProof).toBe(true);
+
+    const verifiedEmail = `verified-${crypto.randomUUID()}@example.com`;
+    const verifiedOid = `oid-${crypto.randomUUID()}`;
+    const accepted = await microsoftSignIn({
+      oid: verifiedOid,
+      email: verifiedEmail,
+      email_verified: true,
+    });
+    expect(accepted.status).toBe(302);
+    expect(accepted.headers.get("set-cookie")).toContain(
+      "better-auth.session_token=",
+    );
+    await expect(identityRows(verifiedEmail, verifiedOid)).resolves.toEqual({
+      people: 1,
+      accounts: 1,
+    });
+  });
+
+  it("keeps an unverified session on the email-proof step instead of looping", async () => {
+    const testEnv = {
+      ...productionEnv(),
+      MICROSOFT_AUTH_CLIENT_ID: "microsoft-auth-client",
+      MICROSOFT_AUTH_CLIENT_SECRET: "microsoft-auth-secret",
+    } as unknown as CloudflareEnvironment;
+    const personId = `person-unproven-${crypto.randomUUID()}`;
+    const email = `unproven-${crypto.randomUUID()}@example.com`;
+    await env.DB.prepare(
+      `INSERT INTO people (
+         id, email, display_name, email_verified, profile_status,
+         created_at, updated_at
+       ) VALUES (?, ?, 'Unproven', 0, 'draft', unixepoch(), unixepoch())`,
+    )
+      .bind(personId, email)
+      .run();
+    const { cookie } = await sessionCookie(personId);
+
+    const loaded = await signInLoader({
+      request: new Request(
+        "http://localhost/sign-in?returnTo=%2Fsponsor&linkProvider=microsoft",
+        { headers: { cookie } },
+      ),
+      params: {},
+      context: context(testEnv),
+    } as never);
+    if (loaded instanceof Response) {
+      throw new Error("An unverified session was sent back to its workspace.");
+    }
+    expect(loaded).toMatchObject({
+      returnTo: "/sponsor",
+      emailVerificationRequired: true,
+      sessionEmail: email,
+      linkRequest: null,
+      socialProviders: { google: false, microsoft: false },
+    });
+
+    const link = await signInAction({
+      request: formRequest(
+        "http://localhost/sign-in?linkProvider=microsoft",
+        {
+          _intent: "link_social_account",
+          provider: "microsoft",
+          returnTo: "/sponsor",
+        },
+        { cookie },
+      ),
+      params: {},
+      context: context(testEnv),
+    } as never);
+    if (link instanceof Response) {
+      throw new Error("An unverified session started Microsoft linking.");
+    }
+    expect(link.init?.status).toBe(401);
+  });
+
   it("rejects Microsoft authorization codes delivered in the browser URL", async () => {
     const tokenExchange = vi.fn();
     vi.stubGlobal("fetch", tokenExchange);

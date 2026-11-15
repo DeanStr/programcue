@@ -4,7 +4,10 @@ import {
   type LoaderFunctionArgs,
 } from "react-router";
 import { ZodError } from "zod";
-
+import {
+  AiUsageLimitError,
+  providerFailureMessage,
+} from "~/modules/ai/ai-assistant-errors";
 import {
   AiAssistantBusyError,
   AiAssistantService,
@@ -46,6 +49,7 @@ function failure(error: unknown) {
     error instanceof CommunicationStateError
   )
     status = 409;
+  if (error instanceof AiUsageLimitError) status = 429;
   if (error instanceof AiToolValidationError || error instanceof ZodError)
     status = 422;
   if (status === null) return null;
@@ -53,11 +57,13 @@ function failure(error: unknown) {
     {
       ok: false,
       error:
-        error instanceof ZodError
-          ? (error.issues[0]?.message ?? "Review the contextual AI request.")
-          : error instanceof Error
-            ? error.message
-            : "The contextual AI action failed.",
+        error instanceof AiProviderError
+          ? providerFailureMessage(error)
+          : error instanceof ZodError
+            ? (error.issues[0]?.message ?? "Review the contextual AI request.")
+            : error instanceof Error
+              ? error.message
+              : "The contextual AI action failed.",
     },
     { status, headers },
   );
@@ -95,31 +101,22 @@ export async function action({ request, context }: ActionFunctionArgs) {
       );
     }
     const result =
-      kind === "review_aid"
-        ? await service.generateReviewAid(
-            viewer,
-            form.get("assignmentId"),
-            form.get("focus") || null,
-          )
-        : kind === "readiness_summary"
-          ? await service.summarizeReadiness(viewer, form.get("focus") || null)
-          : kind === "schedule_conflict_explanation"
-            ? await service.explainScheduleConflict(
+      kind === "readiness_summary"
+        ? await service.summarizeReadiness(viewer, form.get("focus") || null)
+        : kind === "schedule_conflict_explanation"
+          ? await service.explainScheduleConflict(
+              viewer,
+              form.get("conflictId"),
+            )
+          : kind === "reminder_draft"
+            ? await service.draftReminder(
                 viewer,
-                form.get("conflictId"),
+                form.get("cohort"),
+                form.get("objective"),
               )
-            : kind === "reminder_draft"
-              ? await service.draftReminder(
-                  viewer,
-                  form.get("cohort"),
-                  form.get("objective"),
-                )
-              : kind === "session_copy"
-                ? await service.generateSessionCopy(
-                    viewer,
-                    form.get("sessionId"),
-                  )
-                : null;
+            : kind === "session_copy"
+              ? await service.generateSessionCopy(viewer, form.get("sessionId"))
+              : null;
     if (!result) {
       return data(
         { ok: false, error: "Unsupported contextual AI action." },

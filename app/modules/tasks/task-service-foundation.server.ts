@@ -1,17 +1,18 @@
 import { z } from "zod";
+import { eventLocalExclusiveEndEpoch } from "~/lib/schedule-time";
 import {
   AirtableProviderBoundary,
   airtableCommandKey,
   airtableIntentCommand,
 } from "~/modules/airtable/airtable-provider-boundary.server";
 import { participantAudienceSql } from "~/modules/resources/resource-service-shared";
-import { eventLocalExclusiveEndEpoch } from "~/modules/schedule/schedule-time";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import {
   WebhookQueueConfigurationError,
   WebhookService,
   webhookActorForAudit,
 } from "~/platform/operations/webhook-service.server";
+import { bytesToBase64Url } from "~/platform/security/bytes";
 import {
   SESSION_DETAILS_REVIEW_PRESET,
   SESSION_DETAILS_REVIEW_TEMPLATE_INTENT,
@@ -320,21 +321,7 @@ export type TaskCompletionMutationResult = {
 };
 
 export function randomUndoSecret() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-}
-
-export async function hashUndoSecret(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
 export function equalHash(left: string, right: string) {
@@ -440,14 +427,6 @@ export function structuredTaskEvidence(
   return normalized;
 }
 
-export function parseJson(value: string, context: string) {
-  try {
-    return JSON.parse(value) as unknown;
-  } catch (error) {
-    throw new Error(`${context} contains invalid JSON.`, { cause: error });
-  }
-}
-
 export const taskEvidenceDetailsSchema = z
   .object({
     confirmed: z.boolean().optional(),
@@ -509,113 +488,122 @@ export function statusProgress(status: TaskRow["status"]) {
   return { percent: 0, readiness: "on_track" };
 }
 
-export class TaskServiceFoundation {
-  protected readonly airtable;
-  constructor(
-    protected readonly env: CloudflareEnvironment,
-    dependencies: { airtable?: AirtableProviderBoundary } = {},
-  ) {
-    this.airtable =
-      dependencies.airtable ?? new AirtableProviderBoundary(this.env);
-  }
+export type TaskContext = {
+  env: CloudflareEnvironment;
+  airtable: AirtableProviderBoundary;
+};
 
-  protected async projectCommand<T>(
-    viewer: Viewer,
-    operation: string,
-    input: unknown,
-    execute: () => Promise<T>,
-    options: { replay?: "store" | "reject" } = {},
-  ) {
-    const idempotencyKey = await airtableCommandKey(operation, viewer, input);
-    return this.airtable.executeIdempotent(
-      viewer,
-      { idempotencyKey, operation },
-      execute,
-      options,
+export function createTaskContext(
+  env: CloudflareEnvironment,
+  dependencies: { airtable?: AirtableProviderBoundary } = {},
+): TaskContext {
+  return {
+    env,
+    airtable: dependencies.airtable ?? new AirtableProviderBoundary(env),
+  };
+}
+
+export async function projectCommand<T>(
+  context: TaskContext,
+  viewer: Viewer,
+  operation: string,
+  input: unknown,
+  execute: () => Promise<T>,
+  options: { replay?: "store" | "reject" } = {},
+) {
+  const idempotencyKey = await airtableCommandKey(operation, viewer, input);
+  return context.airtable.executeIdempotent(
+    viewer,
+    { idempotencyKey, operation },
+    execute,
+    options,
+  );
+}
+
+export async function projectIntentCommand<T>(
+  context: TaskContext,
+  viewer: Viewer,
+  operation: string,
+  intentId: string,
+  input: unknown,
+  execute: () => Promise<T>,
+) {
+  return context.airtable.executeIdempotent(
+    viewer,
+    await airtableIntentCommand(operation, viewer, intentId, input),
+    execute,
+  );
+}
+
+export async function queueTaskWebhook(
+  context: TaskContext,
+  viewer: Viewer,
+  origin: "admin_ui" | "participant_ui",
+  input: {
+    eventType: "task.created" | "task.updated";
+    taskId: string;
+    operationId: string;
+    data: Record<string, unknown>;
+  },
+) {
+  try {
+    const deliveries = await new WebhookService(context.env).queueEvent(
+      webhookActorForAudit(viewer, origin),
+      {
+        eventType: input.eventType,
+        entityType: "task",
+        entityId: input.taskId,
+        idempotencyKey: `${input.eventType}:${input.taskId}:${input.operationId}`,
+        correlationId: input.operationId,
+        data: input.data,
+      },
     );
+    return deliveries.some((delivery) => delivery.status === "queue_failed")
+      ? "The task change was saved, but one or more outbound webhooks need a queue retry."
+      : null;
+  } catch (error) {
+    if (error instanceof WebhookQueueConfigurationError) throw error;
+    console.error("Failed to record task webhook event", {
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    });
+    return "The task change was saved, but its outbound webhook event could not be recorded.";
   }
+}
 
-  protected async projectIntentCommand<T>(
-    viewer: Viewer,
-    operation: string,
-    intentId: string,
-    input: unknown,
-    execute: () => Promise<T>,
-  ) {
-    return this.airtable.executeIdempotent(
-      viewer,
-      await airtableIntentCommand(operation, viewer, intentId, input),
-      execute,
-    );
-  }
+export function requireTaskWebhookReadiness(
+  context: TaskContext,
+  viewer: Viewer,
+  eventType: "task.created" | "task.updated",
+) {
+  return new WebhookService(context.env).assertEventDeliveryReady(
+    viewer,
+    eventType,
+  );
+}
 
-  protected async queueTaskWebhook(
-    viewer: Viewer,
-    origin: "admin_ui" | "participant_ui",
-    input: {
-      eventType: "task.created" | "task.updated";
-      taskId: string;
-      operationId: string;
-      data: Record<string, unknown>;
-    },
-  ) {
-    try {
-      const deliveries = await new WebhookService(this.env).queueEvent(
-        webhookActorForAudit(viewer, origin),
-        {
-          eventType: input.eventType,
-          entityType: "task",
-          entityId: input.taskId,
-          idempotencyKey: `${input.eventType}:${input.taskId}:${input.operationId}`,
-          correlationId: input.operationId,
-          data: input.data,
-        },
-      );
-      return deliveries.some((delivery) => delivery.status === "queue_failed")
-        ? "The task change was saved, but one or more outbound webhooks need a queue retry."
-        : null;
-    } catch (error) {
-      if (error instanceof WebhookQueueConfigurationError) throw error;
-      console.error("Failed to record task webhook event", {
-        errorName: error instanceof Error ? error.name : "UnknownError",
-      });
-      return "The task change was saved, but its outbound webhook event could not be recorded.";
-    }
-  }
-
-  protected requireTaskWebhookReadiness(
-    viewer: Viewer,
-    eventType: "task.created" | "task.updated",
-  ) {
-    return new WebhookService(this.env).assertEventDeliveryReady(
-      viewer,
-      eventType,
-    );
-  }
-
-  protected async assertEvent(viewer: Viewer) {
-    const row = await this.env.DB.prepare(
-      `SELECT id, name, timezone, starts_at AS startsAt,
+export async function assertEvent(context: TaskContext, viewer: Viewer) {
+  const row = await context.env.DB.prepare(
+    `SELECT id, name, timezone, starts_at AS startsAt,
               participant_support_url AS participantSupportUrl
          FROM events WHERE id = ? AND organisation_id = ?`,
-    )
-      .bind(viewer.eventId, viewer.organisationId)
-      .first<{
-        id: string;
-        name: string;
-        timezone: string;
-        startsAt: number;
-        participantSupportUrl: string | null;
-      }>();
-    if (!row)
-      throw new Response("This event could not be found.", { status: 404 });
-    return row;
-  }
+  )
+    .bind(viewer.eventId, viewer.organisationId)
+    .first<{
+      id: string;
+      name: string;
+      timezone: string;
+      startsAt: number;
+      participantSupportUrl: string | null;
+    }>();
+  if (!row)
+    throw new Response("This event could not be found.", { status: 404 });
+  return row;
+}
 
-  protected async refreshStates(eventId: string) {
-    await this.env.DB.batch([
-      this.env.DB.prepare(
-        `
+export async function refreshStates(context: TaskContext, eventId: string) {
+  await context.env.DB.batch([
+    context.env.DB.prepare(
+      `
         UPDATE task_instances AS task
            SET status = 'blocked', readiness_state = 'blocked', readiness_percent = 0, updated_at = unixepoch()
          WHERE event_id = ? AND status IN ('not_started','in_progress','overdue')
@@ -625,9 +613,9 @@ export class TaskServiceFoundation {
               WHERE dep.task_id = task.id AND prerequisite.status NOT IN ('completed','waived')
            )
       `,
-      ).bind(eventId),
-      this.env.DB.prepare(
-        `
+    ).bind(eventId),
+    context.env.DB.prepare(
+      `
         UPDATE task_instances AS task
            SET status = CASE WHEN due_at IS NOT NULL AND due_at < unixepoch() THEN 'overdue' ELSE 'not_started' END,
                readiness_state = CASE WHEN due_at IS NOT NULL AND due_at < unixepoch() THEN 'overdue' ELSE 'on_track' END,
@@ -639,45 +627,50 @@ export class TaskServiceFoundation {
               WHERE dep.task_id = task.id AND prerequisite.status NOT IN ('completed','waived')
            )
       `,
-      ).bind(eventId),
-      this.env.DB.prepare(
-        `
+    ).bind(eventId),
+    context.env.DB.prepare(
+      `
         UPDATE task_instances
            SET status = 'overdue', readiness_state = 'overdue', readiness_percent = 0, updated_at = unixepoch()
          WHERE event_id = ? AND due_at IS NOT NULL AND due_at < unixepoch()
            AND status IN ('not_started','in_progress')
       `,
-      ).bind(eventId),
-    ]);
-  }
+    ).bind(eventId),
+  ]);
+}
 
-  protected async dependenciesComplete(taskId: string) {
-    const incomplete = await this.env.DB.prepare(
-      `SELECT COUNT(*) AS count FROM task_instance_dependencies dep
+export async function dependenciesComplete(
+  context: TaskContext,
+  taskId: string,
+) {
+  const incomplete = await context.env.DB.prepare(
+    `SELECT COUNT(*) AS count FROM task_instance_dependencies dep
         JOIN task_instances prerequisite
           ON prerequisite.id = dep.depends_on_task_id
        WHERE dep.task_id = ?
          AND prerequisite.status NOT IN ('completed','waived')`,
-    )
-      .bind(taskId)
-      .first<{ count: number }>();
-    return (incomplete?.count ?? 0) === 0;
-  }
+  )
+    .bind(taskId)
+    .first<{ count: number }>();
+  return (incomplete?.count ?? 0) === 0;
+}
 
-  protected async dependentRevisionSnapshot(taskId: string) {
-    const dependents = await this.env.DB.prepare(
-      `SELECT dependent.id AS taskId, dependent.revision
+export async function dependentRevisionSnapshot(
+  context: TaskContext,
+  taskId: string,
+) {
+  const dependents = await context.env.DB.prepare(
+    `SELECT dependent.id AS taskId, dependent.revision
          FROM task_instance_dependencies dependency
          JOIN task_instances dependent ON dependent.id = dependency.task_id
         WHERE dependency.depends_on_task_id = ?
         ORDER BY dependent.id`,
-    )
-      .bind(taskId)
-      .all<{ taskId: string; revision: number }>();
-    return dependents.results;
-  }
+  )
+    .bind(taskId)
+    .all<{ taskId: string; revision: number }>();
+  return dependents.results;
+}
 
-  protected taskAccessClause() {
-    return participantTaskAccessSql("ti", true);
-  }
+export function taskAccessClause() {
+  return participantTaskAccessSql("ti", true);
 }

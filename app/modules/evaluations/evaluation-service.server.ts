@@ -1,19 +1,47 @@
-import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
+import type { ContextArguments } from "~/lib/context-arguments";
+import type { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { resendAcceptedSpeakerInvitation } from "./accepted-speaker-invitation.server";
-import { EvaluationAccessWorkflows } from "./evaluation-access-workflows.server";
-import { EvaluationAssignmentWorkflows } from "./evaluation-assignment-workflows.server";
-import { EvaluationConfigurationWorkflows } from "./evaluation-configuration-workflows.server";
-import { EvaluationDecisionService } from "./evaluation-decision-service.server";
-import { EvaluationDiscussionWorkflows } from "./evaluation-discussion-workflows.server";
-import { EvaluationPlanWorkflows } from "./evaluation-plan-workflows.server";
-import { EvaluationReviewSubmissionWorkflows } from "./evaluation-review-submission-workflows.server";
-import { EvaluationReviewerWorkflows } from "./evaluation-reviewer-workflows.server";
-import { EvaluationReviewerWorkspaceWorkflows } from "./evaluation-reviewer-workspace-workflows.server";
-import { EvaluationRoundWorkflows } from "./evaluation-round-workflows.server";
 import {
+  changeCommitteeChairAccess,
+  inviteEvaluationMember,
+} from "./evaluation-access-workflows.server";
+import {
+  assign,
+  undoAssignments,
+} from "./evaluation-assignment-workflows.server";
+import {
+  changeRoundReviewerPool,
+  changeTeamMember,
+  saveTeam,
+} from "./evaluation-configuration-workflows.server";
+import { declareConflict } from "./evaluation-conflict-declaration-workflow.server";
+import { EvaluationDecisionService } from "./evaluation-decision-service.server";
+import {
+  addDiscussionMessage,
+  listDiscussion,
+} from "./evaluation-discussion-workflows.server";
+import { savePlan } from "./evaluation-plan-save-workflow.server";
+import { getAdminWorkspace } from "./evaluation-plan-workspace-workflow.server";
+import { abstain } from "./evaluation-review-abstention-workflow.server";
+import { startReviewCycle } from "./evaluation-review-cycle-start-workflow.server";
+import { saveReview } from "./evaluation-review-save-workflow.server";
+import { prepareReviewerReminder } from "./evaluation-reviewer-reminder-workflow.server";
+import { moderate, reopenReview } from "./evaluation-reviewer-workflows.server";
+import {
+  downloadReviewerAttachment,
+  getReviewerWorkbench,
+  getReviewerWorkspace,
+} from "./evaluation-reviewer-workspace-workflows.server";
+import { addNextRound } from "./evaluation-round-add-workflow.server";
+import { advanceRound } from "./evaluation-round-advance-workflow.server";
+import { deleteDraftRound } from "./evaluation-round-delete-workflow.server";
+import { updateDraftRound } from "./evaluation-round-update-workflow.server";
+import {
+  createEvaluationContext,
   type EvaluationApiCommand,
-  EvaluationServiceFoundation,
+  type EvaluationContext,
+  projectCommand,
 } from "./evaluation-service-foundation.server";
 
 export {
@@ -37,206 +65,144 @@ export {
   sessionReviewSnapshotSchema,
 } from "./evaluation-service-foundation.server";
 
-class EvaluationDecisionWorkflow extends EvaluationServiceFoundation {
-  decide(
-    viewer: Viewer,
-    input: unknown,
-    command?: EvaluationApiCommand & { commandId: string },
-  ) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.decision.save",
-      input,
-      command,
-      () =>
-        new EvaluationDecisionService(this.env).decide(
-          viewer,
-          input,
-          command?.commandId,
-        ),
-    );
-  }
+function decide(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  command?: EvaluationApiCommand & { commandId: string },
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.decision.save",
+    input,
+    command,
+    () =>
+      new EvaluationDecisionService(context.env).decide(
+        viewer,
+        input,
+        command?.commandId,
+      ),
+  );
+}
 
-  reopen(viewer: Viewer, input: unknown) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.decision.reopen",
-      input,
-      undefined,
-      () => new EvaluationDecisionService(this.env).reopen(viewer, input),
-    );
-  }
+function reopen(context: EvaluationContext, viewer: Viewer, input: unknown) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.decision.reopen",
+    input,
+    undefined,
+    () => new EvaluationDecisionService(context.env).reopen(viewer, input),
+  );
 }
 
 /** Stable evaluation façade composed from independent use-case services. */
 export class EvaluationService {
-  private readonly plans: EvaluationPlanWorkflows;
-  private readonly access: EvaluationAccessWorkflows;
-  private readonly configuration: EvaluationConfigurationWorkflows;
-  private readonly rounds: EvaluationRoundWorkflows;
-  private readonly assignments: EvaluationAssignmentWorkflows;
-  private readonly reviewerWorkspace: EvaluationReviewerWorkspaceWorkflows;
-  private readonly reviewSubmission: EvaluationReviewSubmissionWorkflows;
-  private readonly reviews: EvaluationReviewerWorkflows;
-  private readonly decisions: EvaluationDecisionWorkflow;
-  private readonly discussion: EvaluationDiscussionWorkflows;
+  private readonly context: EvaluationContext;
 
   constructor(
-    private readonly env: CloudflareEnvironment,
+    env: CloudflareEnvironment,
     dependencies: { airtable?: AirtableProviderBoundary } = {},
   ) {
-    const airtable = dependencies.airtable ?? new AirtableProviderBoundary(env);
-    const collaborators = { airtable };
-    this.plans = new EvaluationPlanWorkflows(env, collaborators);
-    this.access = new EvaluationAccessWorkflows(env, collaborators);
-    this.configuration = new EvaluationConfigurationWorkflows(
-      env,
-      collaborators,
-    );
-    this.rounds = new EvaluationRoundWorkflows(env, collaborators);
-    this.assignments = new EvaluationAssignmentWorkflows(env, collaborators);
-    this.reviewerWorkspace = new EvaluationReviewerWorkspaceWorkflows(
-      env,
-      collaborators,
-    );
-    this.reviewSubmission = new EvaluationReviewSubmissionWorkflows(
-      env,
-      collaborators,
-    );
-    this.reviews = new EvaluationReviewerWorkflows(env, collaborators);
-    this.decisions = new EvaluationDecisionWorkflow(env, collaborators);
-    this.discussion = new EvaluationDiscussionWorkflows(env, collaborators);
+    this.context = createEvaluationContext(env, dependencies);
   }
 
-  getAdminWorkspace(
-    ...args: Parameters<EvaluationPlanWorkflows["getAdminWorkspace"]>
-  ) {
-    return this.plans.getAdminWorkspace(...args);
+  getAdminWorkspace(...args: ContextArguments<typeof getAdminWorkspace>) {
+    return getAdminWorkspace(this.context, ...args);
   }
   prepareReviewerReminder(
-    ...args: Parameters<EvaluationPlanWorkflows["prepareReviewerReminder"]>
+    ...args: ContextArguments<typeof prepareReviewerReminder>
   ) {
-    return this.plans.prepareReviewerReminder(...args);
+    return prepareReviewerReminder(this.context, ...args);
   }
-  startReviewCycle(
-    ...args: Parameters<EvaluationPlanWorkflows["startReviewCycle"]>
-  ) {
-    return this.plans.startReviewCycle(...args);
+  startReviewCycle(...args: ContextArguments<typeof startReviewCycle>) {
+    return startReviewCycle(this.context, ...args);
   }
-  savePlan(...args: Parameters<EvaluationPlanWorkflows["savePlan"]>) {
-    return this.plans.savePlan(...args);
+  savePlan(...args: ContextArguments<typeof savePlan>) {
+    return savePlan(this.context, ...args);
   }
   inviteEvaluationMember(
-    ...args: Parameters<EvaluationAccessWorkflows["inviteEvaluationMember"]>
+    ...args: ContextArguments<typeof inviteEvaluationMember>
   ) {
-    return this.access.inviteEvaluationMember(...args);
+    return inviteEvaluationMember(this.context, ...args);
   }
   changeCommitteeChairAccess(
-    ...args: Parameters<EvaluationAccessWorkflows["changeCommitteeChairAccess"]>
+    ...args: ContextArguments<typeof changeCommitteeChairAccess>
   ) {
-    return this.access.changeCommitteeChairAccess(...args);
+    return changeCommitteeChairAccess(this.context, ...args);
   }
-  saveTeam(...args: Parameters<EvaluationConfigurationWorkflows["saveTeam"]>) {
-    return this.configuration.saveTeam(...args);
+  saveTeam(...args: ContextArguments<typeof saveTeam>) {
+    return saveTeam(this.context, ...args);
   }
-  changeTeamMember(
-    ...args: Parameters<EvaluationConfigurationWorkflows["changeTeamMember"]>
-  ) {
-    return this.configuration.changeTeamMember(...args);
+  changeTeamMember(...args: ContextArguments<typeof changeTeamMember>) {
+    return changeTeamMember(this.context, ...args);
   }
   changeRoundReviewerPool(
-    ...args: Parameters<
-      EvaluationConfigurationWorkflows["changeRoundReviewerPool"]
-    >
+    ...args: ContextArguments<typeof changeRoundReviewerPool>
   ) {
-    return this.configuration.changeRoundReviewerPool(...args);
+    return changeRoundReviewerPool(this.context, ...args);
   }
-  addNextRound(...args: Parameters<EvaluationRoundWorkflows["addNextRound"]>) {
-    return this.rounds.addNextRound(...args);
+  addNextRound(...args: ContextArguments<typeof addNextRound>) {
+    return addNextRound(this.context, ...args);
   }
-  updateDraftRound(
-    ...args: Parameters<EvaluationRoundWorkflows["updateDraftRound"]>
-  ) {
-    return this.rounds.updateDraftRound(...args);
+  updateDraftRound(...args: ContextArguments<typeof updateDraftRound>) {
+    return updateDraftRound(this.context, ...args);
   }
-  deleteDraftRound(
-    ...args: Parameters<EvaluationRoundWorkflows["deleteDraftRound"]>
-  ) {
-    return this.rounds.deleteDraftRound(...args);
+  deleteDraftRound(...args: ContextArguments<typeof deleteDraftRound>) {
+    return deleteDraftRound(this.context, ...args);
   }
-  advanceRound(...args: Parameters<EvaluationRoundWorkflows["advanceRound"]>) {
-    return this.rounds.advanceRound(...args);
+  advanceRound(...args: ContextArguments<typeof advanceRound>) {
+    return advanceRound(this.context, ...args);
   }
-  assign(...args: Parameters<EvaluationAssignmentWorkflows["assign"]>) {
-    return this.assignments.assign(...args);
+  assign(...args: ContextArguments<typeof assign>) {
+    return assign(this.context, ...args);
   }
-  undoAssignments(
-    ...args: Parameters<EvaluationAssignmentWorkflows["undoAssignments"]>
-  ) {
-    return this.assignments.undoAssignments(...args);
+  undoAssignments(...args: ContextArguments<typeof undoAssignments>) {
+    return undoAssignments(this.context, ...args);
   }
-  getReviewerWorkspace(
-    ...args: Parameters<
-      EvaluationReviewerWorkspaceWorkflows["getReviewerWorkspace"]
-    >
-  ) {
-    return this.reviewerWorkspace.getReviewerWorkspace(...args);
+  getReviewerWorkspace(...args: ContextArguments<typeof getReviewerWorkspace>) {
+    return getReviewerWorkspace(this.context, ...args);
   }
-  getReviewerWorkbench(
-    ...args: Parameters<
-      EvaluationReviewerWorkspaceWorkflows["getReviewerWorkbench"]
-    >
-  ) {
-    return this.reviewerWorkspace.getReviewerWorkbench(...args);
+  getReviewerWorkbench(...args: ContextArguments<typeof getReviewerWorkbench>) {
+    return getReviewerWorkbench(this.context, ...args);
   }
   downloadReviewerAttachment(
-    ...args: Parameters<
-      EvaluationReviewerWorkspaceWorkflows["downloadReviewerAttachment"]
-    >
+    ...args: ContextArguments<typeof downloadReviewerAttachment>
   ) {
-    return this.reviewerWorkspace.downloadReviewerAttachment(...args);
+    return downloadReviewerAttachment(this.context, ...args);
   }
-  saveReview(
-    ...args: Parameters<EvaluationReviewSubmissionWorkflows["saveReview"]>
-  ) {
-    return this.reviewSubmission.saveReview(...args);
+  saveReview(...args: ContextArguments<typeof saveReview>) {
+    return saveReview(this.context, ...args);
   }
-  declareConflict(
-    ...args: Parameters<EvaluationReviewSubmissionWorkflows["declareConflict"]>
-  ) {
-    return this.reviewSubmission.declareConflict(...args);
+  declareConflict(...args: ContextArguments<typeof declareConflict>) {
+    return declareConflict(this.context, ...args);
   }
 
-  abstain(...args: Parameters<EvaluationReviewSubmissionWorkflows["abstain"]>) {
-    return this.reviewSubmission.abstain(...args);
+  abstain(...args: ContextArguments<typeof abstain>) {
+    return abstain(this.context, ...args);
   }
-  moderate(...args: Parameters<EvaluationReviewerWorkflows["moderate"]>) {
-    return this.reviews.moderate(...args);
+  moderate(...args: ContextArguments<typeof moderate>) {
+    return moderate(this.context, ...args);
   }
-  reopenReview(
-    ...args: Parameters<EvaluationReviewerWorkflows["reopenReview"]>
-  ) {
-    return this.reviews.reopenReview(...args);
+  reopenReview(...args: ContextArguments<typeof reopenReview>) {
+    return reopenReview(this.context, ...args);
   }
-  decide(...args: Parameters<EvaluationDecisionWorkflow["decide"]>) {
-    return this.decisions.decide(...args);
+  decide(...args: ContextArguments<typeof decide>) {
+    return decide(this.context, ...args);
   }
-  reopenDecision(...args: Parameters<EvaluationDecisionService["reopen"]>) {
-    return this.decisions.reopen(...args);
+  reopenDecision(...args: ContextArguments<typeof reopen>) {
+    return reopen(this.context, ...args);
   }
-  listDiscussion(
-    ...args: Parameters<EvaluationDiscussionWorkflows["listDiscussion"]>
-  ) {
-    return this.discussion.listDiscussion(...args);
+  listDiscussion(...args: ContextArguments<typeof listDiscussion>) {
+    return listDiscussion(this.context, ...args);
   }
-  addDiscussionMessage(
-    ...args: Parameters<EvaluationDiscussionWorkflows["addDiscussionMessage"]>
-  ) {
-    return this.discussion.addDiscussionMessage(...args);
+  addDiscussionMessage(...args: ContextArguments<typeof addDiscussionMessage>) {
+    return addDiscussionMessage(this.context, ...args);
   }
   resendAcceptedSpeakerInvitation(viewer: Viewer, input: unknown) {
     return resendAcceptedSpeakerInvitation({
-      env: this.env,
+      env: this.context.env,
       viewer,
       value: input,
     });

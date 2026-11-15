@@ -4,10 +4,12 @@ import {
   type EvaluationSessionPayload,
   readEvaluationSession,
 } from "~/platform/evaluation/evaluation-session.server";
+import { cookieValue } from "~/platform/http/request-cookie";
 import {
   requireRuntimeMode,
   requiresProductionSecurity,
 } from "~/platform/runtime-environment.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { ApplicantConfigurationError } from "./applicant-session-errors";
 import type {
   Applicant,
@@ -17,16 +19,6 @@ import type {
 
 const COOKIE_PREFIX = "pc_applicant";
 const PRODUCTION_COOKIE_PREFIX = "__Host-pc_applicant";
-
-export async function hashApplicantToken(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 export function requireApplicantPepper(env: CloudflareEnvironment) {
   if (String(env.DEMO_MODE) === "true")
@@ -58,7 +50,7 @@ export function requireEmailDelivery(env: CloudflareEnvironment) {
 
 export async function cookieName(formId: string, production: boolean) {
   const prefix = production ? PRODUCTION_COOKIE_PREFIX : COOKIE_PREFIX;
-  return `${prefix}_${(await hashApplicantToken(formId)).slice(0, 16)}`;
+  return `${prefix}_${(await sha256Hex(formId)).slice(0, 16)}`;
 }
 
 export async function formCookieName(
@@ -66,18 +58,6 @@ export async function formCookieName(
   formId: string,
 ) {
   return cookieName(formId, requiresProductionSecurity(env.APP_ENV));
-}
-
-export function cookieValue(request: Request, expectedName: string) {
-  const cookies = request.headers.get("cookie") ?? "";
-  for (const part of cookies.split(";")) {
-    const [name, ...value] = part.trim().split("=");
-    if (name !== expectedName) continue;
-    try {
-      return decodeURIComponent(value.join("="));
-    } catch {}
-  }
-  return null;
 }
 
 export function cookieSecureFlag(name: string, production: boolean) {
@@ -160,7 +140,7 @@ export type PreparedApplicantSession = {
 };
 
 export async function applicationSessionIdentifierPrefix(form: PublicForm) {
-  const accessFingerprint = await hashApplicantToken(
+  const accessFingerprint = await sha256Hex(
     JSON.stringify([form.accessMode, form.accessPasswordHash]),
   );
   return `application-session:${form.id}:${accessFingerprint}:`;
@@ -174,7 +154,7 @@ export async function evaluationApplicationSessionIdentifierPrefix(
   form: PublicForm,
   fixtureGeneration: string,
 ) {
-  return `${await applicationSessionIdentifierPrefix(form)}evaluation:${await hashApplicantToken(fixtureGeneration)}:`;
+  return `${await applicationSessionIdentifierPrefix(form)}evaluation:${await sha256Hex(fixtureGeneration)}:`;
 }
 
 export function isEvaluationApplicantSession(
@@ -206,7 +186,7 @@ export async function readApplicantSessionIdentifier(
 ) {
   const rawToken = await readApplicantToken(request, env, form.id);
   if (!rawToken) return null;
-  const tokenHash = await hashApplicantToken(rawToken);
+  const tokenHash = await sha256Hex(rawToken);
   return env.DB.prepare(
     `SELECT identifier FROM verification_tokens
       WHERE value = ? AND expires_at > unixepoch()

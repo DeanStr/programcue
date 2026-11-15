@@ -171,9 +171,42 @@ function normalizeAnthropicUsage(usage: unknown) {
     : undefined;
 }
 
+/**
+ * Messages API stop reasons that end a complete turn. Everything else —
+ * `max_tokens` truncation, `refusal`, `pause_turn`, a context-window stop, a
+ * missing or future reason — is not a complete answer and is rejected with the
+ * reported reason, matching OpenAI `incomplete` and Workers AI `length`.
+ */
+const anthropicCompleteStopReasons = new Set([
+  "end_turn",
+  "tool_use",
+  "stop_sequence",
+]);
+
 function normalizeAnthropicMessage(
   message: z.infer<typeof anthropicResponseSchema>,
+  httpStatus: number | null,
+  providerRequestId: string | null,
 ) {
+  const stopReason = message.stop_reason ?? null;
+  if (!stopReason || !anthropicCompleteStopReasons.has(stopReason)) {
+    const reason = stopReason ?? "no stop reason";
+    throw new AiProviderError(
+      `Anthropic response ended with ${reason}; no result was accepted.`,
+      httpStatus,
+      providerRequestId ?? message.id,
+      {
+        response: aiProviderResponseSchema.parse({
+          id: message.id,
+          model: message.model,
+          usage: normalizeAnthropicUsage(message.usage),
+          status: "incomplete",
+          incomplete_details: { reason },
+          output: [],
+        }),
+      },
+    );
+  }
   const text = message.content
     .filter(
       (block): block is Extract<AnthropicBlock, { type: "text" }> =>
@@ -246,6 +279,7 @@ async function readAnthropicStream(
   let id: string | null = null;
   let model: string | null = null;
   let usage: Record<string, unknown> | undefined;
+  let stopReason: string | null = null;
   let stopped = false;
   let accepted = false;
   const blocks = new Map<number, AnthropicBlock>();
@@ -347,6 +381,9 @@ async function readAnthropicStream(
         }
       }
     } else if (event.type === "message_delta") {
+      const delta = event.delta as Record<string, unknown> | undefined;
+      if (typeof delta?.stop_reason === "string")
+        stopReason = delta.stop_reason.slice(0, 100);
       if (event.usage && typeof event.usage === "object")
         usage = { ...usage, ...(event.usage as Record<string, unknown>) };
     } else if (event.type === "message_stop") {
@@ -378,17 +415,25 @@ async function readAnthropicStream(
         providerRequestId,
       );
     }
-    const result = normalizeAnthropicMessage({
-      id,
-      model,
-      content: [...blocks.entries()]
-        .sort(([left], [right]) => left - right)
-        .map(([, block]) => block),
-      usage,
-    });
+    const result = normalizeAnthropicMessage(
+      {
+        id,
+        model,
+        content: [...blocks.entries()]
+          .sort(([left], [right]) => left - right)
+          .map(([, block]) => block),
+        usage,
+        stop_reason: stopReason,
+      },
+      response.status,
+      providerRequestId,
+    );
     accepted = true;
     return result;
   } catch (error) {
+    // A complete message that stopped for a non-final reason already carries
+    // its full (not partial) usage evidence.
+    if (error instanceof AiProviderError && error.response) throw error;
     const partial = aiProviderResponseSchema.safeParse({
       id,
       model,
@@ -531,7 +576,11 @@ export class AnthropicMessagesProvider implements AiModelProvider {
         providerRequestId,
       );
     }
-    return normalizeAnthropicMessage(parsed.data);
+    return normalizeAnthropicMessage(
+      parsed.data,
+      response.status,
+      providerRequestId,
+    );
   }
 }
 

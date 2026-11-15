@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import {
   computeAutoPlacements,
   getAutoPlacementReadiness,
@@ -7,7 +7,6 @@ import {
 } from "./schedule-auto-placement";
 import { autoPlacementD1StatementCount } from "./schedule-auto-placement-workflow.server";
 import type { ScheduleWorkspace } from "./schedule-service.server";
-import { eventLocalTimeEpoch } from "./schedule-time";
 import { detectWorkspaceConflicts } from "./schedule-workspace.server";
 
 const eventStartsAt = Date.parse("2025-05-20T00:00:00Z") / 1_000;

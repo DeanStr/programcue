@@ -1,5 +1,5 @@
+import { parseJson } from "~/lib/json";
 import { requireValue } from "~/lib/required-value";
-
 import type { Viewer } from "~/platform/auth/authorize.server";
 import {
   currentEvaluationFixtureGeneration,
@@ -12,7 +12,6 @@ import {
 import {
   sessionBulkActionLabels as actionLabels,
   type SessionBulkPreviewOptions as PreviewOptions,
-  parseSessionBulkJson as parseJson,
   sessionBulkPreviewInputSchema as previewInputSchema,
   type SessionBulkAction,
   type SessionBulkItem,

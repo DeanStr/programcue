@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import type { CalendarProviderName } from "./calendar-schema";
-import { hashCalendarPayload } from "./ics.server";
 
 export async function publishedScheduleCalendarIdempotencyKey(input: {
   scheduleVersionId: string;
@@ -10,7 +10,7 @@ export async function publishedScheduleCalendarIdempotencyKey(input: {
   personId: string;
   provider: CalendarProviderName;
 }) {
-  const digest = await hashCalendarPayload(
+  const digest = await sha256Hex(
     JSON.stringify([
       input.scheduleVersionId,
       input.method,

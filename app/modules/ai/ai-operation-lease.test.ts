@@ -1,7 +1,15 @@
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Viewer } from "~/platform/auth/authorize.server";
 import { ensureDemoData } from "~/platform/demo/seed.server";
-import { reconcileInterruptedAiOperations } from "./ai-operation-lease.server";
+import { AiAssistantService } from "./ai-assistant-service.server";
+import {
+  AI_RUNS_PER_ORGANISATION_PER_24_HOURS,
+  type AiOperationType,
+  cancelAiOperationLease,
+  reconcileInterruptedAiOperations,
+  startAiOperationLease,
+} from "./ai-operation-lease.server";
 
 const organisationId = "org-future-events";
 const eventId = "evt-foe-2025";
@@ -261,5 +269,166 @@ describe("AI operation leases", () => {
         .bind(operationId)
         .first(),
     ).toEqual({ count: 0 });
+  });
+});
+
+describe("AI usage ceilings", () => {
+  const owner: Viewer = {
+    personId: "person-demo-owner",
+    name: "Morgan Chen",
+    email: "owner@example.com",
+    role: "owner",
+    organisationId,
+    eventId,
+    demo: true,
+  };
+  const providerConfiguration = {
+    apiKey: "test-openai-key-with-more-than-twenty-characters",
+    model: "gpt-5.6-terra",
+  };
+  const runtime = env as unknown as CloudflareEnvironment;
+
+  function start(viewer: Viewer, type: AiOperationType) {
+    const id = crypto.randomUUID();
+    return startAiOperationLease(runtime, viewer, {
+      id,
+      type,
+      payload: { runId: id },
+      audit: {
+        actorKind: "person",
+        action: "assistant.requested",
+        entityType: "assistant_run",
+        entityId: id,
+        correlationId: id,
+        metadata: { operationId: id },
+      },
+    });
+  }
+
+  function cancel(viewer: Viewer, lease: Awaited<ReturnType<typeof start>>) {
+    return cancelAiOperationLease(
+      runtime,
+      viewer,
+      lease,
+      { errorType: "TestCleanup", message: "Usage ceiling test cleanup." },
+      {
+        actorKind: "person",
+        action: "assistant.cancelled",
+        entityType: "assistant_run",
+        entityId: lease.id,
+        correlationId: lease.id,
+        metadata: { operationId: lease.id },
+      },
+    );
+  }
+
+  beforeEach(async () => {
+    await env.DB.prepare(
+      `UPDATE operation_jobs
+          SET status = 'cancelled', claim_token = NULL, claim_expires_at = NULL
+        WHERE organisation_id = ? AND status = 'running'
+          AND type IN ('ai.assistant.run', 'ai.context.run')`,
+    )
+      .bind(organisationId)
+      .run();
+  });
+
+  it("allows one running provider-backed AI request per person", async () => {
+    const running = await start(owner, "ai.assistant.run");
+    const fetcher = vi.fn<typeof fetch>();
+    const service = new AiAssistantService(runtime, {
+      fetcher,
+      providerConfiguration,
+    });
+    const limited = {
+      name: "AiUsageLimitError",
+      status: 429,
+      message: expect.stringContaining(
+        "You already have an AI request running",
+      ),
+    };
+    await expect(
+      service.ask(owner, "What is blocking event readiness?"),
+    ).rejects.toMatchObject(limited);
+    await expect(service.summarizeReadiness(owner)).rejects.toMatchObject(
+      limited,
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(
+      await env.DB.prepare(
+        `SELECT COUNT(*) AS count FROM operation_jobs
+          WHERE organisation_id = ? AND requested_by_person_id = ?
+            AND status = 'running'`,
+      )
+        .bind(organisationId, owner.personId)
+        .first(),
+    ).toEqual({ count: 1 });
+
+    const otherPerson = await start(
+      { ...owner, personId, role: "administrator" },
+      "ai.context.run",
+    );
+    const revision = await start(owner, "ai.proposal.revision");
+    await cancel({ ...owner, personId, role: "administrator" }, otherPerson);
+    await cancel(owner, revision);
+    await cancel(owner, running);
+    await cancel(owner, await start(owner, "ai.context.run"));
+  });
+
+  it("stops provider-backed AI requests at the organisation's rolling 24-hour ceiling", async () => {
+    const prefix = `usage-ceiling-${crypto.randomUUID()}-`;
+    const recent = await env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM operation_jobs
+        WHERE organisation_id = ?
+          AND type IN ('ai.assistant.run', 'ai.context.run')
+          AND created_at > unixepoch() - 86400`,
+    )
+      .bind(organisationId)
+      .first<{ count: number }>();
+    const missing =
+      AI_RUNS_PER_ORGANISATION_PER_24_HOURS - (recent?.count ?? 0);
+    await env.DB.prepare(
+      `WITH RECURSIVE sequence(value) AS (
+         VALUES (1) UNION ALL SELECT value + 1 FROM sequence WHERE value < ?
+       )
+       INSERT INTO operation_jobs (
+         id, organisation_id, event_id, requested_by_person_id, type,
+         idempotency_key, correlation_id, status, payload_json,
+         cancellable, completed_at, created_at, updated_at
+       )
+       SELECT ? || value, ?, ?, ?, 'ai.context.run', ? || value, ? || value,
+              'completed', '{}', 0, unixepoch(), unixepoch(), unixepoch()
+         FROM sequence`,
+    )
+      .bind(missing, prefix, organisationId, eventId, personId, prefix, prefix)
+      .run();
+    try {
+      const fetcher = vi.fn<typeof fetch>();
+      await expect(
+        new AiAssistantService(runtime, { fetcher, providerConfiguration }).ask(
+          owner,
+          "What is blocking event readiness?",
+        ),
+      ).rejects.toMatchObject({
+        name: "AiUsageLimitError",
+        status: 429,
+        message: `This organisation has reached its limit of ${AI_RUNS_PER_ORGANISATION_PER_24_HOURS} AI requests in the last 24 hours. Try again later.`,
+      });
+      expect(fetcher).not.toHaveBeenCalled();
+
+      await env.DB.prepare(
+        `UPDATE operation_jobs SET created_at = unixepoch() - 86401
+          WHERE substr(id, 1, length(?)) = ?`,
+      )
+        .bind(prefix, prefix)
+        .run();
+      await cancel(owner, await start(owner, "ai.assistant.run"));
+    } finally {
+      await env.DB.prepare(
+        "DELETE FROM operation_jobs WHERE substr(id, 1, length(?)) = ?",
+      )
+        .bind(prefix, prefix)
+        .run();
+    }
   });
 });

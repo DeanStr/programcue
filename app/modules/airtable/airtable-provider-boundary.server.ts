@@ -1,10 +1,11 @@
 import type { Viewer } from "~/platform/auth/authorize.server";
-
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   AirtableEventDataRepository,
   type AirtableEventDataSnapshot,
   type AirtableProjectionCommandResult,
 } from "./airtable-event-data-repository.server";
+import { stableValue } from "./airtable-programme-codec.server";
 
 type EventScope = Pick<Viewer, "organisationId" | "eventId">;
 type CommandScope = EventScope & { personId: string | null };
@@ -57,17 +58,6 @@ export class AirtableReplayedCommittedCommandError extends Error {
 
 class AirtableEventScopeError extends Error {
   readonly status = 404;
-}
-
-function stableValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stableValue);
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, entry]) => [key, stableValue(entry)]),
-    );
-  return value;
 }
 
 function serializeCommandResult(
@@ -135,14 +125,7 @@ function replayCommandResult<T>(
 
 async function commandRequestHash(input: unknown) {
   const serialized = JSON.stringify(stableValue(input));
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(serialized),
-  );
-  const hash = Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  return hash;
+  return sha256Hex(serialized);
 }
 
 export async function airtableCommandKey(

@@ -1,6 +1,6 @@
 import { requireValue } from "~/lib/required-value";
 import type { Viewer } from "~/platform/auth/authorize.server";
-
+import { sha256Hex } from "~/platform/security/sha256";
 import type { TemplateRow } from "./task-service-foundation.server";
 import { TaskStateError } from "./task-service-foundation.server";
 
@@ -96,17 +96,9 @@ export async function dependencyAssignmentOperationId(
   intentId: string,
   templateId: string,
 ) {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(`${intentId.length}:${intentId}:${templateId}`),
-    ),
-  );
-  const boundedHash = Array.from(digest, (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  )
-    .join("")
-    .slice(0, 40);
+  const boundedHash = (
+    await sha256Hex(`${intentId.length}:${intentId}:${templateId}`)
+  ).slice(0, 40);
   return `dep:${boundedHash}`;
 }
 

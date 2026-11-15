@@ -16,9 +16,15 @@ import {
 } from "react-router";
 import { ZodError } from "zod";
 import { adminAssistantDraftFromNavigationState } from "~/components/admin-shell-navigation";
+import {
+  AssistantResultPanel,
+  ProposalApproval,
+} from "~/components/assistant-result-panel";
+import { AssistantRunHistory } from "~/components/assistant-run-history";
 import { Button, ButtonLink } from "~/components/ui/button";
 import { PageHeader } from "~/components/ui/page-header";
 import { StatusNotice } from "~/components/ui/status-notice";
+import { providerFailureMessage } from "~/modules/ai/ai-assistant-errors";
 import type { AiAssistantService } from "~/modules/ai/ai-assistant-service.server";
 import { assistantSuggestedPrompts } from "~/modules/ai/ai-assistant-suggestions";
 import { WORKERS_AI_MODEL } from "~/modules/ai/ai-provider.server";
@@ -28,35 +34,20 @@ import {
   type AiAssistantResult,
   aiAssistantResultSchema,
 } from "~/modules/ai/ai-types";
-import {
-  AssistantResultPanel,
-  ProposalApproval,
-} from "~/modules/ai/assistant-result-panel";
-import { AssistantRunHistory } from "~/modules/ai/assistant-run-history";
 import { getProgramCueEventAgent } from "~/modules/ai/program-cue-agent-client.server";
 import { correlationId } from "~/platform/api/api.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import "~/styles/workspace-assistant.css";
 
 export const meta: MetaFunction = () => [
   { title: "Event assistant · Program Cue" },
 ];
 
-async function administrator(
-  request: Request,
-  context: LoaderFunctionArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  return { env, viewer };
-}
-
 export async function loader({ request, context }: LoaderFunctionArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const agent = await getProgramCueEventAgent(env, viewer);
   const workspace = await agent.getWorkspace(viewer);
   const provider = workspace.provider;
@@ -119,32 +110,6 @@ type ActionResult =
       approval: null;
     };
 
-/**
- * An `AiProviderError` carries the upstream provider's own wording — request
- * ids, quota internals, model names — which is a diagnostic, not copy. What
- * the reader needs instead is whether waiting will help. HTTP status answers
- * that for provider responses, while `failureKind` distinguishes a transport
- * failure from a response that arrived but did not match the contract.
- */
-export function providerFailureMessage(error: unknown) {
-  const status = (error as { status?: number | null }).status ?? null;
-  const failureKind = (error as { failureKind?: unknown }).failureKind;
-  if (status === 401 || status === 403)
-    return "The AI provider rejected Program Cue's credentials. An organisation owner needs to check the provider settings for this organisation.";
-  if (status === 404 || status === 422 || status === 400)
-    return "The AI provider rejected the configured model or request. An organisation owner needs to review the provider and model selected for this organisation.";
-  if (status === 413)
-    return "This request is too large for the configured model. Ask about a smaller part of the event, or select a model with a larger context.";
-  if (status === 429)
-    return "The AI provider is rate limiting or has no quota left. Wait before trying again, or check the plan on your provider account.";
-  if (
-    failureKind === "transient" ||
-    (status !== null && (status === 408 || status === 425 || status >= 500))
-  )
-    return "The AI provider is temporarily unavailable. Try again in a moment.";
-  return "The AI provider returned a response Program Cue could not read. Report this if it keeps happening.";
-}
-
 function knownErrorResponse(
   error: unknown,
   intent:
@@ -177,6 +142,7 @@ function knownErrorResponse(
   )
     status = 409;
   if (errorName === "AiProposalNotFoundError") status = 404;
+  if (errorName === "AiUsageLimitError") status = 429;
   if (errorName === "CommunicationQueueUnavailableError") status = 503;
   if (errorName === "AiToolValidationError" || error instanceof ZodError)
     status = 422;
@@ -207,7 +173,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
       headers: { allow: "POST" },
     });
   }
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const form = await request.formData();
   const rawIntent = form.get("intent");
   if (

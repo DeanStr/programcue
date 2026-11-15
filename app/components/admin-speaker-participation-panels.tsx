@@ -4,7 +4,7 @@ import { Button } from "~/components/ui/button";
 import type { useConfirm } from "~/components/ui/confirm-dialog";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { EmptyState } from "~/components/ui/states";
-import { formatEventLocalAvailabilityWindow } from "~/modules/schedule/schedule-time";
+import { formatEventLocalAvailabilityWindow } from "~/lib/schedule-time";
 
 import {
   type AdminSpeakerDetailLoaderData,

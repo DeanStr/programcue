@@ -1,3 +1,6 @@
+import { bytesToBase64Url } from "./bytes";
+import { sha256Bytes } from "./sha256";
+
 export type RotatingCredentialKey = {
   id: string;
   key: CryptoKey;
@@ -41,22 +44,12 @@ export function credentialBytesFromBase64(
   return bytes;
 }
 
-function bytesBase64Url(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
 async function importCredentialKey(
   value: string | undefined,
   name: string,
 ): Promise<RotatingCredentialKey> {
   const bytes = credentialBytesFromBase64(value, name);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const id = bytesBase64Url(new Uint8Array(digest).slice(0, 12));
+  const id = bytesToBase64Url((await sha256Bytes(bytes)).slice(0, 12));
   const key = await crypto.subtle.importKey("raw", bytes, "AES-GCM", false, [
     "encrypt",
     "decrypt",

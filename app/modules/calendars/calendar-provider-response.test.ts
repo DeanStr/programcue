@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { transientProviderFailure } from "~/platform/operations/provider-retry";
 import {
+  CalendarProviderTransportError,
   GoogleCalendarProvider,
   MicrosoftCalendarProvider,
   microsoftUtcDateTime,
@@ -52,6 +54,57 @@ describe("calendar provider response bounds", () => {
           method: "REQUEST",
         }),
       ).resolves.toEqual({ providerEventId: "provider-id" });
+    },
+  );
+
+  it.each([
+    [
+      "google",
+      (fetcher: typeof fetch) =>
+        new GoogleCalendarProvider(
+          "access-token",
+          "primary",
+          fetcher,
+          "https://calendar.test",
+        ),
+    ],
+    [
+      "microsoft",
+      (fetcher: typeof fetch) =>
+        new MicrosoftCalendarProvider(
+          "access-token",
+          fetcher,
+          "https://calendar.test",
+        ),
+    ],
+  ] as const)(
+    "marks a %s network failure as transient so the sync retries",
+    async (provider, createProvider) => {
+      const error = await createProvider(async () => {
+        throw new TypeError("Network connection lost.");
+      })
+        .apply({
+          uid: "session@example.com",
+          title: "Session",
+          description: "Description",
+          location: "Room 1",
+          startsAtIso: "2026-08-10T10:00:00.000Z",
+          endsAtIso: "2026-08-10T11:00:00.000Z",
+          timezone: "UTC",
+          attendeeEmail: "speaker@example.com",
+          attendeeName: "Speaker",
+          sequence: 0,
+          method: "REQUEST",
+        })
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(CalendarProviderTransportError);
+      expect((error as Error).message).toBe(
+        `${provider} calendar could not be reached: Network connection lost.`,
+      );
+      expect(transientProviderFailure(error)).toEqual({
+        retryAfterSeconds: null,
+      });
     },
   );
 

@@ -239,6 +239,9 @@ describe("stored assistant report validation", () => {
       });
       expect(report.measurements).toBeUndefined();
       expect(report.outcome).not.toBe("Answered");
+      // One person may hold only one live AI run; release it for later cases.
+      if (state === "running")
+        await cancelAiOperationLease(runtime, viewer, lease, error, audit);
     },
   );
 });

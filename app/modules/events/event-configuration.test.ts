@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
-
+import { isCredentialFreeHttpsUrl } from "~/lib/https-url";
 import { CANONICAL_EVENT_FILE_POLICY } from "~/modules/files/file-policy";
-
 import {
   EventConfigurationDataError,
   findSessionFormatConfiguration,
   INITIAL_EVENT_SESSION_FORMATS,
   parseSessionFormatsConfiguration,
 } from "./event-configuration";
-import { eventSetupInputSchema } from "./event-schema";
-import { isCredentialFreeHttpsUrl } from "./https-url";
+import {
+  dateFromEpoch,
+  endOfDayEpoch,
+  eventSetupInputSchema,
+  nextYearDate,
+  startOfDayEpoch,
+} from "./event-schema";
 
 function setupInput(
   overrides: Record<string, unknown> = {},
@@ -218,5 +222,18 @@ describe("event configuration", () => {
         }),
       ).success,
     ).toBe(true);
+  });
+});
+
+describe("event date boundaries", () => {
+  it("converts event dates to UTC day-boundary epochs and back", () => {
+    expect(startOfDayEpoch("2027-05-20")).toBe(1_810_771_200);
+    expect(endOfDayEpoch("2027-05-22")).toBe(1_811_030_399);
+    expect(dateFromEpoch(1_811_030_399)).toBe("2027-05-22");
+  });
+
+  it("moves a date to the same calendar day next year", () => {
+    expect(nextYearDate("2027-05-20")).toBe("2028-05-20");
+    expect(nextYearDate("2028-02-29")).toBe("2029-03-01");
   });
 });

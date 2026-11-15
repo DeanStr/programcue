@@ -5,7 +5,10 @@ import {
   redirect,
 } from "react-router";
 import { ZodError } from "zod";
-import { AiContextTooLargeError } from "~/modules/ai/ai-assistant-errors";
+import {
+  AiContextTooLargeError,
+  providerFailureMessage,
+} from "~/modules/ai/ai-assistant-errors";
 import {
   AiConfigurationError,
   AiProviderError,
@@ -302,7 +305,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
     if (error instanceof AiConfigurationError)
       return data({ ok: false, error: error.message }, { status: 503 });
     if (error instanceof AiProviderError)
-      return data({ ok: false, error: error.message }, { status: 502 });
+      return data(
+        { ok: false, error: providerFailureMessage(error) },
+        { status: 502 },
+      );
     if (error instanceof Response) throw error;
     throw error;
   }

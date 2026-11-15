@@ -472,7 +472,7 @@ describe("outbound webhooks", () => {
     });
     const operation = await service.queueTest(viewer, endpoint.id);
     const failingFetcher = vi.fn(
-      async () => new Response("try later", { status: 503 }),
+      async () => new Response("rejected", { status: 400 }),
     );
     await processWebhookDelivery(
       queued[0],
@@ -499,7 +499,7 @@ describe("outbound webhooks", () => {
         .first(),
     ).toEqual({
       status: "failed",
-      lastError: "Webhook endpoint returned HTTP 503.",
+      lastError: "Webhook endpoint returned HTTP 400.",
     });
     expect(
       await env.DB.prepare(
@@ -552,6 +552,188 @@ describe("outbound webhooks", () => {
         .bind(endpoint.id)
         .first(),
     ).resolves.toEqual({ status: "active", failureCount: 0 });
+  });
+
+  it("retries a transient endpoint failure with Retry-After backoff before delivering", async () => {
+    const sends: Array<{ message: unknown; options?: QueueSendOptions }> = [];
+    const testEnv = {
+      ...(env as unknown as CloudflareEnvironment),
+      WEBHOOK_CREDENTIALS_KEY: credentialKey,
+      OPERATIONS_QUEUE: {
+        send: async (message: unknown, options?: QueueSendOptions) => {
+          sends.push(options ? { message, options } : { message });
+        },
+      },
+    } as unknown as CloudflareEnvironment & {
+      WEBHOOK_CREDENTIALS_KEY: string;
+    };
+    const service = new WebhookService(testEnv);
+    const endpoint = await service.create(viewer, {
+      name: "Briefly unavailable receiver",
+      url: "https://hooks.example.com/busy",
+      eventTypes: ["submission.submitted"],
+    });
+    const operation = await service.queueTest(viewer, endpoint.id);
+    let calls = 0;
+    const fetcher = vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response("busy", {
+            status: 503,
+            headers: { "retry-after": "120" },
+          })
+        : new Response(null, { status: 204 });
+    });
+    await processWebhookDelivery(
+      sends[0]?.message,
+      testEnv,
+      fetcher,
+      publicResolver,
+    );
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toEqual({
+      message: sends[0]?.message,
+      options: { delaySeconds: 120 },
+    });
+    await expect(
+      env.DB.prepare(
+        `SELECT o.status AS operationStatus, o.last_error AS lastError,
+                o.claim_token AS claimToken, d.status AS deliveryStatus,
+                d.next_attempt_at - unixepoch() AS dueInSeconds,
+                oi.status AS itemStatus, oi.error_code AS itemErrorCode,
+                (SELECT COUNT(*) FROM webhook_delivery_attempts a
+                  WHERE a.delivery_id = d.id) AS attempts,
+                e.status AS endpointStatus
+           FROM operation_jobs o
+           JOIN operation_items oi ON oi.operation_id = o.id
+           JOIN webhook_deliveries d ON d.id = oi.entity_id
+           JOIN webhook_endpoints e ON e.id = d.endpoint_id
+          WHERE o.id = ?`,
+      )
+        .bind(operation.operationId)
+        .first(),
+    ).resolves.toEqual({
+      operationStatus: "queued",
+      lastError:
+        "Webhook endpoint returned HTTP 503. Retrying automatically in 120 seconds.",
+      claimToken: null,
+      deliveryStatus: "queued",
+      dueInSeconds: 120,
+      itemStatus: "pending",
+      itemErrorCode: "HTTP_503",
+      attempts: 1,
+      endpointStatus: "active",
+    });
+
+    // A duplicate or early message must not call the endpoint during the
+    // backoff or spend the retry budget.
+    await expect(
+      processWebhookDelivery(
+        sends[1]?.message,
+        testEnv,
+        fetcher,
+        publicResolver,
+      ),
+    ).rejects.toMatchObject({
+      name: "QueueRetryNotDueError",
+      // The remaining wait, which shrinks as clock seconds pass.
+      retryAfterSeconds: expect.toSatisfy(
+        (seconds: number) => seconds > 100 && seconds <= 120,
+      ),
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    await expect(
+      env.DB.prepare(
+        `SELECT o.status AS operationStatus, o.attempt_count AS operationAttempts,
+                d.attempt_count AS deliveryAttempts
+           FROM operation_jobs o
+           JOIN operation_items oi ON oi.operation_id = o.id
+           JOIN webhook_deliveries d ON d.id = oi.entity_id
+          WHERE o.id = ?`,
+      )
+        .bind(operation.operationId)
+        .first(),
+    ).resolves.toEqual({
+      operationStatus: "queued",
+      operationAttempts: 1,
+      deliveryAttempts: 1,
+    });
+
+    await env.DB.prepare(
+      "UPDATE operation_jobs SET next_attempt_at = unixepoch() - 1 WHERE id = ?",
+    )
+      .bind(operation.operationId)
+      .run();
+    await processWebhookDelivery(
+      sends[1]?.message,
+      testEnv,
+      fetcher,
+      publicResolver,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await expect(
+      env.DB.prepare(
+        `SELECT o.status AS operationStatus, d.status AS deliveryStatus,
+                d.attempt_count AS attemptCount
+           FROM operation_jobs o
+           JOIN operation_items oi ON oi.operation_id = o.id
+           JOIN webhook_deliveries d ON d.id = oi.entity_id
+          WHERE o.id = ?`,
+      )
+        .bind(operation.operationId)
+        .first(),
+    ).resolves.toEqual({
+      operationStatus: "completed",
+      deliveryStatus: "delivered",
+      attemptCount: 2,
+    });
+  });
+
+  it("fails honestly when an endpoint asks to retry beyond the automatic window", async () => {
+    const sends: unknown[] = [];
+    const testEnv = {
+      ...(env as unknown as CloudflareEnvironment),
+      WEBHOOK_CREDENTIALS_KEY: credentialKey,
+      OPERATIONS_QUEUE: {
+        send: async (message: unknown) => {
+          sends.push(message);
+        },
+      },
+    } as unknown as CloudflareEnvironment & {
+      WEBHOOK_CREDENTIALS_KEY: string;
+    };
+    const service = new WebhookService(testEnv);
+    const endpoint = await service.create(viewer, {
+      name: "Long pause receiver",
+      url: "https://hooks.example.com/pause",
+      eventTypes: ["submission.submitted"],
+    });
+    const operation = await service.queueTest(viewer, endpoint.id);
+    await processWebhookDelivery(
+      sends[0],
+      testEnv,
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 429,
+            headers: { "retry-after": "86400" },
+          }),
+      ),
+      publicResolver,
+    );
+    expect(sends).toHaveLength(1);
+    await expect(
+      env.DB.prepare(
+        "SELECT status, last_error AS lastError FROM operation_jobs WHERE id = ?",
+      )
+        .bind(operation.operationId)
+        .first(),
+    ).resolves.toEqual({
+      status: "failed",
+      lastError:
+        "Webhook endpoint returned HTTP 429. The provider asked to retry after 86400 seconds, beyond the 600-second automatic retry window.",
+    });
   });
 
   it("fails fast when an active endpoint has no operations Queue binding", async () => {

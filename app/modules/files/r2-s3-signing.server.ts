@@ -1,3 +1,6 @@
+import { bytesToHex } from "~/platform/security/bytes";
+import { sha256Hex } from "~/platform/security/sha256";
+
 const encoder = new TextEncoder();
 
 /**
@@ -78,17 +81,6 @@ export function requireR2S3Configuration(
       "bucket",
     );
   return { accountId, bucketName, accessKeyId, secretAccessKey };
-}
-
-function hex(bytes: ArrayBuffer | Uint8Array) {
-  return Array.from(
-    bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-async function sha256(value: string) {
-  return hex(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
 }
 
 async function hmac(key: ArrayBuffer | Uint8Array, value: string) {
@@ -175,9 +167,9 @@ export async function presignR2S3Request(input: {
     "AWS4-HMAC-SHA256",
     timestamp,
     scope,
-    await sha256(canonicalRequest),
+    await sha256Hex(canonicalRequest),
   ].join("\n");
-  const signature = hex(
+  const signature = bytesToHex(
     await hmac(
       await signingKey(configuration.secretAccessKey, date),
       stringToSign,

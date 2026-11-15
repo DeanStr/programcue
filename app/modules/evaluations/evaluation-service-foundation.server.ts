@@ -384,112 +384,121 @@ export function requireSessionReviewSnapshot(
   return snapshot.data;
 }
 
-export class EvaluationServiceFoundation {
-  protected readonly airtable;
-  constructor(
-    protected readonly env: CloudflareEnvironment,
-    dependencies: { airtable?: AirtableProviderBoundary } = {},
-  ) {
-    this.airtable =
-      dependencies.airtable ?? new AirtableProviderBoundary(this.env);
-  }
+export type EvaluationContext = {
+  env: CloudflareEnvironment;
+  airtable: AirtableProviderBoundary;
+};
 
-  protected async readAuthoritative<T>(
-    actor: EvaluationAdminActor,
-    read: () => Promise<T>,
-  ) {
-    await this.airtable.assertReadable(actor);
-    return read();
-  }
+export function createEvaluationContext(
+  env: CloudflareEnvironment,
+  dependencies: { airtable?: AirtableProviderBoundary } = {},
+): EvaluationContext {
+  return {
+    env,
+    airtable: dependencies.airtable ?? new AirtableProviderBoundary(env),
+  };
+}
 
-  protected async projectCommand<T>(
-    actor: EvaluationAdminActor,
-    operation: string,
-    input: unknown,
-    command: EvaluationApiCommand | undefined,
-    execute: () => Promise<T>,
-  ) {
-    const idempotencyKey = command
-      ? `airtable:${actor.eventId}:${operation}:api:${"kind" in actor ? actor.actorId : (command.actorId ?? actor.personId)}:${command.idempotencyKey}`
-      : await airtableCommandKey(operation, actor, input);
-    return this.airtable.executeIdempotent(
-      {
-        organisationId: actor.organisationId,
-        eventId: actor.eventId,
-        personId: actor.personId,
-      },
-      {
-        idempotencyKey,
-        operation,
-        ...(command ? { requestHash: command.requestHash } : {}),
-      },
-      execute,
-    );
-  }
+export async function readAuthoritative<T>(
+  context: EvaluationContext,
+  actor: EvaluationAdminActor,
+  read: () => Promise<T>,
+) {
+  await context.airtable.assertReadable(actor);
+  return read();
+}
 
-  protected async prepareApiCommand<T>(
-    actor: EvaluationAdminActor,
-    scope: EvaluationCommandScope,
-    command: EvaluationApiCommand | undefined,
-    resultSchema: z.ZodType<T>,
-  ): Promise<{
-    prepared: PreparedEvaluationCommand<T> | null;
-    replay: T | null;
-  }> {
-    let idempotencyActor: EvaluationApiActor;
-    if (!("kind" in actor)) {
-      if (!command) return { prepared: null, replay: null };
-      if (command.actorId !== `assistant:${actor.personId}`) {
-        throw new EvaluationValidationError(
-          "Internal evaluation idempotency must be bound to the authenticated person.",
-        );
-      }
-      idempotencyActor = {
-        kind: "api_key",
-        organisationId: actor.organisationId,
-        eventId: actor.eventId,
-        personId: null,
-        actorId: command.actorId,
-      };
-    } else {
-      if (command?.actorId && command.actorId !== actor.actorId) {
-        throw new EvaluationValidationError(
-          "The evaluation idempotency actor does not match the authenticated API key.",
-        );
-      }
-      idempotencyActor = actor;
-    }
-    if (
-      !command?.idempotencyKey.trim() ||
-      command.idempotencyKey.length > 255 ||
-      !command.requestHash.trim() ||
-      command.requestHash.length > 255
-    ) {
+export async function projectCommand<T>(
+  context: EvaluationContext,
+  actor: EvaluationAdminActor,
+  operation: string,
+  input: unknown,
+  command: EvaluationApiCommand | undefined,
+  execute: () => Promise<T>,
+) {
+  const idempotencyKey = command
+    ? `airtable:${actor.eventId}:${operation}:api:${"kind" in actor ? actor.actorId : (command.actorId ?? actor.personId)}:${command.idempotencyKey}`
+    : await airtableCommandKey(operation, actor, input);
+  return context.airtable.executeIdempotent(
+    {
+      organisationId: actor.organisationId,
+      eventId: actor.eventId,
+      personId: actor.personId,
+    },
+    {
+      idempotencyKey,
+      operation,
+      ...(command ? { requestHash: command.requestHash } : {}),
+    },
+    execute,
+  );
+}
+
+export async function prepareApiCommand<T>(
+  context: EvaluationContext,
+  actor: EvaluationAdminActor,
+  scope: EvaluationCommandScope,
+  command: EvaluationApiCommand | undefined,
+  resultSchema: z.ZodType<T>,
+): Promise<{
+  prepared: PreparedEvaluationCommand<T> | null;
+  replay: T | null;
+}> {
+  let idempotencyActor: EvaluationApiActor;
+  if (!("kind" in actor)) {
+    if (!command) return { prepared: null, replay: null };
+    if (command.actorId !== `assistant:${actor.personId}`) {
       throw new EvaluationValidationError(
-        "API evaluation mutations require a valid Idempotency-Key and request hash.",
+        "Internal evaluation idempotency must be bound to the authenticated person.",
       );
     }
-    const prepared: PreparedEvaluationCommand<T> = {
-      actor: idempotencyActor,
-      input: {
-        idempotencyKey: command.idempotencyKey.trim(),
-        requestHash: command.requestHash.trim(),
-      },
-      recordId: crypto.randomUUID(),
-      scope,
-      resultSchema,
+    idempotencyActor = {
+      kind: "api_key",
+      organisationId: actor.organisationId,
+      eventId: actor.eventId,
+      personId: null,
+      actorId: command.actorId,
     };
-    const replay = await this.readApiCommand(prepared);
-    return replay === null
-      ? { prepared, replay: null }
-      : { prepared: null, replay };
+  } else {
+    if (command?.actorId && command.actorId !== actor.actorId) {
+      throw new EvaluationValidationError(
+        "The evaluation idempotency actor does not match the authenticated API key.",
+      );
+    }
+    idempotencyActor = actor;
   }
+  if (
+    !command?.idempotencyKey.trim() ||
+    command.idempotencyKey.length > 255 ||
+    !command.requestHash.trim() ||
+    command.requestHash.length > 255
+  ) {
+    throw new EvaluationValidationError(
+      "API evaluation mutations require a valid Idempotency-Key and request hash.",
+    );
+  }
+  const prepared: PreparedEvaluationCommand<T> = {
+    actor: idempotencyActor,
+    input: {
+      idempotencyKey: command.idempotencyKey.trim(),
+      requestHash: command.requestHash.trim(),
+    },
+    recordId: crypto.randomUUID(),
+    scope,
+    resultSchema,
+  };
+  const replay = await readApiCommand(context, prepared);
+  return replay === null
+    ? { prepared, replay: null }
+    : { prepared: null, replay };
+}
 
-  protected async readApiCommand<T>(
-    command: PreparedEvaluationCommand<T>,
-  ): Promise<T | null> {
-    const row = await this.env.DB.prepare(
-      `
+export async function readApiCommand<T>(
+  context: EvaluationContext,
+  command: PreparedEvaluationCommand<T>,
+): Promise<T | null> {
+  const row = await context.env.DB.prepare(
+    `
       SELECT id, request_hash AS requestHash, status,
              response_json AS responseJson
         FROM idempotency_records
@@ -497,116 +506,120 @@ export class EvaluationServiceFoundation {
          AND scope = ? AND idempotency_key = ?
          AND expires_at > unixepoch()
     `,
+  )
+    .bind(
+      command.actor.organisationId,
+      command.actor.eventId,
+      command.actor.actorId,
+      command.scope,
+      command.input.idempotencyKey,
     )
-      .bind(
-        command.actor.organisationId,
-        command.actor.eventId,
-        command.actor.actorId,
-        command.scope,
-        command.input.idempotencyKey,
-      )
-      .first<{
-        id: string;
-        requestHash: string;
-        status: "processing" | "completed" | "failed";
-        responseJson: string | null;
-      }>();
-    if (!row) return null;
-    if (row.requestHash !== command.input.requestHash) {
-      throw new EvaluationRevisionConflictError(
-        "This Idempotency-Key was already used with a different evaluation request.",
-      );
-    }
-    if (row.status !== "completed") {
-      throw new EvaluationRevisionConflictError(
-        "The evaluation request with this Idempotency-Key is still being processed.",
-      );
-    }
-    let response: unknown;
-    try {
-      response = row.responseJson ? JSON.parse(row.responseJson) : null;
-    } catch {
-      throw new Error(
-        "A completed evaluation idempotency record contains invalid JSON.",
-      );
-    }
-    const parsed = command.resultSchema.safeParse(response);
-    if (!parsed.success) {
-      throw new Error(
-        "A completed evaluation idempotency record is missing its durable result.",
-      );
-    }
-    return parsed.data;
+    .first<{
+      id: string;
+      requestHash: string;
+      status: "processing" | "completed" | "failed";
+      responseJson: string | null;
+    }>();
+  if (!row) return null;
+  if (row.requestHash !== command.input.requestHash) {
+    throw new EvaluationRevisionConflictError(
+      "This Idempotency-Key was already used with a different evaluation request.",
+    );
   }
+  if (row.status !== "completed") {
+    throw new EvaluationRevisionConflictError(
+      "The evaluation request with this Idempotency-Key is still being processed.",
+    );
+  }
+  let response: unknown;
+  try {
+    response = row.responseJson ? JSON.parse(row.responseJson) : null;
+  } catch {
+    throw new Error(
+      "A completed evaluation idempotency record contains invalid JSON.",
+    );
+  }
+  const parsed = command.resultSchema.safeParse(response);
+  if (!parsed.success) {
+    throw new Error(
+      "A completed evaluation idempotency record is missing its durable result.",
+    );
+  }
+  return parsed.data;
+}
 
-  protected commandClaimStatements<T>(
-    command: PreparedEvaluationCommand<T> | null,
-  ) {
-    if (!command) return [];
-    return [
-      this.env.DB.prepare(
-        `
+export function commandClaimStatements<T>(
+  context: EvaluationContext,
+  command: PreparedEvaluationCommand<T> | null,
+) {
+  if (!command) return [];
+  return [
+    context.env.DB.prepare(
+      `
         DELETE FROM idempotency_records
          WHERE organisation_id = ? AND event_id = ? AND actor_id = ?
            AND scope = ? AND idempotency_key = ?
            AND expires_at <= unixepoch()
       `,
-      ).bind(
-        command.actor.organisationId,
-        command.actor.eventId,
-        command.actor.actorId,
-        command.scope,
-        command.input.idempotencyKey,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      command.actor.organisationId,
+      command.actor.eventId,
+      command.actor.actorId,
+      command.scope,
+      command.input.idempotencyKey,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT OR IGNORE INTO idempotency_records (
           id, organisation_id, event_id, actor_id, scope, idempotency_key,
           request_hash, status, expires_at, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'processing',
                   unixepoch() + 2592000, unixepoch())
       `,
-      ).bind(
-        command.recordId,
-        command.actor.organisationId,
-        command.actor.eventId,
-        command.actor.actorId,
-        command.scope,
-        command.input.idempotencyKey,
-        command.input.requestHash,
-      ),
-    ];
-  }
+    ).bind(
+      command.recordId,
+      command.actor.organisationId,
+      command.actor.eventId,
+      command.actor.actorId,
+      command.scope,
+      command.input.idempotencyKey,
+      command.input.requestHash,
+    ),
+  ];
+}
 
-  protected commandGuard<T>(command: PreparedEvaluationCommand<T> | null) {
-    return command
-      ? {
-          sql: `AND EXISTS (
+export function evaluationCommandGuard<T>(
+  command: PreparedEvaluationCommand<T> | null,
+) {
+  return command
+    ? {
+        sql: `AND EXISTS (
             SELECT 1 FROM idempotency_records command
              WHERE command.id = ? AND command.organisation_id = ?
                AND command.event_id = ? AND command.actor_id = ?
                AND command.scope = ? AND command.idempotency_key = ?
                AND command.request_hash = ? AND command.status = 'processing'
           )`,
-          bindings: [
-            command.recordId,
-            command.actor.organisationId,
-            command.actor.eventId,
-            command.actor.actorId,
-            command.scope,
-            command.input.idempotencyKey,
-            command.input.requestHash,
-          ],
-        }
-      : { sql: "", bindings: [] };
-  }
+        bindings: [
+          command.recordId,
+          command.actor.organisationId,
+          command.actor.eventId,
+          command.actor.actorId,
+          command.scope,
+          command.input.idempotencyKey,
+          command.input.requestHash,
+        ],
+      }
+    : { sql: "", bindings: [] };
+}
 
-  protected async recoverApiCommand<T>(
-    command: PreparedEvaluationCommand<T> | null,
-  ) {
-    if (!command) return null;
-    const row = await this.env.DB.prepare(
-      `
+export async function recoverApiCommand<T>(
+  context: EvaluationContext,
+  command: PreparedEvaluationCommand<T> | null,
+) {
+  if (!command) return null;
+  const row = await context.env.DB.prepare(
+    `
       SELECT id, request_hash AS requestHash, status,
              response_json AS responseJson
         FROM idempotency_records
@@ -614,92 +627,91 @@ export class EvaluationServiceFoundation {
          AND scope = ? AND idempotency_key = ?
          AND expires_at > unixepoch()
     `,
+  )
+    .bind(
+      command.actor.organisationId,
+      command.actor.eventId,
+      command.actor.actorId,
+      command.scope,
+      command.input.idempotencyKey,
+    )
+    .first<{
+      id: string;
+      requestHash: string;
+      status: "processing" | "completed" | "failed";
+      responseJson: string | null;
+    }>();
+  if (row?.id === command.recordId && row.status === "processing") {
+    await context.env.DB.prepare(
+      `DELETE FROM idempotency_records
+          WHERE id = ? AND organisation_id = ? AND event_id = ?
+            AND actor_id = ? AND status = 'processing'`,
     )
       .bind(
+        command.recordId,
         command.actor.organisationId,
         command.actor.eventId,
         command.actor.actorId,
-        command.scope,
-        command.input.idempotencyKey,
       )
-      .first<{
-        id: string;
-        requestHash: string;
-        status: "processing" | "completed" | "failed";
-        responseJson: string | null;
-      }>();
-    if (row?.id === command.recordId && row.status === "processing") {
-      await this.env.DB.prepare(
-        `DELETE FROM idempotency_records
-          WHERE id = ? AND organisation_id = ? AND event_id = ?
-            AND actor_id = ? AND status = 'processing'`,
-      )
-        .bind(
-          command.recordId,
-          command.actor.organisationId,
-          command.actor.eventId,
-          command.actor.actorId,
-        )
-        .run();
-      return null;
-    }
-    return this.readApiCommand(command);
+      .run();
+    return null;
   }
+  return readApiCommand(context, command);
+}
 
-  protected async assertViewerEvent(
-    viewer: Pick<Viewer, "eventId" | "organisationId">,
-  ) {
-    const event = await this.env.DB.prepare(
-      "SELECT id FROM events WHERE id = ? AND organisation_id = ?",
-    )
-      .bind(viewer.eventId, viewer.organisationId)
-      .first();
-    if (!event)
-      throw new Error("Event not found in the authorised organisation.");
-  }
+export async function assertViewerEvent(
+  context: EvaluationContext,
+  viewer: Pick<Viewer, "eventId" | "organisationId">,
+) {
+  const event = await context.env.DB.prepare(
+    "SELECT id FROM events WHERE id = ? AND organisation_id = ?",
+  )
+    .bind(viewer.eventId, viewer.organisationId)
+    .first();
+  if (!event)
+    throw new Error("Event not found in the authorised organisation.");
+}
 
-  protected assertEvaluationManager(viewer: EvaluationAdminActor) {
-    if ("kind" in viewer) {
-      if (
-        viewer.kind !== "api_key" ||
-        !viewer.actorId.startsWith("api_key:") ||
-        viewer.personId !== null
-      ) {
-        throw new Response("Invalid evaluation API actor.", { status: 403 });
-      }
-      return;
-    }
+export function assertEvaluationManager(viewer: EvaluationAdminActor) {
+  if ("kind" in viewer) {
     if (
-      viewer.role !== "owner" &&
-      viewer.role !== "administrator" &&
-      viewer.role !== "committee_chair"
+      viewer.kind !== "api_key" ||
+      !viewer.actorId.startsWith("api_key:") ||
+      viewer.personId !== null
     ) {
-      throw new Response("Evaluation administration is not authorised.", {
-        status: 403,
-      });
+      throw new Response("Invalid evaluation API actor.", { status: 403 });
     }
+    return;
   }
-
-  protected assertEvaluationAccessAdministrator(viewer: Viewer) {
-    if (viewer.role !== "owner" && viewer.role !== "administrator") {
-      throw new Response(
-        "Evaluation access administration is not authorised.",
-        {
-          status: 403,
-        },
-      );
-    }
-  }
-
-  protected async resolveEvaluatorTarget(
-    viewer: Pick<Viewer, "eventId" | "organisationId">,
-    roundId: string,
-    teamId: string | null,
-    explicitPersonIds: string[],
+  if (
+    viewer.role !== "owner" &&
+    viewer.role !== "administrator" &&
+    viewer.role !== "committee_chair"
   ) {
-    if (teamId) {
-      const members = await this.env.DB.prepare(
-        `
+    throw new Response("Evaluation administration is not authorised.", {
+      status: 403,
+    });
+  }
+}
+
+export function assertEvaluationAccessAdministrator(viewer: Viewer) {
+  if (viewer.role !== "owner" && viewer.role !== "administrator") {
+    throw new Response("Evaluation access administration is not authorised.", {
+      status: 403,
+    });
+  }
+}
+
+export async function resolveEvaluatorTarget(
+  context: EvaluationContext,
+  viewer: Pick<Viewer, "eventId" | "organisationId">,
+  roundId: string,
+  teamId: string | null,
+  explicitPersonIds: string[],
+) {
+  if (teamId) {
+    const members = await context.env.DB.prepare(
+      `
         SELECT tm.person_id AS personId
           FROM evaluation_team_members tm
           JOIN evaluation_teams t
@@ -718,25 +730,23 @@ export class EvaluationServiceFoundation {
            AND m.role IN ('evaluator','committee_chair')
          ORDER BY tm.person_id
       `,
-      )
-        .bind(roundId, viewer.organisationId, viewer.eventId, teamId)
-        .all<{ personId: string }>();
-      const evaluatorPersonIds = members.results.map(
-        (member) => member.personId,
-      );
-      if (evaluatorPersonIds.length === 0) {
-        throw new EvaluationStateError(
-          "The selected evaluation team has no active authorised members.",
-        );
-      }
-      return evaluatorPersonIds;
-    }
-    const evaluatorPersonIds = [...new Set(explicitPersonIds)];
+    )
+      .bind(roundId, viewer.organisationId, viewer.eventId, teamId)
+      .all<{ personId: string }>();
+    const evaluatorPersonIds = members.results.map((member) => member.personId);
     if (evaluatorPersonIds.length === 0) {
-      throw new EvaluationStateError("Choose at least one round reviewer.");
+      throw new EvaluationStateError(
+        "The selected evaluation team has no active authorised members.",
+      );
     }
-    const validEvaluators = await this.env.DB.prepare(
-      `
+    return evaluatorPersonIds;
+  }
+  const evaluatorPersonIds = [...new Set(explicitPersonIds)];
+  if (evaluatorPersonIds.length === 0) {
+    throw new EvaluationStateError("Choose at least one round reviewer.");
+  }
+  const validEvaluators = await context.env.DB.prepare(
+    `
       SELECT DISTINCT membership.person_id AS id
         FROM memberships membership
         JOIN evaluation_round_reviewers pool
@@ -748,21 +758,20 @@ export class EvaluationServiceFoundation {
        WHERE membership.event_id = ? AND membership.accepted_at IS NOT NULL
          AND membership.revoked_at IS NULL
          AND membership.role IN ('evaluator','committee_chair')
-         AND membership.person_id IN (${evaluatorPersonIds.map(() => "?").join(",")})
+         AND membership.person_id IN (SELECT value FROM json_each(?))
     `,
+  )
+    .bind(
+      roundId,
+      viewer.organisationId,
+      viewer.eventId,
+      JSON.stringify(evaluatorPersonIds),
     )
-      .bind(
-        roundId,
-        viewer.organisationId,
-        viewer.eventId,
-        ...evaluatorPersonIds,
-      )
-      .all<{ id: string }>();
-    if (validEvaluators.results.length !== evaluatorPersonIds.length) {
-      throw new EvaluationStateError(
-        "One or more evaluators are not authorised for this event.",
-      );
-    }
-    return evaluatorPersonIds;
+    .all<{ id: string }>();
+  if (validEvaluators.results.length !== evaluatorPersonIds.length) {
+    throw new EvaluationStateError(
+      "One or more evaluators are not authorised for this event.",
+    );
   }
+  return evaluatorPersonIds;
 }

@@ -2,8 +2,7 @@ import { data, Link, redirect, useActionData } from "react-router";
 import { unavailableDirectSessionSpeakerEmails } from "~/modules/speakers/speaker-invitation.server";
 import { SpeakerService } from "~/modules/speakers/speaker-service.server";
 import { SubmissionService } from "~/modules/submissions/submission-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import type { Route } from "./+types/admin-create-session";
 import {
   adminCreationFailure,
@@ -28,23 +27,12 @@ export function directSessionCreationOrigin(url: URL): CreationOrigin {
   return "programme";
 }
 
-async function viewerFor(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  return {
-    env,
-    viewer: await requireCurrentEventRole(request, env, [
-      "owner",
-      "administrator",
-    ]),
-  };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
   const origin = directSessionCreationOrigin(new URL(request.url));
-  const { env, viewer } = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new SubmissionService(env);
   const personId = new URL(request.url).searchParams.get("person");
   const speaker =
@@ -106,7 +94,10 @@ export async function action({ request, context }: Route.ActionArgs) {
     });
   }
   const origin = directSessionCreationOrigin(new URL(request.url));
-  const { env, viewer } = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const formData = await request.formData();
   if (formData.get("_intent") !== "create_direct_session") {
     throw new Response("Unsupported direct-session action", { status: 400 });

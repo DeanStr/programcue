@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { isCredentialFreeHttpsUrl } from "~/modules/events/https-url";
+import { isCredentialFreeHttpsUrl } from "~/lib/https-url";
 import type { UploadReference } from "./submission-application-schema";
 import type { FieldErrors } from "./submission-form-display";
 import { visibleFields } from "./submission-form-display";

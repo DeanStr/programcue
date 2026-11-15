@@ -1,3 +1,4 @@
+import { parsePersistedJson } from "~/lib/json";
 import { requireValue } from "~/lib/required-value";
 import {
   isCanonicalSessionDetailsReviewTask,
@@ -19,16 +20,6 @@ import type {
 } from "./api-participant-service.server";
 
 type PageRow = { id: string; sort: number } & Record<string, unknown>;
-
-function parseJson(value: unknown, label: string) {
-  if (value === null) return null;
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    throw new Error(`${label} contains invalid persisted JSON.`);
-  }
-}
 
 function cursor(input: ParticipantQuery) {
   if (!input.cursor) return { sql: "", bindings: [] as unknown[] };
@@ -459,19 +450,19 @@ export class ApiParticipantResourceReader {
       result.primarySubmitter = Boolean(result.primarySubmitter);
       result.speakerListPublished = Boolean(result.speakerListPublished);
       result.speakerListEditable = Boolean(result.speakerListEditable);
-      result.schema = parseJson(
+      result.schema = parsePersistedJson(
         result.schemaJson,
         `Submission ${String(result.id)} form schema`,
       );
-      result.answers = parseJson(
+      result.answers = parsePersistedJson(
         result.answersJson,
         `Submission ${String(result.id)} answers`,
       );
-      result.submittedSnapshot = parseJson(
+      result.submittedSnapshot = parsePersistedJson(
         result.submittedSnapshotJson,
         `Submission ${String(result.id)} submitted snapshot`,
       );
-      const speakers = parseJson(
+      const speakers = parsePersistedJson(
         result.speakersJson,
         `Submission ${String(result.id)} current speakers`,
       );
@@ -503,16 +494,16 @@ export class ApiParticipantResourceReader {
     }
     if (resource === "tasks") {
       result.configuration = assignedTaskConfigurationSchema.parse(
-        parseJson(
+        parsePersistedJson(
           result.configurationJson,
           `Task ${String(result.id)} configuration`,
         ),
       );
-      result.evidence = parseJson(
+      result.evidence = parsePersistedJson(
         result.evidenceJson,
         `Task ${String(result.id)} evidence`,
       );
-      result.waiver = parseJson(
+      result.waiver = parsePersistedJson(
         result.waiverJson,
         `Task ${String(result.id)} waiver`,
       );

@@ -1,5 +1,12 @@
 import { requireValue } from "~/lib/required-value";
 import {
+  eventCalendarDateEpoch,
+  eventLocalRange,
+  formatEventLocalInterval,
+  participantAllDayRange,
+  participantEventLocalTimeEpoch,
+} from "~/lib/schedule-time";
+import {
   AirtableProviderBoundary,
   airtableCommandKey,
 } from "~/modules/airtable/airtable-provider-boundary.server";
@@ -10,13 +17,6 @@ import {
 } from "~/modules/schedule/schedule-errors";
 import type { SpeakerBlackoutWindow } from "~/modules/schedule/schedule-rules";
 import type { ScheduleWorkspace } from "~/modules/schedule/schedule-service.server";
-import {
-  eventCalendarDateEpoch,
-  eventLocalRange,
-  formatEventLocalInterval,
-  participantAllDayRange,
-  participantEventLocalTimeEpoch,
-} from "~/modules/schedule/schedule-time";
 import {
   detectWorkspaceConflicts,
   loadScheduleWorkspaceD1,

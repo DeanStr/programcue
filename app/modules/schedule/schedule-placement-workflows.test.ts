@@ -1,8 +1,8 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { ContentManagementService } from "~/modules/content/content-management-service.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
-
 import {
   ScheduleConfigurationError,
   ScheduleIdempotencyConflictError,
@@ -17,7 +17,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer as viewer,
 } from "./schedule-service-test-fixture";
-import { eventLocalTimeEpoch } from "./schedule-time";
 
 beforeEach(prepareScheduleServiceTest);
 

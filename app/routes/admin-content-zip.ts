@@ -4,24 +4,14 @@ import {
   ContentManagementService,
   ContentManagementStateError,
 } from "~/modules/content/content-management-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import type { Route } from "./+types/admin-content-zip";
 
-async function administrator(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  return { env, viewer };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const search = new URL(request.url).searchParams;
   const operationId = search.get("operation");
   if (!operationId) {
@@ -48,7 +38,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       headers: { allow: "POST" },
     });
   }
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const form = await request.formData();
   if (form.get("intent") !== "queue-zip") {
     throw new Response("Unsupported content-library action.", { status: 400 });

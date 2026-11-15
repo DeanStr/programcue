@@ -1,19 +1,10 @@
+import { bytesToBase64Url, constantTimeEqual } from "~/platform/security/bytes";
+
 const encoder = new TextEncoder();
 const COOKIE_VERSION = "v2";
 const COOKIE_LIFETIME_SECONDS = 5 * 365 * 86_400;
 const BROWSER_ID_PATTERN =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){2}$/u;
-
-function base64Url(bytes: Uint8Array) {
-  let binary = "";
-  bytes.forEach((byte) => {
-    binary += String.fromCharCode(byte);
-  });
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
-}
 
 async function hmac(secret: string, value: string) {
   const key = await crypto.subtle.importKey(
@@ -43,17 +34,6 @@ function secret(env: CloudflareEnvironment) {
   return value;
 }
 
-function safeEqual(left: string, right: string) {
-  const leftBytes = encoder.encode(left);
-  const rightBytes = encoder.encode(right);
-  if (leftBytes.length !== rightBytes.length) return false;
-  let difference = 0;
-  for (let index = 0; index < leftBytes.length; index += 1) {
-    difference |= leftBytes[index] ^ rightBytes[index];
-  }
-  return difference === 0;
-}
-
 export async function signItineraryBrowserCookie(
   env: CloudflareEnvironment,
   browserId: string,
@@ -64,7 +44,7 @@ export async function signItineraryBrowserCookie(
   }
   const expiresAt = now + COOKIE_LIFETIME_SECONDS;
   const payload = `${COOKIE_VERSION}.${browserId}.${expiresAt}`;
-  const signature = base64Url(
+  const signature = bytesToBase64Url(
     await hmac(secret(env), `itinerary-cookie\0${payload}`),
   );
   return { value: `${payload}.${signature}`, expiresAt };
@@ -92,10 +72,15 @@ export async function verifyItineraryBrowserCookie(
   const expiresAt = Number(rawExpiresAt);
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) return null;
   const payload = `${version}.${browserId}.${rawExpiresAt}`;
-  const expectedSignature = base64Url(
+  const expectedSignature = bytesToBase64Url(
     await hmac(secret(env), `itinerary-cookie\0${payload}`),
   );
-  return safeEqual(suppliedSignature, expectedSignature) ? browserId : null;
+  return constantTimeEqual(
+    encoder.encode(suppliedSignature),
+    encoder.encode(expectedSignature),
+  )
+    ? browserId
+    : null;
 }
 
 export async function eventVisitorKeyHash(
@@ -108,7 +93,7 @@ export async function eventVisitorKeyHash(
   }
   if (!eventId.trim())
     throw new Error("An event is required for an itinerary.");
-  return `${COOKIE_VERSION}.${base64Url(
+  return `${COOKIE_VERSION}.${bytesToBase64Url(
     await hmac(secret(env), `itinerary-database\0${eventId}\0${browserId}`),
   )}`;
 }

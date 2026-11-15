@@ -5,6 +5,7 @@ import {
   atomicBatchGuardStatement,
   isAtomicBatchGuardError,
 } from "~/platform/database/atomic-batch-guard.server";
+import { assertNotEvaluationCredentialActor } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import {
   createWebhookSecret,
   decryptWebhookSecret,
@@ -357,6 +358,7 @@ export class WebhookEndpointService {
     rawInput: unknown,
     command?: { operationId: string; endpointId: string },
   ) {
+    assertNotEvaluationCredentialActor(viewer);
     const input = webhookEndpointSchema.parse(rawInput);
     const id = command?.endpointId ?? crypto.randomUUID();
     if (command) {
@@ -446,6 +448,8 @@ export class WebhookEndpointService {
     status: "active" | "disabled",
     operationId: string = crypto.randomUUID(),
   ) {
+    // Disabling only reduces outbound delivery, so it stays available.
+    if (status === "active") assertNotEvaluationCredentialActor(viewer);
     const recovered = await this.env.DB.prepare(
       `SELECT 1 FROM webhook_endpoints
         WHERE id = ? AND event_id = ? AND organisation_id = ?
@@ -549,6 +553,7 @@ export class WebhookEndpointService {
     endpointId: string,
     operationId: string = crypto.randomUUID(),
   ) {
+    assertNotEvaluationCredentialActor(viewer);
     const current = await this.env.DB.prepare(
       `SELECT secret_ciphertext AS secretCiphertext, last_operation_id AS lastOperationId
          FROM webhook_endpoints

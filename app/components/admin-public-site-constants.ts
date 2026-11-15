@@ -7,15 +7,6 @@ import type {
 export type PublicSiteStatisticType =
   keyof PublicSiteDraft["statisticVisibility"];
 
-export const publicSiteSectionLabels: Record<PublicSiteSectionType, string> = {
-  introduction: "Event introduction",
-  featured_speakers: "Featured speakers",
-  featured_sessions: "Featured sessions",
-  statistics: "Programme statistics",
-  venue: "Venue and map",
-  faq: "Frequently asked questions",
-};
-
 /* What the section puts on the homepage, in the organiser's terms. The list is
    the homepage's outline, so each row has to say what publishing it produces
    rather than repeat its own name. */

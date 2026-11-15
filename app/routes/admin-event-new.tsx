@@ -20,8 +20,8 @@ import {
   EventCreationSlugConflictError,
 } from "~/modules/events/event-creation-service.server";
 import { EventRepositoryProvisioningError } from "~/modules/events/event-repository-provisioning.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
+import { EvaluationCredentialPermissionError } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import "~/styles/workspace-event-create.css";
 import type { Route } from "./+types/admin-event-new";
 
@@ -38,20 +38,11 @@ type ActionResponse = {
   fieldErrors?: Record<string, string[]>;
 };
 
-async function organisationAdministrator(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  return { env, viewer };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await organisationAdministrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   return new EventCreationService(env).prepare(viewer);
 }
 
@@ -61,7 +52,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       status: 405,
       headers: { allow: "POST" },
     });
-  const { env, viewer } = await organisationAdministrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const form = await request.formData();
   if (form.get("intent") !== "create")
     return data<ActionResponse>(
@@ -147,6 +141,11 @@ export async function action({ request, context }: Route.ActionArgs) {
               : undefined,
         },
         { status: 409 },
+      );
+    if (error instanceof EvaluationCredentialPermissionError)
+      return data<ActionResponse>(
+        { ok: false, committed: false, message: error.message, result: null },
+        { status: 403 },
       );
     if (error instanceof ZodError)
       return data<ActionResponse>(

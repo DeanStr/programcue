@@ -1,9 +1,15 @@
 import { calendarQueueMessageSchema } from "../../app/modules/calendars/calendar-schema";
 import { hashCalendarLifecyclePayload } from "../../app/modules/calendars/ics.server";
+import {
+  exhaustedProviderRetryMessage,
+  providerRetryDelaySeconds,
+  transientProviderFailure,
+} from "../../app/platform/operations/provider-retry";
 import { deliverCalendarProvider } from "./calendar-provider-delivery";
 import {
   finishCalendarAttemptFailure,
   finishSupersededCalendarAttempt,
+  scheduleCalendarAttemptRetry,
 } from "./calendar-sync-outcomes";
 import {
   isExactCalendarAttempt,
@@ -11,6 +17,7 @@ import {
 } from "./calendar-sync-state";
 import {
   assertOperationClaim,
+  assertOperationRetryDue,
   errorDetails,
   loadOperationClaim,
   notifyRealtimeAfterCommit,
@@ -132,6 +139,8 @@ export async function processCalendarSync(
                o.status IN ('queued','received','retrying','queue_failed')
                OR (o.status = 'running' AND COALESCE(o.claim_expires_at, 0) <= unixepoch())
              )
+             -- A recorded provider retry is not claimable before it is due.
+             AND COALESCE(o.next_attempt_at, 0) <= unixepoch()
         )`,
     ).bind(
       message.attemptId,
@@ -152,12 +161,15 @@ export async function processCalendarSync(
       `UPDATE operation_jobs
       SET status = 'running', started_at = COALESCE(started_at, unixepoch()),
           attempt_count = attempt_count + 1, last_error = NULL, completed_at = NULL,
-          claim_token = ?, claim_expires_at = unixepoch() + ?, updated_at = unixepoch()
+          claim_token = ?, claim_expires_at = unixepoch() + ?, next_attempt_at = NULL,
+          first_attempt_at = COALESCE(first_attempt_at, unixepoch()),
+          updated_at = unixepoch()
       WHERE id = ? AND event_id = ?
         AND (
           status IN ('queued','received','retrying','queue_failed')
           OR (status = 'running' AND COALESCE(claim_expires_at, 0) <= unixepoch())
         )
+        AND COALESCE(next_attempt_at, 0) <= unixepoch()
         AND EXISTS (SELECT 1 FROM calendar_sync_attempts WHERE id = ? AND status = 'running')`,
     ).bind(
       claimToken,
@@ -211,6 +223,10 @@ export async function processCalendarSync(
     ) {
       throw new QueueClaimLeaseBusyError();
     }
+    // An early or duplicate message must wait for the recorded backoff
+    // rather than fail the exact attempt it could not claim.
+    if (isExactCalendarAttempt(invitation, message, payloadHash))
+      assertOperationRetryDue(currentOperation);
     if (!isExactCalendarAttempt(invitation, message, payloadHash)) {
       await finishSupersededCalendarAttempt(
         env,
@@ -280,11 +296,46 @@ export async function processCalendarSync(
       );
       return;
     }
+    let failure = errorDetails(error);
+    const transient = transientProviderFailure(error);
+    if (transient) {
+      // Each Queue claim increments the single-item operation's attempt count.
+      const claimed = await env.DB.prepare(
+        `SELECT attempt_count AS attemptCount FROM operation_jobs
+          WHERE id = ? AND event_id = ? AND status = 'running' AND claim_token = ?`,
+      )
+        .bind(message.operationId, message.eventId, claimToken)
+        .first<{ attemptCount: number }>();
+      const delay = claimed
+        ? providerRetryDelaySeconds(
+            claimed.attemptCount,
+            transient.retryAfterSeconds,
+          )
+        : null;
+      if (delay !== null) {
+        await scheduleCalendarAttemptRetry(
+          env,
+          message,
+          failure,
+          claimToken,
+          delay,
+        );
+        return;
+      }
+      failure = {
+        ...failure,
+        message: exhaustedProviderRetryMessage(
+          failure.message,
+          claimed?.attemptCount ?? 0,
+          transient.retryAfterSeconds,
+        ),
+      };
+    }
     await finishCalendarAttemptFailure(
       env,
       message,
       payloadHash,
-      errorDetails(error),
+      failure,
       claimToken,
     );
     return;

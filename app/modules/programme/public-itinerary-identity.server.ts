@@ -4,13 +4,13 @@ import {
   evaluationPersonForSession,
   readEvaluationSession,
 } from "~/platform/evaluation/evaluation-session.server";
+import { cookieValue } from "~/platform/http/request-cookie";
 import { requireRuntimeMode } from "~/platform/runtime-environment.server";
 import type { ItineraryIdentity } from "./public-itinerary-service.server";
 import {
   signItineraryBrowserCookie,
   verifyItineraryBrowserCookie,
 } from "./public-itinerary-token.server";
-import { readCookie } from "./public-programme-service.server";
 
 export const PUBLIC_ITINERARY_COOKIE = "program_cue_itinerary";
 export const PRODUCTION_PUBLIC_ITINERARY_COOKIE =
@@ -42,7 +42,7 @@ async function readItineraryBrowserId(
   const production = new URL(request.url).protocol === "https:";
   return verifyItineraryBrowserCookie(
     env,
-    readCookie(request, publicItineraryCookieName(production)),
+    cookieValue(request, publicItineraryCookieName(production)),
   );
 }
 
@@ -83,5 +83,9 @@ export async function publicItineraryIdentity(
   const session = await createAuth(env).api.getSession({
     headers: request.headers,
   });
-  return { personId: session?.user.id ?? null, visitorToken };
+  // An unproven email is not an identity; such a visitor stays anonymous.
+  return {
+    personId: session?.user.emailVerified ? session.user.id : null,
+    visitorToken,
+  };
 }

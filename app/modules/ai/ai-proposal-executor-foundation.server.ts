@@ -17,6 +17,7 @@ import {
   atomicBatchGuardStatement,
   isAtomicBatchGuardError,
 } from "~/platform/database/atomic-batch-guard.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   type AiOperationAtomicMutation,
   aiOperationMutationConflict,
@@ -56,13 +57,7 @@ export function parseArguments<T>(
 }
 
 export async function hashJson(value: unknown) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(value)),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(JSON.stringify(value));
 }
 
 export async function persistDomainProposal(
@@ -214,9 +209,10 @@ export async function validateTaskReferences(
       );
     ownerLabel = owner.name;
   }
+  let dependencyLabels: string[] = [];
   if (input.dependencyIds.length) {
     const dependencies = await env.DB.prepare(
-      `SELECT COUNT(*) AS count FROM task_instances task
+      `SELECT task.id, task.title FROM task_instances task
         JOIN events event ON event.id = task.event_id AND event.organisation_id = ?
        WHERE task.event_id = ?
          AND task.id IN (SELECT CAST(value AS TEXT) FROM json_each(?))`,
@@ -226,14 +222,18 @@ export async function validateTaskReferences(
         viewer.eventId,
         JSON.stringify(input.dependencyIds),
       )
-      .first<{ count: number }>();
-    if (Number(dependencies?.count ?? 0) !== input.dependencyIds.length) {
+      .all<{ id: string; title: string }>();
+    if (dependencies.results.length !== input.dependencyIds.length) {
       throw new AiToolValidationError(
         "One or more proposed task dependencies are not available in this event.",
       );
     }
+    const titleById = new Map(
+      dependencies.results.map((task) => [task.id, task.title]),
+    );
+    dependencyLabels = input.dependencyIds.map((id) => titleById.get(id) ?? id);
   }
-  return { targetLabel, ownerLabel };
+  return { targetLabel, ownerLabel, dependencyLabels };
 }
 
 export function assertReminderDeliveryReady(preview: CommunicationPreview) {
@@ -661,11 +661,18 @@ export async function prepareReminderSendProposal(
   return result;
 }
 
-export abstract class AiProposalExecutorFoundation {
-  constructor(
-    protected readonly env: CloudflareEnvironment,
-    protected readonly viewer: Viewer,
-    protected readonly runId: string,
-    protected readonly model: string,
-  ) {}
+export type AiProposalExecutorContext = {
+  env: CloudflareEnvironment;
+  viewer: Viewer;
+  runId: string;
+  model: string;
+};
+
+export function createAiProposalExecutorContext(
+  env: CloudflareEnvironment,
+  viewer: Viewer,
+  runId: string,
+  model: string,
+): AiProposalExecutorContext {
+  return { env, viewer, runId, model };
 }

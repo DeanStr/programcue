@@ -20,8 +20,7 @@ import {
   SubmissionStateError,
 } from "~/modules/submissions/submission-repository.server";
 import { SubmissionService } from "~/modules/submissions/submission-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import type { Route } from "./+types/submissions-admin";
 import {
   ActionNotice,
@@ -72,22 +71,11 @@ function detailHref(
   return `/admin/submissions/${encodeURIComponent(submissionId)}?${queueSearchParams(view, page)}`;
 }
 
-async function getViewer(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  return {
-    env,
-    viewer: await requireCurrentEventRole(request, env, [
-      "owner",
-      "administrator",
-    ]),
-  };
-}
-
 export async function loader({ request, context, params }: Route.LoaderArgs) {
-  const { env, viewer } = await getViewer(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new SubmissionService(env);
   if (params.submissionId) {
     const url = new URL(request.url);
@@ -171,7 +159,10 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
-  const { env, viewer } = await getViewer(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const formData = await request.formData();
   const intent = String(formData.get("_intent") ?? "");
   const service = new SubmissionService(env);

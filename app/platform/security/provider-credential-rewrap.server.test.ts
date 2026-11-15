@@ -6,17 +6,17 @@ import {
   decryptCalendarCredentials,
   encryptCalendarCredentials,
 } from "~/modules/calendars/calendar-providers.server";
-import {
-  activeIntegrationCredentialKeyId,
-  decryptIntegrationCredentials,
-  encryptIntegrationCredentials,
-} from "~/modules/integrations/integration-credentials.server";
 import { apiRequestHash } from "~/platform/api/api.server";
 import { ensureDemoData } from "~/platform/demo/seed.server";
 import {
   decryptWebhookSecret,
   encryptWebhookSecret,
 } from "~/platform/operations/webhook-crypto.server";
+import {
+  activeIntegrationCredentialKeyId,
+  decryptIntegrationCredentials,
+  encryptIntegrationCredentials,
+} from "~/platform/security/integration-credentials.server";
 
 import {
   providerCredentialRotationActive,

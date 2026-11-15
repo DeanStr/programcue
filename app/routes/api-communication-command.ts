@@ -18,6 +18,7 @@ import {
   correlationId,
   readJson,
   requireIdempotencyKey,
+  requireSameOrigin,
 } from "~/platform/api/api.server";
 import { requireEventRole } from "~/platform/auth/authorize.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
@@ -45,16 +46,6 @@ function command(value: string | undefined): keyof typeof commandSchemas {
     "COMMUNICATION_COMMAND_NOT_FOUND",
     "Communication command not found",
   );
-}
-
-function requireSameOrigin(request: Request) {
-  if (request.headers.get("origin") !== new URL(request.url).origin) {
-    throw new ApiError(
-      403,
-      "SAME_ORIGIN_REQUIRED",
-      "Communication commands require an exact same-origin request",
-    );
-  }
 }
 
 function communicationApiError(error: unknown) {
@@ -99,7 +90,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
         "Communication commands require POST",
       );
     }
-    requireSameOrigin(request);
+    requireSameOrigin(
+      request,
+      "Communication commands require an exact same-origin request",
+    );
     if (!params.eventId) {
       throw new ApiError(404, "EVENT_NOT_FOUND", "Event not found");
     }

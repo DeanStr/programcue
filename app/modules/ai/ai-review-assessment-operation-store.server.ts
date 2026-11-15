@@ -15,6 +15,7 @@ import {
   AiReviewAssessmentStateError,
 } from "./ai-review-assessment-errors";
 import type { AiReviewAssessment } from "./ai-review-assessment-reader.server";
+import { epochSeconds } from "./ai-review-assessment-support.server";
 import { AiProviderError } from "./openai-responses-provider.server";
 
 type GenerationOperationRow = {
@@ -43,14 +44,6 @@ function safeErrorMetadata(error: unknown) {
       ? { providerRequestId: error.providerRequestId }
       : {}),
   };
-}
-
-function epochSeconds(value: Date) {
-  const epoch = Math.floor(value.getTime() / 1_000);
-  if (!Number.isFinite(epoch)) {
-    throw new Error("AI assessment time source returned an invalid date.");
-  }
-  return epoch;
 }
 
 export class AiReviewAssessmentOperationStore {

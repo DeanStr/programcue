@@ -1,5 +1,6 @@
 import type { CalendarQueueMessage } from "../../app/modules/calendars/calendar-schema";
 import {
+  dispatchProviderRetry,
   loadOperationClaim,
   notifyRealtimeAfterCommit,
   QueueClaimLeaseBusyError,
@@ -195,7 +196,7 @@ export async function finishCalendarAttemptFailure(
     ),
     env.DB.prepare(
       `UPDATE communication_deliveries
-      SET status = 'failed', failure_code = ?, failure_message = ?, next_attempt_at = unixepoch() + 60,
+      SET status = 'failed', failure_code = ?, failure_message = ?, next_attempt_at = NULL,
           updated_at = unixepoch()
       WHERE communication_id IN (SELECT id FROM communications WHERE operation_id = ? AND event_id = ?)
         AND status IN ('queued','sending','failed') ${claimGuard}`,
@@ -268,6 +269,104 @@ export async function finishCalendarAttemptFailure(
     env,
     { organisationId: message.organisationId, eventId: message.eventId },
     returnedChangeSequence(failureResults.at(-1)),
+    message.operationId,
+  );
+}
+
+/**
+ * Records a transient provider failure within the retry budget: the exact
+ * attempt returns to `queued`, its email delivery (if any) is due at
+ * `next_attempt_at`, the claim is released and a delayed message is sent.
+ */
+export async function scheduleCalendarAttemptRetry(
+  env: CloudflareEnvironment,
+  message: CalendarQueueMessage,
+  failure: { code: string; message: string },
+  claimToken: string,
+  delaySeconds: number,
+) {
+  const claimGuard = `AND EXISTS (
+    SELECT 1 FROM operation_jobs claimed_operation
+     WHERE claimed_operation.id = ? AND claimed_operation.event_id = ?
+       AND claimed_operation.status = 'running' AND claimed_operation.claim_token = ?
+  )`;
+  const claimBindings = [message.operationId, message.eventId, claimToken];
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE calendar_sync_attempts
+      SET status = 'queued', error_code = ?, error_message = ?, completed_at = NULL
+      WHERE id = ? AND invitation_id = ? AND sequence_number = ? AND method = ? AND provider = ?
+        AND status = 'running' ${claimGuard}`,
+    ).bind(
+      failure.code,
+      failure.message,
+      message.attemptId,
+      message.invitationId,
+      message.payload.sequence,
+      message.payload.method,
+      message.provider,
+      ...claimBindings,
+    ),
+    env.DB.prepare(
+      `UPDATE operation_items
+      SET status = 'pending', error_code = ?, error_message = ?, completed_at = NULL,
+          updated_at = unixepoch()
+      WHERE operation_id = ? AND status = 'running' ${claimGuard}`,
+    ).bind(
+      failure.code,
+      failure.message,
+      message.operationId,
+      ...claimBindings,
+    ),
+    env.DB.prepare(
+      `UPDATE communication_deliveries
+      SET status = 'queued', failure_code = ?, failure_message = ?,
+          next_attempt_at = unixepoch() + ?, updated_at = unixepoch()
+      WHERE communication_id IN (SELECT id FROM communications WHERE operation_id = ? AND event_id = ?)
+        AND status IN ('queued','sending','failed') ${claimGuard}`,
+    ).bind(
+      failure.code,
+      failure.message,
+      delaySeconds,
+      message.operationId,
+      message.eventId,
+      ...claimBindings,
+    ),
+    env.DB.prepare(
+      `UPDATE operation_jobs
+      SET status = 'queued', last_error = ?, claim_token = NULL,
+          claim_expires_at = NULL, next_attempt_at = unixepoch() + ?,
+          updated_at = unixepoch()
+      WHERE id = ? AND event_id = ? AND status = 'running' AND claim_token = ?
+        AND EXISTS (
+          SELECT 1 FROM calendar_sync_attempts
+           WHERE id = ? AND status = 'queued'
+        )`,
+    ).bind(
+      `${failure.message} Retrying automatically in ${delaySeconds} seconds.`.slice(
+        0,
+        2_000,
+      ),
+      delaySeconds,
+      message.operationId,
+      message.eventId,
+      claimToken,
+      message.attemptId,
+    ),
+    env.DB.prepare(
+      `INSERT INTO event_changes (event_id, entity_type, entity_id, change_type, correlation_id, created_at)
+      SELECT event_id, 'calendar_invitation', ?, 'progress', correlation_id, unixepoch()
+        FROM operation_jobs WHERE id = ? AND event_id = ? AND status = 'queued' AND changes() = 1
+      RETURNING sequence`,
+    ).bind(message.invitationId, message.operationId, message.eventId),
+  ]);
+  if ((results[3]?.meta.changes ?? 0) !== 1)
+    throw new QueueClaimLeaseLostError();
+  await dispatchProviderRetry(env, message, delaySeconds);
+  await notifyRealtimeAfterCommit(
+    env,
+    { organisationId: message.organisationId, eventId: message.eventId },
+    returnedChangeSequence(results.at(-1)),
     message.operationId,
   );
 }

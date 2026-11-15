@@ -2,6 +2,8 @@ import { emailDeliveryIssue } from "~/modules/communications/email-deliverabilit
 import { requireEmailProviderConfiguration } from "~/modules/communications/email-provider.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { requiresProductionSecurity } from "~/platform/runtime-environment.server";
+import { bytesToBase64Url } from "~/platform/security/bytes";
+import { sha256Base64Url } from "~/platform/security/sha256";
 import { EvaluationStateError } from "./evaluation-errors";
 
 export type AcceptedSpeakerInvitationMessage = {
@@ -36,25 +38,8 @@ export type AcceptedEvent = {
   city: string | null;
 };
 
-export function base64Url(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
-export async function sha256Base64Url(value: string) {
-  return base64Url(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
-    ),
-  );
-}
-
 export function randomToken() {
-  return base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  return bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
 export async function deterministicResendToken(
@@ -68,7 +53,7 @@ export async function deterministicResendToken(
     false,
     ["sign"],
   );
-  return base64Url(
+  return bytesToBase64Url(
     new Uint8Array(
       await crypto.subtle.sign(
         "HMAC",

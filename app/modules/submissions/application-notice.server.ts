@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { bytesToBase64Url } from "~/platform/security/bytes";
 
 const NOTICE_PURPOSE = "programcue:application-notice:v1";
 const NOTICE_LIFETIME_SECONDS = 5 * 60;
@@ -55,15 +56,6 @@ export function assertApplicationNoticeConfiguration(
   requireSecret(env);
 }
 
-function encodeBase64Url(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
 function decodeBase64Url(value: string) {
   if (!/^[A-Za-z0-9_-]+$/u.test(value)) return null;
   const standard = value.replaceAll("-", "+").replaceAll("_", "/");
@@ -98,7 +90,7 @@ export async function createApplicationNotice(
     realtimeWarning: input.realtimeWarning ?? false,
     expiresAt: nowSeconds + NOTICE_LIFETIME_SECONDS,
   });
-  const encoded = encodeBase64Url(
+  const encoded = bytesToBase64Url(
     new TextEncoder().encode(JSON.stringify(payload)),
   );
   const signature = await crypto.subtle.sign(
@@ -106,7 +98,7 @@ export async function createApplicationNotice(
     await hmacKey(requireSecret(env), ["sign"]),
     new TextEncoder().encode(`${NOTICE_PURPOSE}.${encoded}`),
   );
-  return `${encoded}.${encodeBase64Url(new Uint8Array(signature))}`;
+  return `${encoded}.${bytesToBase64Url(new Uint8Array(signature))}`;
 }
 
 export async function verifyApplicationNotice(

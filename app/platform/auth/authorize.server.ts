@@ -192,6 +192,17 @@ export async function requireAuthenticatedPerson(
       throw redirect(signInLocation(request));
     forbidden("Sign in to open this page.", 401);
   }
+  // Memberships, invitations and sponsor contacts are keyed by email, so a
+  // session only identifies a person once that email has been proven. The
+  // sign-in page offers the email link, which verifies the address and
+  // revokes any login methods that never proved it.
+  if (session.user.emailVerified !== true) {
+    if (unauthenticatedBehavior === "redirect")
+      throw redirect(signInLocation(request));
+    forbidden(
+      "Confirm your email address with a one-time sign-in link before opening this page.",
+    );
+  }
   return {
     personId: session.user.id,
     name: session.user.name,

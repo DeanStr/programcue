@@ -1427,9 +1427,11 @@ describe("Communications D1 vertical slice", () => {
             JSON.parse(String(init?.body)) as Record<string, unknown>,
           );
           if (requests.length === 1) {
+            // A permanent rejection stays final until an operator retries it;
+            // transient 429/5xx responses retry automatically instead.
             return Response.json(
-              { name: "rate_limited", message: "Retry the request." },
-              { status: 429 },
+              { name: "validation_error", message: "Reject this request." },
+              { status: 422 },
             );
           }
           return Response.json({ id: "resend-decision-001" });

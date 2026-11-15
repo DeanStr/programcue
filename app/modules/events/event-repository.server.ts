@@ -24,21 +24,14 @@ import type {
   AdministratorInvitationInput,
   EventSetupInput,
 } from "./event-schema";
-import { eventResourceSchema } from "./event-schema";
+import {
+  dateFromEpoch,
+  endOfDayEpoch,
+  eventResourceSchema,
+  startOfDayEpoch,
+} from "./event-schema";
 
 export * from "./event-repository-contract";
-
-function dateFromEpoch(epoch: number) {
-  return new Date(epoch * 1_000).toISOString().slice(0, 10);
-}
-
-function startOfDayEpoch(date: string) {
-  return Math.floor(Date.parse(`${date}T00:00:00Z`) / 1_000);
-}
-
-function endOfDayEpoch(date: string) {
-  return Math.floor(Date.parse(`${date}T23:59:59Z`) / 1_000);
-}
 
 function parseResources(value: string, roomId: string) {
   let parsed: unknown;

@@ -40,65 +40,71 @@ export function assertMatch(actual: string, expected: string, label: string) {
   }
 }
 
-export abstract class ApiAdministrationCommandExecutor {
-  protected readonly idempotency: ApiPersonIdempotencyService;
+export type ApiAdministrationCommandContext = {
+  env: CloudflareEnvironment;
+  idempotency: ApiPersonIdempotencyService;
+};
 
-  constructor(protected readonly env: CloudflareEnvironment) {
-    this.idempotency = new ApiPersonIdempotencyService(env);
-  }
+export function createApiAdministrationCommandContext(
+  env: CloudflareEnvironment,
+): ApiAdministrationCommandContext {
+  return { env, idempotency: new ApiPersonIdempotencyService(env) };
+}
 
-  protected async restoreCurrentWebhookSecret(
-    viewer: Viewer,
-    stored: StoredWebhookSecret,
-  ) {
-    const row = await this.env.DB.prepare(
-      `SELECT secret_ciphertext AS secretCiphertext
+export async function restoreCurrentWebhookSecret(
+  context: ApiAdministrationCommandContext,
+  viewer: Viewer,
+  stored: StoredWebhookSecret,
+) {
+  const row = await context.env.DB.prepare(
+    `SELECT secret_ciphertext AS secretCiphertext
          FROM webhook_endpoints
         WHERE id = ? AND event_id = ? AND organisation_id = ?`,
-    )
-      .bind(stored.endpointId, viewer.eventId, viewer.organisationId)
-      .first<{ secretCiphertext: string }>();
-    if (!row) {
-      throw new ApiError(
-        409,
-        "WEBHOOK_SECRET_SUPERSEDED",
-        "This command's webhook secret has since been rotated and can no longer be replayed",
-      );
-    }
-    const secret = await decryptWebhookSecret(
-      row.secretCiphertext,
-      stored.endpointId,
-      this.env.WEBHOOK_CREDENTIALS_KEY,
-      this.env.WEBHOOK_CREDENTIALS_PREVIOUS_KEY,
+  )
+    .bind(stored.endpointId, viewer.eventId, viewer.organisationId)
+    .first<{ secretCiphertext: string }>();
+  if (!row) {
+    throw new ApiError(
+      409,
+      "WEBHOOK_SECRET_SUPERSEDED",
+      "This command's webhook secret has since been rotated and can no longer be replayed",
     );
-    const fingerprintMatches =
-      stored.secretFingerprintVersion === 2
-        ? (await apiRequestHash(secret)) === stored.secretFingerprint
-        : stored.secretFingerprintVersion === undefined
-          ? (await apiRequestHash(row.secretCiphertext)) ===
-            stored.secretFingerprint
-          : false;
-    if (!fingerprintMatches) {
-      throw new ApiError(
-        409,
-        "WEBHOOK_SECRET_SUPERSEDED",
-        "This command's webhook secret has since been rotated and can no longer be replayed",
-      );
-    }
-    return {
-      endpointId: stored.endpointId,
-      secret,
-      secretCiphertext: row.secretCiphertext,
-    };
   }
+  const secret = await decryptWebhookSecret(
+    row.secretCiphertext,
+    stored.endpointId,
+    context.env.WEBHOOK_CREDENTIALS_KEY,
+    context.env.WEBHOOK_CREDENTIALS_PREVIOUS_KEY,
+  );
+  const fingerprintMatches =
+    stored.secretFingerprintVersion === 2
+      ? (await apiRequestHash(secret)) === stored.secretFingerprint
+      : stored.secretFingerprintVersion === undefined
+        ? (await apiRequestHash(row.secretCiphertext)) ===
+          stored.secretFingerprint
+        : false;
+  if (!fingerprintMatches) {
+    throw new ApiError(
+      409,
+      "WEBHOOK_SECRET_SUPERSEDED",
+      "This command's webhook secret has since been rotated and can no longer be replayed",
+    );
+  }
+  return {
+    endpointId: stored.endpointId,
+    secret,
+    secretCiphertext: row.secretCiphertext,
+  };
+}
 
-  protected async formResult(
-    viewer: Viewer,
-    formId: string,
-    operationId?: string,
-  ): Promise<FormResult | null> {
-    return this.env.DB.prepare(
-      `SELECT form.id AS formId, form.revision, form.status,
+export async function formResult(
+  context: ApiAdministrationCommandContext,
+  viewer: Viewer,
+  formId: string,
+  operationId?: string,
+): Promise<FormResult | null> {
+  return context.env.DB.prepare(
+    `SELECT form.id AS formId, form.revision, form.status,
               draft.id AS draftVersionId, draft.revision AS draftRevision,
               published.id AS publishedVersionId
          FROM form_definitions form
@@ -114,23 +120,24 @@ export abstract class ApiAdministrationCommandExecutor {
         WHERE form.id = ? AND form.event_id = ?
           ${operationId ? "AND form.last_operation_id = ?" : ""}
         ORDER BY draft.version_number DESC LIMIT 1`,
+  )
+    .bind(
+      viewer.organisationId,
+      formId,
+      viewer.eventId,
+      ...(operationId ? [operationId] : []),
     )
-      .bind(
-        viewer.organisationId,
-        formId,
-        viewer.eventId,
-        ...(operationId ? [operationId] : []),
-      )
-      .first<FormResult>();
-  }
+    .first<FormResult>();
+}
 
-  protected async resourceResult(
-    viewer: Viewer,
-    pageId: string,
-    operationId?: string,
-  ): Promise<ResourceResult | null> {
-    return this.env.DB.prepare(
-      `SELECT page.id AS pageId, page.revision, page.status,
+export async function resourceResult(
+  context: ApiAdministrationCommandContext,
+  viewer: Viewer,
+  pageId: string,
+  operationId?: string,
+): Promise<ResourceResult | null> {
+  return context.env.DB.prepare(
+    `SELECT page.id AS pageId, page.revision, page.status,
               version.id AS versionId, version.version_number AS versionNumber
          FROM resource_pages page
          JOIN events event
@@ -143,19 +150,23 @@ export abstract class ApiAdministrationCommandExecutor {
         WHERE page.id = ? AND page.event_id = ?
           ${operationId ? "AND page.last_operation_id = ?" : ""}
         ORDER BY version.version_number DESC LIMIT 1`,
+  )
+    .bind(
+      viewer.organisationId,
+      pageId,
+      viewer.eventId,
+      ...(operationId ? [operationId] : []),
     )
-      .bind(
-        viewer.organisationId,
-        pageId,
-        viewer.eventId,
-        ...(operationId ? [operationId] : []),
-      )
-      .first<ResourceResult>();
-  }
+    .first<ResourceResult>();
+}
 
-  protected async decisionResult(viewer: Viewer, commandId: string) {
-    return this.env.DB.prepare(
-      `SELECT decision.id AS decisionId, decision.status,
+export async function decisionResult(
+  context: ApiAdministrationCommandContext,
+  viewer: Viewer,
+  commandId: string,
+) {
+  return context.env.DB.prepare(
+    `SELECT decision.id AS decisionId, decision.status,
               decision.decision, decision.submission_id AS submissionId,
               session.id AS sessionId,
               operation.id AS notificationOperationId,
@@ -174,16 +185,15 @@ export abstract class ApiAdministrationCommandExecutor {
           AND operation.event_id = decision.event_id
           AND operation.type = 'decision.notification'
         WHERE decision.id = ? AND decision.event_id = ?`,
-    )
-      .bind(viewer.organisationId, commandId, viewer.eventId)
-      .first<{
-        decisionId: string;
-        status: string;
-        decision: string;
-        submissionId: string;
-        sessionId: string | null;
-        notificationOperationId: string | null;
-        notificationStatus: string | null;
-      }>();
-  }
+  )
+    .bind(viewer.organisationId, commandId, viewer.eventId)
+    .first<{
+      decisionId: string;
+      status: string;
+      decision: string;
+      submissionId: string;
+      sessionId: string | null;
+      notificationOperationId: string | null;
+      notificationStatus: string | null;
+    }>();
 }

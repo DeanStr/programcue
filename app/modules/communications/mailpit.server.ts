@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import { readBoundedResponseJson } from "~/platform/http/read-response";
+import { bytesToBase64 } from "~/platform/security/bytes";
+import { sha256Hex } from "~/platform/security/sha256";
 import type { EmailProvider, SendEmailInput } from "./email-provider";
 
 const mailpitResponseSchema = z.object({ ID: z.string().min(1).max(512) });
@@ -20,15 +22,6 @@ export class MailpitDeliveryError extends Error {
   }
 }
 
-function bytesToBase64(value: string) {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  return btoa(binary);
-}
-
 function parseAddress(value: string): MailpitAddress {
   const trimmed = value.trim();
   const named = /^(.*?)\s*<([^<>]+)>$/.exec(trimmed);
@@ -44,13 +37,7 @@ function parseAddress(value: string): MailpitAddress {
 }
 
 async function deterministicMessageId(idempotencyKey: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(idempotencyKey),
-  );
-  const token = [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  const token = await sha256Hex(idempotencyKey);
   return `<program-cue-${token}@mailpit.local>`;
 }
 
@@ -72,7 +59,7 @@ export class MailpitEmailProvider implements EmailProvider {
         "content-type": "application/json",
         ...(this.username && this.password
           ? {
-              authorization: `Basic ${bytesToBase64(`${this.username}:${this.password}`)}`,
+              authorization: `Basic ${bytesToBase64(new TextEncoder().encode(`${this.username}:${this.password}`))}`,
             }
           : {}),
       },
@@ -92,7 +79,9 @@ export class MailpitEmailProvider implements EmailProvider {
           ? {
               Attachments: input.attachments.map((attachment) => ({
                 Filename: attachment.filename,
-                Content: bytesToBase64(attachment.content),
+                Content: bytesToBase64(
+                  new TextEncoder().encode(attachment.content),
+                ),
                 ContentType: attachment.contentType,
               })),
             }

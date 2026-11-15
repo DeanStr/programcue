@@ -7,6 +7,7 @@ import { ensureDemoSubmissionForm } from "~/modules/submissions/demo-submissions
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { ensureDemoData } from "~/platform/demo/seed.server";
 import { CommunicationAutomationService } from "./communication-automation-service.server";
+import { CommunicationDeliveryService } from "./communication-delivery-service.server";
 import { CommunicationService } from "./communication-service.server";
 import { RecipientQuery } from "./recipient-query.server";
 
@@ -567,6 +568,82 @@ describe("communication scheduling and reminder automation", () => {
     )
       .bind(trigger.id, viewer.eventId)
       .run();
+  });
+
+  it("backs off a failed reminder run instead of re-running its preview every minute", async () => {
+    const { testEnv } = await environment();
+    const service = new CommunicationService(testEnv);
+    const automation = new CommunicationAutomationService(testEnv);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const day = "2027-06-10";
+    const now = Math.floor(Date.parse(`${day}T12:00:00Z`) / 1_000);
+    const template = await publishedTemplate(service, "task_reminder");
+    const trigger = await service.saveTrigger(viewer, {
+      templateId: template.templateId,
+      triggerType: "task_due",
+      audienceType: "due_speakers",
+      kind: "transactional",
+      sendHourUtc: 9,
+      enabled: true,
+    });
+    const preview = vi
+      .spyOn(CommunicationDeliveryService.prototype, "preview")
+      .mockRejectedValue(new Error("Injected recipient preview failure"));
+    const previewsForTrigger = () =>
+      preview.mock.calls.filter(
+        ([, input]) => input.templateVersionId === template.versionId,
+      ).length;
+    const storedConfiguration = async () =>
+      JSON.parse(
+        (
+          await testEnv.DB.prepare(
+            `SELECT configuration_json AS configurationJson
+               FROM communication_triggers WHERE id = ? AND event_id = ?`,
+          )
+            .bind(trigger.id, viewer.eventId)
+            .first<{ configurationJson: string }>()
+        )?.configurationJson ?? "{}",
+      ) as Record<string, unknown>;
+
+    try {
+      await automation.runReminderTriggers(now);
+      expect(previewsForTrigger()).toBe(1);
+      await expect(storedConfiguration()).resolves.toMatchObject({
+        lastFailure: { bucket: day, attempts: 1, failedAt: now },
+      });
+      // The next minutes wait for the backoff instead of re-running the preview.
+      await automation.runReminderTriggers(now + 60);
+      await automation.runReminderTriggers(now + 14 * 60);
+      expect(previewsForTrigger()).toBe(1);
+      await automation.runReminderTriggers(now + 15 * 60);
+      expect(previewsForTrigger()).toBe(2);
+      await automation.runReminderTriggers(now + 15 * 60 + 60 * 60);
+      expect(previewsForTrigger()).toBe(3);
+      // Three failed runs end the day's attempts.
+      await automation.runReminderTriggers(now + 8 * 60 * 60);
+      expect(previewsForTrigger()).toBe(3);
+      await expect(storedConfiguration()).resolves.toMatchObject({
+        lastFailure: { bucket: day, attempts: 3 },
+      });
+      expect(
+        (await automation.listTriggers(viewer)).find(
+          (candidate) => candidate.id === trigger.id,
+        )?.configuration.lastRunBucket,
+      ).toBeUndefined();
+
+      // The next day runs again, and success clears the recorded failure.
+      preview.mockRestore();
+      await automation.runReminderTriggers(now + 24 * 60 * 60);
+      const recovered = await storedConfiguration();
+      expect(recovered.lastRunBucket).toBe("2027-06-11");
+      expect(recovered).not.toHaveProperty("lastFailure");
+    } finally {
+      await testEnv.DB.prepare(
+        "UPDATE communication_triggers SET enabled = 0 WHERE id = ? AND event_id = ?",
+      )
+        .bind(trigger.id, viewer.eventId)
+        .run();
+    }
   });
 
   it("isolates an invalid trigger and continues with later event reminders", async () => {

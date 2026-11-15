@@ -197,6 +197,32 @@ export async function trustedParticipantOAuthProviders(
   return ["microsoft"];
 }
 
+export const EMAIL_NOT_VERIFIED_ERROR = "email_not_verified";
+
+/**
+ * A social provider that does not assert a verified email (Microsoft with
+ * `tenantId: "common"` normally does not) must not create a person for that
+ * address: the new row would carry the provider login, and a later
+ * verification by the real owner would not remove it. The person proves the
+ * address with an email link first and may then link the provider explicitly.
+ */
+function unprovenSocialUserRejection(
+  user: { emailVerified?: unknown },
+  source: { action: string; method: string },
+) {
+  if (
+    source.action === "create-user" &&
+    source.method === "oauth" &&
+    user.emailVerified !== true
+  ) {
+    return {
+      error: EMAIL_NOT_VERIFIED_ERROR,
+      errorDescription:
+        "The sign-in provider did not confirm this email address.",
+    };
+  }
+}
+
 function requireAuthConfiguration(env: CloudflareEnvironment) {
   if (!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length < 32) {
     throw new Response("Authentication server configuration is incomplete.", {
@@ -248,6 +274,8 @@ export function createAuth(
     }),
     user: {
       modelName: "user",
+      validateUserInfo: ({ user, source }) =>
+        unprovenSocialUserRejection(user, source),
     },
     session: {
       modelName: "session",
@@ -261,7 +289,8 @@ export function createAuth(
         enabled: true,
         allowDifferentEmails: false,
         // Invitation rows have no local credential and start unverified. The
-        // provider must still assert a verified matching email before linking.
+        // provider must still assert a verified matching email before linking,
+        // and requireAuthenticatedPerson refuses sessions for unverified rows.
         requireLocalEmailVerified: false,
         trustedProviders: (request) =>
           trustedParticipantOAuthProviders(env, request),

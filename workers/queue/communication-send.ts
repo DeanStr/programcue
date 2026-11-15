@@ -6,6 +6,7 @@ import {
   unresolvedTemplateTokenMessage,
 } from "../../app/modules/communications/merge-template";
 import { sourceRevisionForLog } from "../../app/platform/observability/source-revision.server";
+import { PROVIDER_RETRY_MAX_DELAY_SECONDS } from "../../app/platform/operations/provider-retry";
 import { WebhookService } from "../../app/platform/operations/webhook-service.server";
 import {
   assertOperationClaim,
@@ -184,6 +185,7 @@ type ClaimedCommunication = {
   fromName: string;
   fromEmail: string;
   replyToEmail: string | null;
+  operationFirstAttemptAt: number | null;
 };
 type CommunicationDelivery = {
   id: string;
@@ -195,6 +197,8 @@ type CommunicationDelivery = {
   sourceValuesJson: string;
   renderedSubject: string | null;
   renderedBodySha256: string | null;
+  attemptCount: number;
+  createdAt: number;
 };
 
 export async function processCommunicationSend(
@@ -341,6 +345,7 @@ export async function processCommunicationSend(
          SET status = 'running', started_at = COALESCE(started_at, unixepoch()),
              attempt_count = attempt_count + 1, last_error = NULL, completed_at = NULL,
              claim_token = ?, claim_expires_at = unixepoch() + ?,
+             first_attempt_at = COALESCE(first_attempt_at, unixepoch()),
              updated_at = unixepoch()
        WHERE id = ? AND event_id = ? AND organisation_id = ?
          AND (
@@ -411,7 +416,8 @@ export async function processCommunicationSend(
     const claimedCommunication = await env.DB.prepare(
       `SELECT c.kind, sp.id AS senderProfileId, sp.provider AS senderProvider,
               sp.from_name AS fromName, sp.from_email AS fromEmail,
-              sp.reply_to_email AS replyToEmail
+              sp.reply_to_email AS replyToEmail,
+              operation.first_attempt_at AS operationFirstAttemptAt
          FROM communications c
          JOIN sender_profiles sp
            ON sp.id = c.sender_profile_id AND sp.event_id = c.event_id
@@ -459,11 +465,21 @@ export async function processCommunicationSend(
              d.source_id AS sourceId,
              d.source_values_json AS sourceValuesJson,
              d.rendered_subject AS renderedSubject,
-             d.rendered_body_sha256 AS renderedBodySha256
+             d.rendered_body_sha256 AS renderedBodySha256,
+             d.attempt_count AS attemptCount, d.created_at AS createdAt
         FROM communication_deliveries d
        WHERE d.communication_id = ? AND d.event_id = ?
          AND d.status IN ('queued','failed','sending')
          AND (? = 1 OR d.status <> 'failed')
+         -- A transient provider failure re-queues its delivery with a due
+         -- time. That backoff pauses the whole communication until it is due.
+         AND NOT EXISTS (
+           SELECT 1 FROM communication_deliveries waiting
+            WHERE waiting.communication_id = d.communication_id
+              AND waiting.event_id = d.event_id
+              AND waiting.status = 'queued'
+              AND waiting.next_attempt_at > unixepoch()
+         )
        ORDER BY d.created_at, d.id
        LIMIT ?
     `,
@@ -496,6 +512,9 @@ export async function processCommunicationSend(
     SELECT COUNT(*) AS total,
            SUM(CASE WHEN status IN ('sent','delivered','opened','clicked') THEN 1 ELSE 0 END) AS succeeded,
            SUM(CASE WHEN status IN ('failed','bounced','suppressed') THEN 1 ELSE 0 END) AS failed,
+           SUM(CASE WHEN status = 'queued' AND next_attempt_at IS NOT NULL
+                    THEN 1 ELSE 0 END) AS retrying,
+           MIN(CASE WHEN status = 'queued' THEN next_attempt_at END) AS retryAt,
            (SELECT COUNT(*)
               FROM operation_items oi
               JOIN communication_deliveries item_delivery ON item_delivery.id = oi.entity_id
@@ -519,6 +538,8 @@ export async function processCommunicationSend(
         total: number;
         succeeded: number | null;
         failed: number | null;
+        retrying: number | null;
+        retryAt: number | null;
         itemTotal: number;
         terminalItems: number;
       }>();
@@ -539,11 +560,24 @@ export async function processCommunicationSend(
     }
     const { total, succeeded, failed } = counts;
     if (succeeded + failed !== total || counts.terminalItems !== total) {
-      if (deliveries.results.length === 0) {
+      if (deliveries.results.length === 0 && counts.retryAt === null) {
         throw new Error(
           "The communication has non-terminal deliveries but none can be processed by this Queue pass.",
         );
       }
+      // Deliveries waiting on a transient provider failure resume when the
+      // earliest one is due. Stalled-operation recovery re-dispatches the
+      // continuation if this delayed message is lost.
+      const retryDelaySeconds =
+        counts.retryAt === null
+          ? 0
+          : Math.min(
+              PROVIDER_RETRY_MAX_DELAY_SECONDS,
+              Math.max(0, counts.retryAt - Math.floor(Date.now() / 1_000)),
+            );
+      const retryNotice = counts.retrying
+        ? `${counts.retrying} of ${total} deliveries will retry automatically after a transient provider failure.`
+        : null;
       await assertOperationClaim(
         env,
         message.operationId,
@@ -582,7 +616,7 @@ export async function processCommunicationSend(
         env.DB.prepare(
           `UPDATE operation_jobs
               SET status = 'queued', progress_total = ?, progress_completed = ?,
-                  progress_failed = ?, payload_json = ?, last_error = NULL,
+                  progress_failed = ?, payload_json = ?, last_error = ?,
                   claim_token = NULL, claim_expires_at = NULL, updated_at = unixepoch()
             WHERE id = ? AND event_id = ? AND status = 'running' AND claim_token = ?`,
         ).bind(
@@ -590,6 +624,7 @@ export async function processCommunicationSend(
           counts.terminalItems,
           failed,
           continuationOperationPayload,
+          retryNotice,
           message.operationId,
           message.eventId,
           claimToken,
@@ -618,7 +653,13 @@ export async function processCommunicationSend(
       try {
         if (!env.OPERATIONS_QUEUE)
           throw new Error("Required OPERATIONS_QUEUE binding is unavailable.");
-        await env.OPERATIONS_QUEUE.send(continuationMessage);
+        if (retryDelaySeconds > 0) {
+          await env.OPERATIONS_QUEUE.send(continuationMessage, {
+            delaySeconds: retryDelaySeconds,
+          });
+        } else {
+          await env.OPERATIONS_QUEUE.send(continuationMessage);
+        }
       } catch (error) {
         const failure = errorDetails(error);
         await env.DB.batch([

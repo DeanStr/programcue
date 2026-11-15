@@ -2,6 +2,120 @@
 
 This file records durable decisions. It does not imply that every decided capability is implemented; verified delivery status lives in `IMPLEMENTATION_STATUS.md`.
 
+## Repository review fixes — 14 November 2026
+
+These decisions come from a whole-repository review. Delivery evidence is in
+`IMPLEMENTATION_STATUS.md`.
+
+**D1 bound-parameter limit.** Cloudflare D1 rejects statements with more than
+100 bound parameters; local workerd does not. Bind caller- or data-sized lists
+as one JSON array (`IN (SELECT value FROM json_each(?))`, or `json_each` over
+`{id,name}` objects for compound checks) instead of one `?` per element; chunk
+only when a statement cannot use `json_each`. Worker tests enforce the limit
+through `test/enforce-d1-parameter-limit.ts`, and list-shaped operations carry a
+regression test above 100 elements. Compare `people.email` (COLLATE NOCASE)
+directly against lower-cased inputs instead of `lower(email)` so its unique
+index is usable.
+
+**Queue recovery and provider retry.** D1 operations, not the Queue or its
+dead-letter queue, are the terminal record. A minutely sweeper re-dispatches
+the saved payload of queued or retrying operations idle for 15 minutes and of
+running operations whose lease expired over 60 seconds ago, with a
+compare-and-set per re-dispatch. After five re-dispatches
+(`recovery_dispatch_count`, reset by operator retry) the operation fails with
+that reason. Automatic work is limited to 12 hours from an operation's first
+attempt: a provider may have accepted an in-flight request, and Resend honours
+an idempotency key for only 24 hours. The limit is measured from
+`operation_jobs.first_attempt_at`, set by the first email or calendar claim
+and never moved by recovery or retries (an operation no worker claimed is
+measured from its last change). Past it the sweeper fails the operation with
+`OPERATION_RECOVERY_WINDOW_EXPIRED`, and the email consumers refuse the send
+itself (`EmailRetryWindowExpiredError`) whatever delivered the message. An
+operator retry clears the timestamp: that explicit decision, made after
+checking the provider, opens a new window. The sweeper's failure, like its
+re-dispatch, is a compare-and-set on the state it read, so it never overrides
+an operator retry or worker progress made since. Maintenance or failed runtime readiness acknowledges Queue batches
+unprocessed; final-attempt failures are recorded and acknowledged. During
+maintenance the D1 backup is skipped with an error log and the read-only
+backup monitor still reports it missing. Email, calendar and webhook providers
+retry 408/429/5xx, network failures and timeouts up to five attempts (5 s × 4ⁿ,
+capped at 600 s, honouring `Retry-After`; a longer requested pause fails).
+Other 4xx responses are terminal. A retrying delivery is `queued` with
+`next_attempt_at`; webhook and calendar retries also record
+`operation_jobs.next_attempt_at`, and their consumers refuse to claim the
+operation before it is due, so a duplicate or early message waits
+(`QueueRetryNotDueError`) instead of calling the provider or spending the
+retry budget. A Google or Microsoft request that gets no response (network
+failure or timeout, including a token refresh) is transient, and a token
+endpoint's `Retry-After` is honoured like a calendar API's: lifecycle writes
+are repeatable through deterministic event ids and transaction ids. Email bodies and ICS `DTSTAMP` derive from the delivery so
+idempotency keys are truthful; a Resend idempotency conflict is recorded as
+unconfirmed, never as success. The loser of a concurrent calendar token
+refresh reuses the winner's token. Failed reminder runs retry at most three
+times per UTC day.
+
+**Assistant previews, limits and provider failures.** Approving an assistant
+proposal changes only fields its preview showed before→after. The rubric tool
+can change only the round name and criteria; blind review, review window,
+scorecard and recommendation choices keep their stored values. Approving a
+schedule placement is refused when its deterministic warnings differ from the
+preview. Assistant and contextual AI requests are limited to one running
+request per person and 200 per organisation per rolling 24 hours, counted from
+`operation_jobs` with no separate quota store; blocked requests return 429.
+Anthropic messages count as complete only for `end_turn`, `tool_use` or
+`stop_sequence`. Readers see sanitised provider failure copy; provider detail
+stays in durable failure evidence. The unused, unguarded review aid was
+removed; reviewer AI suggestions are the evaluator AI path.
+
+**Email proof before identity is trusted.** Memberships, invitations and
+sponsor contacts are keyed by email, so `requireAuthenticatedPerson` rejects
+any Better Auth session whose person is not `email_verified` and sends it to
+the email link, which verifies the address and revokes unproven logins. Social
+sign-up may create a person only when the provider asserts a verified email
+(`user.validateUserInfo`); otherwise the person proves the email first and
+links the provider explicitly. Demo and evaluation identities are issued by
+the operator and bypass this by construction. Anonymous itineraries treat an
+unproven session as anonymous.
+
+**Maintenance-bracketed migrations.** Releases with pending D1 migrations
+deploy the tested build in maintenance, await maintenance health and a
+drain, record the Time Travel bookmark, migrate, validate the exact schema,
+then leave maintenance. New code never runs against the old schema. The drain
+waits 330 seconds (an active Durable Object keeps its previous code for up to
+300 seconds under Cloudflare's deferred code updates), then requires three
+consecutive checks with no unexpired Queue claim lease, giving up after 15
+minutes without migrating. That is evidence, not proof, that the previous
+release has stopped: a request, scheduled run or Workflow step may still be in
+flight. Each migration therefore stays compatible with the previous release's
+code, and an object is dropped, renamed or repurposed only in a release after
+the one that stopped using it; this is a rule, not an enforced classifier.
+Code-only releases skip maintenance.
+Failures leave production in maintenance; abandoning a migrated release
+requires restoring the database before Worker rollback.
+`scripts/migration-manifest.json` records SHA-256 for every migration frozen
+for a release; edits, renames, deletions and reordering fail, and a release
+applies only migrations frozen in its own commit, replacing the 0032 pin.
+Initially frozen: 0001–0059, taken from the recorded 19 October release
+(`2663a312`); the remote preflight verifies that assumption at release time.
+Queue work acknowledged during the window resumes through stalled-operation
+recovery within about 15 minutes. Deploying the maintenance build with
+immediate Durable Object code updates would shorten the fixed wait; that needs
+a newer Wrangler than the pinned 4.120.
+
+**Evaluation outbound bounds.** While `EVALUATION_MODE` is enabled the
+dedicated evaluation organisation emails only controlled mailboxes: the six
+operator-provisioned fixture addresses persisted in D1 plus optional exact
+addresses in the `EVALUATION_CONTROLLED_RECIPIENTS` secret. Previews exclude
+other addresses with a visible reason; administrator and reviewer invitations
+fail before mutation; the Queue rechecks every communication and
+calendar-email delivery before provider work. Evaluation sessions cannot
+satisfy step-up authentication and cannot create API keys, webhook
+endpoints/tests/rotations, calendar grants, Accelevents connections or
+Airtable-backed events, nor select an external AI provider; each refusal is a
+specific 403. Reset still deletes earlier credentials. Requests carrying an
+evaluation cookie receive `private, no-store` responses and no 304;
+publication ETags include `SOURCE_REVISION`.
+
 ## Sponsor access and speaker deliverables — 19 October 2026
 
 The release checks give the multipart headshot workflow 15 seconds and each
@@ -259,6 +373,29 @@ concerns have independent invariants. These are direct modules, not a plugin or
 generic handler framework. Domain authorization remains at the server service
 boundary, and extracted collaborators continue to receive the exact authorised
 viewer and organisation/event scope rather than reconstructing authority.
+
+Services share state through one plain context object, not inheritance (14
+November 2026). A module's public service class builds its context once
+(`createXContext(env, dependencies)`) and each public method delegates in one
+line to a context-first function (`ContextArguments` in
+`app/lib/context-arguments.ts`); the collaborators behind it are modules of
+exported functions, not `*Foundation`/`*Workflows` class chains. Classes
+remain only where callers construct them or tests substitute their methods.
+Small pure helpers have one definition: hashing and byte encoding in
+`app/platform/security`, JSON parsing in `app/lib/json.ts`, same-origin and
+administrator guards beside the API and current-event helpers.
+
+Domain modules, `app/platform` and `app/lib` never import `~/components` or
+`~/routes`; a Biome `noRestrictedImports` override enforces this for production
+files. React components live in `app/components`, and pure cross-domain
+helpers (event-local time, HTTPS URL validation, status vocabulary) live in
+`app/lib`. Runtime import cycles between domain modules are ratcheted by
+`scripts/check-module-boundaries.mjs` against
+`scripts/module-cycle-allowlist.json`: a new cycle edge fails, and an entry
+must be deleted once its cycle is gone. Break a cycle by moving the shared
+symbol to its owning module or by passing the dependency in from the caller,
+never with registries, event buses or a shared module. Tests and
+`*.test-support.ts` helpers are outside the graph.
 
 ## Identity creation and access
 
@@ -1383,14 +1520,15 @@ enforcement before completing; it does not rely on an application compatibility
 path.
 
 The production release entry point builds and tests once, then validates the
-clean checkout, configuration, secrets, D1 integrity, immutable deployed
-migration baseline and ordered applied-ledger prefix before any remote
-mutation. It applies only migrations after that baseline, requires the resulting
-ledger and current schema contract to match exactly, injects the checkout's full
-Git revision while deploying that unchanged tested artifact, and checks the
-reported live revision. Missing or unexpected migration state stops the
-release; the Worker never receives an old-schema compatibility path. A separate
-revision-stamp commit is unnecessary.
+clean checkout, configuration, secrets, D1 integrity, the frozen migration
+manifest and ordered applied-ledger prefix before any remote mutation. It
+applies pending migrations inside a maintenance window (see *Repository review
+fixes — 14 November 2026*), requires the resulting ledger and current schema
+contract to match exactly, injects the checkout's full Git revision while
+deploying that unchanged tested artifact, and checks the reported live
+revision. Missing or unexpected migration state stops the release; the Worker
+never receives an old-schema compatibility path. A separate revision-stamp
+commit is unnecessary.
 
 Pull requests run the cross-cutting core gate and a separate compact browser
 gate. The browser lane covers desktop-Chromium golden/provider/reviewer-AI and
@@ -2201,7 +2339,7 @@ it has processed the acknowledgement.
 
 ## Submission draft discard repository — 5 September 2026
 
-Draft-discard persistence lives in `SubmissionDraftDiscardRepository`: acquiring
+Draft-discard persistence lives in `submission-draft-discard-repository.server.ts`: acquiring
 the durable lock, finding completed retries, selecting private assets under
 that lock and atomically finalizing deletion, membership cleanup and audit
 evidence stay together. The existing `D1SubmissionRepository` delegates these

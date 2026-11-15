@@ -5,6 +5,7 @@ import {
 } from "~/modules/readiness/readiness-service.server";
 import { taskReadinessRelevantSql } from "~/modules/tasks/task-service-foundation.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { AiProposalStateError } from "./ai-assistant-errors";
 
 export class AiReadinessChangedError extends AiProposalStateError {}
@@ -75,16 +76,6 @@ function boundReadinessTaskContext(
       "Supporting evidence exceeds the assistant's retained evidence limit. Only a bounded subset is shown; inspect the linked records before proposing work.";
   }
   return bounded;
-}
-
-async function fingerprint(value: unknown) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(value)),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 // Every branch is scoped through the authorised event. Only fields useful to
@@ -253,7 +244,7 @@ export async function loadReadinessTaskContext(
       : "A complete set of supporting records and eligible event organisers could not be established. Inspect the linked records and select responsibility before creating work.",
   };
   const bounded = boundReadinessTaskContext(context);
-  return { ...bounded, fingerprint: await fingerprint(bounded) };
+  return { ...bounded, fingerprint: await sha256Hex(JSON.stringify(bounded)) };
 }
 
 export async function revalidateReadinessTask(

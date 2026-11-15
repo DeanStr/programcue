@@ -72,7 +72,6 @@ export async function requireScorecardSourceRoundId(
     const sourceRoundIds = sourceRounds.results.map(
       (sourceRound) => sourceRound.sourceRoundId,
     );
-    const placeholders = sourceRoundIds.map(() => "?").join(",");
     const criteria = await db
       .prepare(
         `
@@ -84,11 +83,11 @@ export async function requireScorecardSourceRoundId(
             ON r.id = c.round_id AND r.event_id = c.event_id
           JOIN events e ON e.id = r.event_id AND e.organisation_id = ?
          WHERE c.event_id = ? AND r.plan_id = ?
-           AND c.round_id IN (${placeholders})
+           AND c.round_id IN (SELECT value FROM json_each(?))
          ORDER BY c.round_id, c.position
       `,
       )
-      .bind(organisationId, eventId, planId, ...sourceRoundIds)
+      .bind(organisationId, eventId, planId, JSON.stringify(sourceRoundIds))
       .all<PersistedRubricShape & { roundId: string }>();
     const criteriaByRound = new Map<string, PersistedRubricShape[]>();
     for (const criterion of criteria.results) {

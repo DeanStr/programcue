@@ -51,6 +51,9 @@ export default defineProject({
   test: {
     name: "agent",
     include: ["app/modules/ai/program-cue-agent.test.ts"],
-    setupFiles: ["./test/apply-migrations.ts"],
+    setupFiles: [
+      "./test/apply-migrations.ts",
+      "./test/enforce-d1-parameter-limit.ts",
+    ],
   },
 });

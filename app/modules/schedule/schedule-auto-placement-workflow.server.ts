@@ -24,6 +24,7 @@ import {
 import type {
   ScheduleAutoPlacementResult,
   ScheduleEventScope,
+  ScheduleWorkflowContext,
   ScheduleWorkspace,
 } from "./schedule-service.server";
 
@@ -127,274 +128,266 @@ function assertAutoPlacementBatchFits(
   }
 }
 
-export class ScheduleAutoPlacementWorkflow {
-  constructor(
-    private readonly env: CloudflareEnvironment,
-    private readonly dependencies: {
-      getWorkspace: (viewer: ScheduleEventScope) => Promise<ScheduleWorkspace>;
-    },
-  ) {}
-
-  private getWorkspace(viewer: ScheduleEventScope) {
-    return this.dependencies.getWorkspace(viewer);
-  }
-
-  private assertDraft(
-    workspace: ScheduleWorkspace,
-    scheduleVersionId: string,
-    scheduleRevision: number,
+function assertDraft(
+  workspace: ScheduleWorkspace,
+  scheduleVersionId: string,
+  scheduleRevision: number,
+) {
+  if (
+    !workspace.version ||
+    workspace.version.id !== scheduleVersionId ||
+    workspace.version.status !== "draft"
   ) {
-    if (
-      !workspace.version ||
-      workspace.version.id !== scheduleVersionId ||
-      workspace.version.status !== "draft"
-    ) {
-      throw new ScheduleNotFoundError(
-        "Auto-place assistance requires an active draft schedule. Create the next draft before placing sessions.",
-      );
-    }
-    if (workspace.version.revision !== scheduleRevision) {
-      throw previewStale(
-        "The draft schedule changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
-      );
-    }
+    throw new ScheduleNotFoundError(
+      "Auto-place assistance requires an active draft schedule. Create the next draft before placing sessions.",
+    );
   }
-
-  async preview(viewer: ScheduleEventScope): Promise<AutoPlacementPreview> {
-    const workspace = await this.getWorkspace(viewer);
-    if (workspace.version?.status !== "draft") {
-      throw new ScheduleNotFoundError(
-        "Auto-place assistance requires an active draft schedule. Create the next draft before placing sessions.",
-      );
-    }
-    assertSupportedSessionCount(workspace);
-    const computation = computeAutoPlacements(workspace);
-    return {
-      idempotencyKey: crypto.randomUUID(),
-      scheduleVersionId: workspace.version.id,
-      scheduleRevision: workspace.version.revision,
-      eventRevision: workspace.event.revision,
-      policyRevision: workspace.policyRevision,
-      ...computation,
-      selectedSessionIds: computation.placements.map(
-        (placement) => placement.sessionId,
-      ),
-    };
+  if (workspace.version.revision !== scheduleRevision) {
+    throw previewStale(
+      "The draft schedule changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
+    );
   }
+}
 
-  private async replay(
-    viewer: Viewer,
-    parsed: ScheduleAutoPlacementConfirmInput,
-    requestHash: string,
-  ): Promise<ScheduleAutoPlacementResult | null> {
-    const record = await this.env.DB.prepare(
-      `SELECT request_hash AS requestHash, status, response_json AS responseJson
+export async function previewAutoPlacement(
+  context: ScheduleWorkflowContext,
+  viewer: ScheduleEventScope,
+): Promise<AutoPlacementPreview> {
+  const workspace = await context.getWorkspace(viewer);
+  if (workspace.version?.status !== "draft") {
+    throw new ScheduleNotFoundError(
+      "Auto-place assistance requires an active draft schedule. Create the next draft before placing sessions.",
+    );
+  }
+  assertSupportedSessionCount(workspace);
+  const computation = computeAutoPlacements(workspace);
+  return {
+    idempotencyKey: crypto.randomUUID(),
+    scheduleVersionId: workspace.version.id,
+    scheduleRevision: workspace.version.revision,
+    eventRevision: workspace.event.revision,
+    policyRevision: workspace.policyRevision,
+    ...computation,
+    selectedSessionIds: computation.placements.map(
+      (placement) => placement.sessionId,
+    ),
+  };
+}
+
+async function replayAutoPlacement(
+  context: ScheduleWorkflowContext,
+  viewer: Viewer,
+  parsed: ScheduleAutoPlacementConfirmInput,
+  requestHash: string,
+): Promise<ScheduleAutoPlacementResult | null> {
+  const record = await context.env.DB.prepare(
+    `SELECT request_hash AS requestHash, status, response_json AS responseJson
          FROM idempotency_records
         WHERE organisation_id = ? AND event_id = ? AND actor_id = ?
           AND scope = ? AND idempotency_key = ?
           AND expires_at > unixepoch()`,
+  )
+    .bind(
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      AUTO_PLACEMENT_SCOPE,
+      parsed.idempotencyKey,
     )
-      .bind(
+    .first<{
+      requestHash: string;
+      status: "processing" | "completed" | "failed";
+      responseJson: string | null;
+    }>();
+  if (!record) return null;
+  if (record.requestHash !== requestHash) {
+    throw new ScheduleIdempotencyConflictError(
+      "IDEMPOTENCY_KEY_REUSED",
+      "This auto-place confirmation identifier was already used for a different preview.",
+    );
+  }
+  if (record.status !== "completed") {
+    throw new ScheduleIdempotencyConflictError(
+      "IDEMPOTENCY_REQUEST_IN_PROGRESS",
+      record.status === "failed"
+        ? "This auto-place confirmation did not complete. Prepare a fresh preview before retrying."
+        : "This auto-place confirmation is still being processed. Retry the same confirmation shortly.",
+    );
+  }
+  if (!record.responseJson) {
+    throw new Error(
+      "The completed auto-placement command is missing its durable response.",
+    );
+  }
+  try {
+    return parseResult(JSON.parse(record.responseJson));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("durable"))
+      throw error;
+    throw new Error(
+      "The completed auto-placement command has an invalid durable response.",
+    );
+  }
+}
+
+export async function confirmD1(
+  context: ScheduleWorkflowContext,
+  viewer: Viewer,
+  input: unknown,
+  requestHash: string,
+): Promise<ScheduleAutoPlacementResult> {
+  const parsed = scheduleAutoPlacementConfirmSchema.parse(input);
+  const replay = await replayAutoPlacement(
+    context,
+    viewer,
+    parsed,
+    requestHash,
+  );
+  if (replay) return replay;
+
+  const workspace = await context.getWorkspace(viewer);
+  assertDraft(workspace, parsed.scheduleVersionId, parsed.scheduleRevision);
+  if (workspace.event.revision !== parsed.eventRevision) {
+    throw previewStale(
+      "Event configuration changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
+    );
+  }
+  if (workspace.policyRevision !== parsed.policyRevision) {
+    throw previewStale(
+      "Schedule conflict policy changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
+    );
+  }
+
+  assertSupportedSessionCount(workspace);
+  const computation = computeAutoPlacements(workspace);
+  if (
+    !sameSessionRevisions(parsed.sessionRevisions, computation.sessionRevisions)
+  ) {
+    throw previewStale(
+      "One or more unscheduled sessions changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
+    );
+  }
+  if (!samePlan(parsed, computation)) {
+    throw previewStale(
+      "The auto-place proposal no longer matches the current draft. Prepare a fresh preview before confirming placements.",
+    );
+  }
+
+  const proposedSessionIds = new Set(
+    computation.placements.map((placement) => placement.sessionId),
+  );
+  if (
+    parsed.selectedSessionIds.some(
+      (sessionId) => !proposedSessionIds.has(sessionId),
+    )
+  ) {
+    throw previewStale(
+      "The selected sessions are not part of this verified auto-place proposal. Prepare a fresh preview.",
+    );
+  }
+  const selectedIds = new Set(parsed.selectedSessionIds);
+  const selectedPlacements = computation.placements.filter((placement) =>
+    selectedIds.has(placement.sessionId),
+  );
+  const revalidatedPlacements = revalidateSelectedAutoPlacements(
+    workspace,
+    selectedPlacements,
+  );
+  if (!revalidatedPlacements) {
+    throw previewStale(
+      "A selected placement now conflicts with the draft schedule. Prepare a fresh preview.",
+    );
+  }
+  assertAutoPlacementBatchFits({ placements: revalidatedPlacements });
+  const result: ScheduleAutoPlacementResult = {
+    scheduleVersionId: parsed.scheduleVersionId,
+    scheduleRevision:
+      parsed.scheduleRevision + (revalidatedPlacements.length ? 1 : 0),
+    appliedCount: revalidatedPlacements.length,
+    excludedCount: computation.placements.length - revalidatedPlacements.length,
+    unplacedCount: computation.unplaced.length,
+  };
+
+  const commandId = crypto.randomUUID();
+  if (!revalidatedPlacements.length) {
+    const results = await context.env.DB.batch([
+      context.env.DB.prepare(
+        `DELETE FROM idempotency_records
+            WHERE organisation_id = ? AND event_id = ? AND actor_id = ?
+              AND scope = ? AND idempotency_key = ?
+              AND expires_at <= unixepoch()`,
+      ).bind(
         viewer.organisationId,
         viewer.eventId,
         viewer.personId,
         AUTO_PLACEMENT_SCOPE,
         parsed.idempotencyKey,
-      )
-      .first<{
-        requestHash: string;
-        status: "processing" | "completed" | "failed";
-        responseJson: string | null;
-      }>();
-    if (!record) return null;
-    if (record.requestHash !== requestHash) {
-      throw new ScheduleIdempotencyConflictError(
-        "IDEMPOTENCY_KEY_REUSED",
-        "This auto-place confirmation identifier was already used for a different preview.",
-      );
-    }
-    if (record.status !== "completed") {
-      throw new ScheduleIdempotencyConflictError(
-        "IDEMPOTENCY_REQUEST_IN_PROGRESS",
-        record.status === "failed"
-          ? "This auto-place confirmation did not complete. Prepare a fresh preview before retrying."
-          : "This auto-place confirmation is still being processed. Retry the same confirmation shortly.",
-      );
-    }
-    if (!record.responseJson) {
-      throw new Error(
-        "The completed auto-placement command is missing its durable response.",
-      );
-    }
-    try {
-      return parseResult(JSON.parse(record.responseJson));
-    } catch (error) {
-      if (error instanceof Error && error.message.includes("durable"))
-        throw error;
-      throw new Error(
-        "The completed auto-placement command has an invalid durable response.",
-      );
-    }
-  }
-
-  async confirmD1(
-    viewer: Viewer,
-    input: unknown,
-    requestHash: string,
-  ): Promise<ScheduleAutoPlacementResult> {
-    const parsed = scheduleAutoPlacementConfirmSchema.parse(input);
-    const replay = await this.replay(viewer, parsed, requestHash);
-    if (replay) return replay;
-
-    const workspace = await this.getWorkspace(viewer);
-    this.assertDraft(
-      workspace,
-      parsed.scheduleVersionId,
-      parsed.scheduleRevision,
-    );
-    if (workspace.event.revision !== parsed.eventRevision) {
-      throw previewStale(
-        "Event configuration changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
-      );
-    }
-    if (workspace.policyRevision !== parsed.policyRevision) {
-      throw previewStale(
-        "Schedule conflict policy changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
-      );
-    }
-
-    assertSupportedSessionCount(workspace);
-    const computation = computeAutoPlacements(workspace);
-    if (
-      !sameSessionRevisions(
-        parsed.sessionRevisions,
-        computation.sessionRevisions,
-      )
-    ) {
-      throw previewStale(
-        "One or more unscheduled sessions changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
-      );
-    }
-    if (!samePlan(parsed, computation)) {
-      throw previewStale(
-        "The auto-place proposal no longer matches the current draft. Prepare a fresh preview before confirming placements.",
-      );
-    }
-
-    const proposedSessionIds = new Set(
-      computation.placements.map((placement) => placement.sessionId),
-    );
-    if (
-      parsed.selectedSessionIds.some(
-        (sessionId) => !proposedSessionIds.has(sessionId),
-      )
-    ) {
-      throw previewStale(
-        "The selected sessions are not part of this verified auto-place proposal. Prepare a fresh preview.",
-      );
-    }
-    const selectedIds = new Set(parsed.selectedSessionIds);
-    const selectedPlacements = computation.placements.filter((placement) =>
-      selectedIds.has(placement.sessionId),
-    );
-    const revalidatedPlacements = revalidateSelectedAutoPlacements(
-      workspace,
-      selectedPlacements,
-    );
-    if (!revalidatedPlacements) {
-      throw previewStale(
-        "A selected placement now conflicts with the draft schedule. Prepare a fresh preview.",
-      );
-    }
-    assertAutoPlacementBatchFits({ placements: revalidatedPlacements });
-    const result: ScheduleAutoPlacementResult = {
-      scheduleVersionId: parsed.scheduleVersionId,
-      scheduleRevision:
-        parsed.scheduleRevision + (revalidatedPlacements.length ? 1 : 0),
-      appliedCount: revalidatedPlacements.length,
-      excludedCount:
-        computation.placements.length - revalidatedPlacements.length,
-      unplacedCount: computation.unplaced.length,
-    };
-
-    const commandId = crypto.randomUUID();
-    if (!revalidatedPlacements.length) {
-      const results = await this.env.DB.batch([
-        this.env.DB.prepare(
-          `DELETE FROM idempotency_records
-            WHERE organisation_id = ? AND event_id = ? AND actor_id = ?
-              AND scope = ? AND idempotency_key = ?
-              AND expires_at <= unixepoch()`,
-        ).bind(
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          AUTO_PLACEMENT_SCOPE,
-          parsed.idempotencyKey,
-        ),
-        this.env.DB.prepare(
-          `INSERT OR IGNORE INTO idempotency_records (
+      ),
+      context.env.DB.prepare(
+        `INSERT OR IGNORE INTO idempotency_records (
              id, organisation_id, event_id, actor_id, scope, idempotency_key,
              request_hash, status, expires_at, created_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'processing',
                      unixepoch() + 2592000, unixepoch())`,
-        ).bind(
-          commandId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          AUTO_PLACEMENT_SCOPE,
-          parsed.idempotencyKey,
-          requestHash,
-        ),
-        this.env.DB.prepare(
-          `UPDATE idempotency_records
+      ).bind(
+        commandId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        AUTO_PLACEMENT_SCOPE,
+        parsed.idempotencyKey,
+        requestHash,
+      ),
+      context.env.DB.prepare(
+        `UPDATE idempotency_records
               SET status = 'completed', response_status = 200,
                   response_json = ?, entity_type = 'schedule_version',
                   entity_id = ?, completed_at = unixepoch()
             WHERE id = ? AND organisation_id = ? AND event_id = ?
               AND actor_id = ? AND scope = ? AND idempotency_key = ?
               AND request_hash = ? AND status = 'processing'`,
-        ).bind(
-          JSON.stringify(result),
-          parsed.scheduleVersionId,
-          commandId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          AUTO_PLACEMENT_SCOPE,
-          parsed.idempotencyKey,
-          requestHash,
-        ),
-      ]);
-      if ((results[2]?.meta.changes ?? 0) !== 1) {
-        const racedReplay = await this.replay(viewer, parsed, requestHash);
-        if (racedReplay) return racedReplay;
-        throw new ScheduleRevisionConflictError();
-      }
-      return result;
+      ).bind(
+        JSON.stringify(result),
+        parsed.scheduleVersionId,
+        commandId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        AUTO_PLACEMENT_SCOPE,
+        parsed.idempotencyKey,
+        requestHash,
+      ),
+    ]);
+    if ((results[2]?.meta.changes ?? 0) !== 1) {
+      const racedReplay = await replayAutoPlacement(
+        context,
+        viewer,
+        parsed,
+        requestHash,
+      );
+      if (racedReplay) return racedReplay;
+      throw new ScheduleRevisionConflictError();
     }
+    return result;
+  }
 
-    const entryIds = new Map(
-      revalidatedPlacements.map((placement) => [
-        placement.sessionId,
-        crypto.randomUUID(),
-      ]),
-    );
-    const sessionRevisions = new Map(
-      computation.sessionRevisions.map((item) => [
-        item.sessionId,
-        item.revision,
-      ]),
-    );
-    const commandGuard = `AND EXISTS (
+  const entryIds = new Map(
+    revalidatedPlacements.map((placement) => [
+      placement.sessionId,
+      crypto.randomUUID(),
+    ]),
+  );
+  const sessionRevisions = new Map(
+    computation.sessionRevisions.map((item) => [item.sessionId, item.revision]),
+  );
+  const commandGuard = `AND EXISTS (
            SELECT 1 FROM idempotency_records command
             WHERE command.id = ? AND command.organisation_id = ?
               AND command.event_id = ? AND command.actor_id = ?
               AND command.scope = ? AND command.idempotency_key = ?
               AND command.request_hash = ? AND command.status = 'processing'
          )`;
-    const sessionRevisionGuard = `AND NOT EXISTS (
+  const sessionRevisionGuard = `AND NOT EXISTS (
            SELECT 1
              FROM json_each(?) expected
              LEFT JOIN sessions candidate
@@ -410,8 +403,37 @@ export class ScheduleAutoPlacementWorkflow {
                        AND current_entry.session_id = candidate.id
                )
          )`;
-    const sessionRevisionJson = JSON.stringify(computation.sessionRevisions);
-    const commandGuardBindings = [
+  const sessionRevisionJson = JSON.stringify(computation.sessionRevisions);
+  const commandGuardBindings = [
+    commandId,
+    viewer.organisationId,
+    viewer.eventId,
+    viewer.personId,
+    AUTO_PLACEMENT_SCOPE,
+    parsed.idempotencyKey,
+    requestHash,
+  ];
+  const operationId = crypto.randomUUID();
+  const statements: D1PreparedStatement[] = [
+    context.env.DB.prepare(
+      `DELETE FROM idempotency_records
+          WHERE organisation_id = ? AND event_id = ? AND actor_id = ?
+            AND scope = ? AND idempotency_key = ?
+            AND expires_at <= unixepoch()`,
+    ).bind(
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      AUTO_PLACEMENT_SCOPE,
+      parsed.idempotencyKey,
+    ),
+    context.env.DB.prepare(
+      `INSERT OR IGNORE INTO idempotency_records (
+           id, organisation_id, event_id, actor_id, scope, idempotency_key,
+           request_hash, status, expires_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'processing',
+                   unixepoch() + 2592000, unixepoch())`,
+    ).bind(
       commandId,
       viewer.organisationId,
       viewer.eventId,
@@ -419,41 +441,12 @@ export class ScheduleAutoPlacementWorkflow {
       AUTO_PLACEMENT_SCOPE,
       parsed.idempotencyKey,
       requestHash,
-    ];
-    const operationId = crypto.randomUUID();
-    const statements: D1PreparedStatement[] = [
-      this.env.DB.prepare(
-        `DELETE FROM idempotency_records
-          WHERE organisation_id = ? AND event_id = ? AND actor_id = ?
-            AND scope = ? AND idempotency_key = ?
-            AND expires_at <= unixepoch()`,
-      ).bind(
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        AUTO_PLACEMENT_SCOPE,
-        parsed.idempotencyKey,
-      ),
-      this.env.DB.prepare(
-        `INSERT OR IGNORE INTO idempotency_records (
-           id, organisation_id, event_id, actor_id, scope, idempotency_key,
-           request_hash, status, expires_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'processing',
-                   unixepoch() + 2592000, unixepoch())`,
-      ).bind(
-        commandId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        AUTO_PLACEMENT_SCOPE,
-        parsed.idempotencyKey,
-        requestHash,
-      ),
-    ];
-    const versionIndex = statements.length;
-    statements.push(
-      this.env.DB.prepare(
-        `UPDATE schedule_versions
+    ),
+  ];
+  const versionIndex = statements.length;
+  statements.push(
+    context.env.DB.prepare(
+      `UPDATE schedule_versions
             SET revision = revision + 1, publication_operation_id = ?
           WHERE id = ? AND event_id = ? AND status = 'draft' AND revision = ?
             AND EXISTS (
@@ -463,47 +456,46 @@ export class ScheduleAutoPlacementWorkflow {
             )
             ${sessionRevisionGuard}
             ${commandGuard}`,
-      ).bind(
-        operationId,
-        parsed.scheduleVersionId,
-        viewer.eventId,
-        parsed.scheduleRevision,
-        viewer.organisationId,
-        workspace.event.revision,
-        sessionRevisionJson,
-        ...commandGuardBindings,
-      ),
-    );
+    ).bind(
+      operationId,
+      parsed.scheduleVersionId,
+      viewer.eventId,
+      parsed.scheduleRevision,
+      viewer.organisationId,
+      workspace.event.revision,
+      sessionRevisionJson,
+      ...commandGuardBindings,
+    ),
+  );
 
-    const appliedPlacements: Array<
-      AutoPlacementProposal & { entryId: string }
-    > = [];
-    for (const placement of revalidatedPlacements) {
-      const entryId = requireValue(
-        entryIds.get(placement.sessionId),
-        "Required entryIds.get(placement.sessionId) is unavailable.",
-      );
-      const resolvedWarnings = placement.warnings.map((conflict) => {
-        const plannedId = conflict.conflictingEntryId;
-        const plannedSessionId = plannedId?.startsWith(AUTO_ENTRY_PREFIX)
-          ? plannedId.slice(AUTO_ENTRY_PREFIX.length)
-          : null;
-        const conflictingEntryId = plannedSessionId
-          ? entryIds.get(plannedSessionId)
-          : plannedId;
-        return {
-          ...conflict,
-          ...(conflictingEntryId ? { conflictingEntryId } : {}),
-        };
-      });
-      appliedPlacements.push({
-        ...placement,
-        entryId,
-        warnings: resolvedWarnings,
-      });
-      statements.push(
-        this.env.DB.prepare(
-          `INSERT INTO schedule_entries (
+  const appliedPlacements: Array<AutoPlacementProposal & { entryId: string }> =
+    [];
+  for (const placement of revalidatedPlacements) {
+    const entryId = requireValue(
+      entryIds.get(placement.sessionId),
+      "Required entryIds.get(placement.sessionId) is unavailable.",
+    );
+    const resolvedWarnings = placement.warnings.map((conflict) => {
+      const plannedId = conflict.conflictingEntryId;
+      const plannedSessionId = plannedId?.startsWith(AUTO_ENTRY_PREFIX)
+        ? plannedId.slice(AUTO_ENTRY_PREFIX.length)
+        : null;
+      const conflictingEntryId = plannedSessionId
+        ? entryIds.get(plannedSessionId)
+        : plannedId;
+      return {
+        ...conflict,
+        ...(conflictingEntryId ? { conflictingEntryId } : {}),
+      };
+    });
+    appliedPlacements.push({
+      ...placement,
+      entryId,
+      warnings: resolvedWarnings,
+    });
+    statements.push(
+      context.env.DB.prepare(
+        `INSERT INTO schedule_entries (
              id, event_id, schedule_version_id, session_id, room_id,
              starts_at, ends_at, revision, created_at, updated_at
            )
@@ -513,30 +505,30 @@ export class ScheduleAutoPlacementWorkflow {
                WHERE id = ? AND event_id = ? AND status = 'draft'
                  AND publication_operation_id = ?
             )`,
-        ).bind(
+      ).bind(
+        entryId,
+        viewer.eventId,
+        parsed.scheduleVersionId,
+        placement.sessionId,
+        placement.roomId,
+        placement.startsAt,
+        placement.endsAt,
+        parsed.scheduleVersionId,
+        viewer.eventId,
+        operationId,
+      ),
+      ...resolvedWarnings.map((conflict) =>
+        scheduleConflictInsert(
+          context.env,
+          viewer.eventId,
+          parsed.scheduleVersionId,
           entryId,
-          viewer.eventId,
-          parsed.scheduleVersionId,
-          placement.sessionId,
-          placement.roomId,
-          placement.startsAt,
-          placement.endsAt,
-          parsed.scheduleVersionId,
-          viewer.eventId,
+          conflict,
           operationId,
         ),
-        ...resolvedWarnings.map((conflict) =>
-          scheduleConflictInsert(
-            this.env,
-            viewer.eventId,
-            parsed.scheduleVersionId,
-            entryId,
-            conflict,
-            operationId,
-          ),
-        ),
-        this.env.DB.prepare(
-          `UPDATE sessions
+      ),
+      context.env.DB.prepare(
+        `UPDATE sessions
               SET status = 'scheduled', revision = revision + 1, updated_at = unixepoch()
             WHERE id = ? AND event_id = ? AND status = 'unscheduled'
               AND revision = ?
@@ -545,20 +537,20 @@ export class ScheduleAutoPlacementWorkflow {
                  WHERE id = ? AND event_id = ? AND status = 'draft'
                    AND publication_operation_id = ?
               )`,
-        ).bind(
-          placement.sessionId,
-          viewer.eventId,
-          sessionRevisions.get(placement.sessionId),
-          parsed.scheduleVersionId,
-          viewer.eventId,
-          operationId,
-        ),
-      );
-    }
+      ).bind(
+        placement.sessionId,
+        viewer.eventId,
+        sessionRevisions.get(placement.sessionId),
+        parsed.scheduleVersionId,
+        viewer.eventId,
+        operationId,
+      ),
+    );
+  }
 
-    statements.push(
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (
+  statements.push(
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (
            id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
            entity_type, entity_id, metadata_json, created_at
          )
@@ -568,38 +560,38 @@ export class ScheduleAutoPlacementWorkflow {
              WHERE id = ? AND event_id = ? AND status = 'draft'
                AND publication_operation_id = ?
           )`,
-      ).bind(
-        crypto.randomUUID(),
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        parsed.scheduleVersionId,
-        JSON.stringify({
-          scheduleRevision: result.scheduleRevision,
-          appliedCount: result.appliedCount,
-          placements: appliedPlacements.map(
-            ({ sessionId, roomId, startsAt, endsAt, entryId }) => ({
-              sessionId,
-              roomId,
-              startsAt,
-              endsAt,
-              entryId,
-            }),
-          ),
-          unplaced: computation.unplaced,
-          excludedSessionIds: computation.placements
-            .filter((placement) => !selectedIds.has(placement.sessionId))
-            .map((placement) => placement.sessionId),
-        }),
-        parsed.scheduleVersionId,
-        viewer.eventId,
-        operationId,
-      ),
-    );
-    const completionIndex = statements.length;
-    statements.push(
-      this.env.DB.prepare(
-        `UPDATE idempotency_records
+    ).bind(
+      crypto.randomUUID(),
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      parsed.scheduleVersionId,
+      JSON.stringify({
+        scheduleRevision: result.scheduleRevision,
+        appliedCount: result.appliedCount,
+        placements: appliedPlacements.map(
+          ({ sessionId, roomId, startsAt, endsAt, entryId }) => ({
+            sessionId,
+            roomId,
+            startsAt,
+            endsAt,
+            entryId,
+          }),
+        ),
+        unplaced: computation.unplaced,
+        excludedSessionIds: computation.placements
+          .filter((placement) => !selectedIds.has(placement.sessionId))
+          .map((placement) => placement.sessionId),
+      }),
+      parsed.scheduleVersionId,
+      viewer.eventId,
+      operationId,
+    ),
+  );
+  const completionIndex = statements.length;
+  statements.push(
+    context.env.DB.prepare(
+      `UPDATE idempotency_records
             SET status = 'completed', response_status = 200,
                 response_json = ?, entity_type = 'schedule_version',
                 entity_id = ?, completed_at = unixepoch()
@@ -611,24 +603,24 @@ export class ScheduleAutoPlacementWorkflow {
                WHERE id = ? AND event_id = ? AND status = 'draft'
                  AND publication_operation_id = ?
             )`,
-      ).bind(
-        JSON.stringify(result),
-        parsed.scheduleVersionId,
-        commandId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        AUTO_PLACEMENT_SCOPE,
-        parsed.idempotencyKey,
-        requestHash,
-        parsed.scheduleVersionId,
-        viewer.eventId,
-        operationId,
-      ),
-    );
-    statements.push(
-      this.env.DB.prepare(
-        `DELETE FROM idempotency_records
+    ).bind(
+      JSON.stringify(result),
+      parsed.scheduleVersionId,
+      commandId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      AUTO_PLACEMENT_SCOPE,
+      parsed.idempotencyKey,
+      requestHash,
+      parsed.scheduleVersionId,
+      viewer.eventId,
+      operationId,
+    ),
+  );
+  statements.push(
+    context.env.DB.prepare(
+      `DELETE FROM idempotency_records
           WHERE id = ? AND organisation_id = ? AND event_id = ?
             AND actor_id = ? AND scope = ? AND idempotency_key = ?
             AND request_hash = ? AND status = 'processing'
@@ -637,33 +629,37 @@ export class ScheduleAutoPlacementWorkflow {
                WHERE id = ? AND event_id = ? AND status = 'draft'
                  AND publication_operation_id = ?
             )`,
-      ).bind(
-        commandId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        AUTO_PLACEMENT_SCOPE,
-        parsed.idempotencyKey,
-        requestHash,
-        parsed.scheduleVersionId,
-        viewer.eventId,
-        operationId,
-      ),
-    );
+    ).bind(
+      commandId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      AUTO_PLACEMENT_SCOPE,
+      parsed.idempotencyKey,
+      requestHash,
+      parsed.scheduleVersionId,
+      viewer.eventId,
+      operationId,
+    ),
+  );
 
-    const results = await this.env.DB.batch(statements);
-    if ((results[versionIndex]?.meta.changes ?? 0) !== 1) {
-      const racedReplay = await this.replay(viewer, parsed, requestHash);
-      if (racedReplay) return racedReplay;
-      throw previewStale(
-        "The draft schedule changed while auto-place confirmations were being applied. Prepare a fresh preview.",
-      );
-    }
-    if ((results[completionIndex]?.meta.changes ?? 0) !== 1) {
-      throw new Error(
-        "The auto-placement batch committed without its durable idempotency result.",
-      );
-    }
-    return result;
+  const results = await context.env.DB.batch(statements);
+  if ((results[versionIndex]?.meta.changes ?? 0) !== 1) {
+    const racedReplay = await replayAutoPlacement(
+      context,
+      viewer,
+      parsed,
+      requestHash,
+    );
+    if (racedReplay) return racedReplay;
+    throw previewStale(
+      "The draft schedule changed while auto-place confirmations were being applied. Prepare a fresh preview.",
+    );
   }
+  if ((results[completionIndex]?.meta.changes ?? 0) !== 1) {
+    throw new Error(
+      "The auto-placement batch committed without its durable idempotency result.",
+    );
+  }
+  return result;
 }

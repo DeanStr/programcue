@@ -437,6 +437,49 @@ describe("CSV imports", () => {
       ).resolves.toEqual({ status: "received" });
     });
 
+    it("previews updates to 150 existing tasks within D1's bound-parameter limit", async () => {
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const taskIds = Array.from(
+        { length: 150 },
+        (_, index) => `task-import-scale-${suffix}-${index}`,
+      );
+      await env.DB.batch(
+        taskIds.map((taskId, index) =>
+          env.DB.prepare(
+            `INSERT INTO task_instances (
+               id, event_id, target_type, target_id, title, task_type, impact,
+               status, readiness_state, readiness_percent, revision
+             ) VALUES (?, ?, 'event', ?, ?, 'checklist', 'medium',
+                       'in_progress', 'at_risk', 40, 1)`,
+          ).bind(taskId, viewer.eventId, viewer.eventId, `Scale task ${index}`),
+        ),
+      );
+      const preview = await new DataImportService(
+        env as unknown as CloudflareEnvironment,
+      ).preview(viewer, {
+        resource: "tasks",
+        fileName: "task-scale.csv",
+        csv: [
+          "id,title,description,targetType,targetId,ownerEmail,status,statusReason,impact,dueAt",
+          ...taskIds.map(
+            (taskId, index) =>
+              `${taskId},Renamed scale task ${index},,event,${viewer.eventId},,in_progress,,medium,`,
+          ),
+        ].join("\n"),
+      });
+
+      expect(preview).toMatchObject({ validCount: 150, invalidCount: 0 });
+      await expect(
+        env.DB.prepare(
+          `SELECT COUNT(*) AS updates FROM operation_items
+            WHERE operation_id = ?
+              AND json_extract(result_json, '$.action') = 'update'`,
+        )
+          .bind(preview.operationId)
+          .first(),
+      ).resolves.toEqual({ updates: 150 });
+    });
+
     it("rejects a cross-event task ID claimed after preview without reporting completion", async () => {
       const suffix = crypto.randomUUID().slice(0, 8);
       const taskId = `task-late-cross-event-${suffix}`;

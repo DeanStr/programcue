@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import { participantTaskAccessForPersonRowSql } from "~/modules/tasks/task-service-foundation.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 
 export const eventExportResources = [
   "people",
@@ -75,16 +76,6 @@ export class DataExportIdempotencyConflictError extends Error {
     );
     this.name = "DataExportIdempotencyConflictError";
   }
-}
-
-async function exportSnapshotHash(csv: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(csv),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 export class DataExportService {
@@ -193,7 +184,7 @@ export class DataExportService {
       ? Object.keys(rows[0])
       : this.emptyColumns(resource);
     const csv = renderCsv(columns, rows);
-    const csvSha256 = await exportSnapshotHash(csv);
+    const csvSha256 = await sha256Hex(csv);
     if (existingOperationId) {
       if (
         existingOperationId.rowCount !== rows.length ||

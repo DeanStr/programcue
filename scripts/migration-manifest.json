@@ -1,0 +1,244 @@
+{
+  "frozenMigrations": [
+    {
+      "name": "0001_initial.sql",
+      "sha256": "240840074d1e88b3facca3f16500a650f8c805b76e24505a9e5e3659638a7962"
+    },
+    {
+      "name": "0002_speaker_crm.sql",
+      "sha256": "8541fe5fcdb6fe760b37370d8e39011d7530d41662361389a8ae829620ba4662"
+    },
+    {
+      "name": "0003_event_activation.sql",
+      "sha256": "fc97a9438395d7d38db23739335614d4339d1ec69f41abef5b7b7feb598ce418"
+    },
+    {
+      "name": "0004_participant_branding.sql",
+      "sha256": "d070aff6c50e316c69c0b74fc014181de98da78a8941aecb9d78601853c4f56a"
+    },
+    {
+      "name": "0005_organisation_contact_profiles.sql",
+      "sha256": "43556bce6567df30179163fc0415c2115cefead49c3cc125e8ccffb31841952a"
+    },
+    {
+      "name": "0006_evaluation_round_depth.sql",
+      "sha256": "9f2d5ac01d1a9ff1d8e575970351eae6cf5b4a04e93edc775a9cdb4ba606fcfb"
+    },
+    {
+      "name": "0007_content_management.sql",
+      "sha256": "d044eb8fe91caf58ed096fc8a6331cc34a27f682bfaba797ec7bbf8d5468c844"
+    },
+    {
+      "name": "0008_session_speaker_participation.sql",
+      "sha256": "4f0ec12e98820ce3b2fadf32a1a1a8452b1c00d84b469166298512d5bd1bd426"
+    },
+    {
+      "name": "0009_file_library_pagination.sql",
+      "sha256": "8287e393974689cf6047383e4c10ca163039a956a474362ee6ec6f91fd6066f2"
+    },
+    {
+      "name": "0010_ai_review_assessments.sql",
+      "sha256": "1ffac365e55d7a4ea0e1cdb41b20db0b56d6cdd8d8897c4eca7a82cce04f250c"
+    },
+    {
+      "name": "0011_event_speaker_workflows.sql",
+      "sha256": "62963aaad3ef25d1a6e9670e6755d3a5a627d2e18467af6892909e88da82235d"
+    },
+    {
+      "name": "0012_backfill_published_content_approval.sql",
+      "sha256": "2cc5b64841344f7fcc2399359efa140a61094b5dbc90a5bd6dd1d025174e39bb"
+    },
+    {
+      "name": "0013_advisory_content_and_itinerary_privacy.sql",
+      "sha256": "a9e7e4af95541090be50f4f7e0b106a264a1e7483b65dc8b11ccf6375dfa04ac"
+    },
+    {
+      "name": "0014_speaker_profile_depth.sql",
+      "sha256": "89179fda506a646a30b2ac9fe82ec1b43078b86aa483325fee4e56ebd058fcce"
+    },
+    {
+      "name": "0015_canonical_demo_dates.sql",
+      "sha256": "ad51d41931f3326faa76f0cfe4aef438d589f30b1cc05f9e6c95d4228e826bdd"
+    },
+    {
+      "name": "0016_canonical_fixture_schedule_dates.sql",
+      "sha256": "fa42df74acb8eb254d3c358117c62bcbb06dae07c3f356d1866734c65e367125"
+    },
+    {
+      "name": "0017_canonical_fixture_slug.sql",
+      "sha256": "be31caf7dbc41e8165b39974cd5ded167922524522f50b985b5596e8595d16be"
+    },
+    {
+      "name": "0018_anonymous_itinerary_secret_reset.sql",
+      "sha256": "f5746648541a766e53e9ae8c9736de2eb4ce8512be4b8d7f1fbf72344415ae8a"
+    },
+    {
+      "name": "0019_manual_speaker_profile_ownership.sql",
+      "sha256": "79ff64381b9912ac14fd8cde6d4b77ef1f8fde6cc535407cdef7c4cf0545c4f6"
+    },
+    {
+      "name": "0020_evaluation_discussions.sql",
+      "sha256": "2ff296a049a7648b6c61db6db872612ff10eda66ffeba3c61f3fb519fc59072e"
+    },
+    {
+      "name": "0021_require_approved_public_content.sql",
+      "sha256": "8bb7c73f0ccc2989fd5f25c92c8294cdd94d4ade3ee16e7055f4953487463907"
+    },
+    {
+      "name": "0022_managed_programme_embeds.sql",
+      "sha256": "d31a230eb00029f785f32dd76ccf4e7edfa0455d6a1e25c7695bd9da7ec5d5e8"
+    },
+    {
+      "name": "0023_workers_ai_deepseek_v4_flash.sql",
+      "sha256": "713eb62bcf8f2c67d94b4f1f2f2acd52780b9cc2600b6b38b15eee64e99fd5b6"
+    },
+    {
+      "name": "0024_public_projection_revision.sql",
+      "sha256": "456bd8b192855abc9e1bb504464dc0dacc286df26630d5905dbec2991a8fa52b"
+    },
+    {
+      "name": "0025_communication_delivery_health_indexes.sql",
+      "sha256": "d9e69fd5c6b3d6ba72487408927e8fd162cb5f4dc77184070c36a5aced57d6e6"
+    },
+    {
+      "name": "0026_review_conflict_attestation.sql",
+      "sha256": "43d4d61bbb242e2b7342668ee1194d8d16e4bfb55776cef139104b2b94a2227b"
+    },
+    {
+      "name": "0027_programme_venue_presentation.sql",
+      "sha256": "6ad056a610628e25816640fea522542cf396b60651701e0aaea8a9f8e339d4e0"
+    },
+    {
+      "name": "0028_operation_failure_alert_acknowledgements.sql",
+      "sha256": "cc3732c94fb1395cd33c80ad1b5a0a82fd8ad795e15a63f4fd55128a71bf3a2e"
+    },
+    {
+      "name": "0029_event_branding_publication.sql",
+      "sha256": "65b1cf0257ac4f4834e20b7b9867173d07c9424fff886865accaeb14022ec8bc"
+    },
+    {
+      "name": "0030_audit_contract_and_retention.sql",
+      "sha256": "c261110bf26aae1c225fa8ec5d1cea9938f678583bc8a65bf7c5ea3c2370300c"
+    },
+    {
+      "name": "0031_contextual_revision_evidence.sql",
+      "sha256": "ae5e7e060e441480a4ec1066dbc01c1ad371e992aa874ef452b9cc152894538f"
+    },
+    {
+      "name": "0032_decision_draft_preview_contract.sql",
+      "sha256": "b9625692e53e51f715d3ba0e6843910e91dff15b6966591f02bdfa5072839782"
+    },
+    {
+      "name": "0032_event_brand_asset_normalization.sql",
+      "sha256": "d082830260bb58a98787c11c1faab6ec0a0488438f977b7e42f21fb05f8fbaef"
+    },
+    {
+      "name": "0033_decision_draft_session_format.sql",
+      "sha256": "f34d10848778243499d6852978c46b5d5d80fcc9adf082dfa3fbed2042efe02c"
+    },
+    {
+      "name": "0034_reviewer_ai_suggestions.sql",
+      "sha256": "c9e0f826ca8577b5a99c890a6bda448ca28d852799a5e564f78b4dd4109fcd4c"
+    },
+    {
+      "name": "0035_organisation_communication_address.sql",
+      "sha256": "8b657cbe26d75e7e8a559a3d646e7041b239c9e39f12e6f90c9c1729a50c8cdb"
+    },
+    {
+      "name": "0036_reviewer_ai_hardening.sql",
+      "sha256": "f144ca3c18ffe862922151840eeccaf39ae744745ea6af34fd5285a0b2634697"
+    },
+    {
+      "name": "0037_public_event_site.sql",
+      "sha256": "520891365986d96bd7f6d10ed3554e20105ba8c89c854b96f900705f490a72a7"
+    },
+    {
+      "name": "0038_content_zip_storage_cleanup.sql",
+      "sha256": "f3ac1878158d6d4f27ba388c829d6fc1c11f804f7d86cc7b83566be7fc968548"
+    },
+    {
+      "name": "0039_featured_speaker_relationship_guards.sql",
+      "sha256": "a781d5def264ccc20df2f20b8d61a88a57e68b9a9f6aff81fd1cae505238ddd7"
+    },
+    {
+      "name": "0040_align_featured_speaker_session_guard.sql",
+      "sha256": "d68b50a22035c3da240e1c5a32d09b383c249b093117e7175cba3950e72c23b7"
+    },
+    {
+      "name": "0041_review_and_notification_evidence.sql",
+      "sha256": "007efc07b88e87ff4d6ac1caf9fecb5a69230372e513ee361ab89664d3f3bef0"
+    },
+    {
+      "name": "0042_confirmed_public_speaker_eligibility.sql",
+      "sha256": "4342249046a616f9509d63cb2f1d5633d5ecff73eeb88f50660a79e3f68955ad"
+    },
+    {
+      "name": "0043_session_speaker_identity_immutable.sql",
+      "sha256": "9c96d6995ca74fd33676aace1b49d5748442d56f017b1551b469f5eb48c6de9d"
+    },
+    {
+      "name": "0044_snapshot_visibility_publication_boundary.sql",
+      "sha256": "d0caa568da6922f0a649417123ca9707e0898c78b788e5fd61db527204c95c6f"
+    },
+    {
+      "name": "0045_resource_confirmed_speaker_audience.sql",
+      "sha256": "5eb629aee2e88f47ead49c2aa34d06af3c7d50f6654c22af873531f723226d80"
+    },
+    {
+      "name": "0046_evaluation_verification_generation.sql",
+      "sha256": "341c6cc38d6d06597914eb689c3923ae9361acda983f400de31fba026c187661"
+    },
+    {
+      "name": "0047_configurable_review_recommendations.sql",
+      "sha256": "07e8cfe26099cdec98095ee3f4e801b9aceeb913ba2648f7a13781415a06f9ee"
+    },
+    {
+      "name": "0048_submission_track_name_index.sql",
+      "sha256": "1877233371de0a64122f865290d9e792d580074794b259ad19a77fa8fa5f5e41"
+    },
+    {
+      "name": "0049_task_instance_configuration_snapshot.sql",
+      "sha256": "1dcd549d8de136d0338424ef94b9778dcc53d56a2ed17e54b36954c45a9bd425"
+    },
+    {
+      "name": "0050_session_participation_decisions.sql",
+      "sha256": "04f83bc955258d535463cc9608bf49f820119f5a5257c1371b7df82ed55a078e"
+    },
+    {
+      "name": "0051_session_review_retention_guards.sql",
+      "sha256": "9314c75a89620812599bbf574474d27897f725ed0cde9367c8acab5aafcf67f0"
+    },
+    {
+      "name": "0052_speaker_blackout_windows.sql",
+      "sha256": "3e2a6119ada945732d4e19b9fb315ac057d0ef7c6935c88a3d962a39563d4d9a"
+    },
+    {
+      "name": "0053_schedule_review_links.sql",
+      "sha256": "323a8e9ae4491c039848c9f07b1cd968a85974dad5179d933be66f77ea2a7165"
+    },
+    {
+      "name": "0054_submission_draft_discard_locks.sql",
+      "sha256": "5d0f106a26e704b5a03033dbd30845b5417649e22b218c85320f5b19457e7eec"
+    },
+    {
+      "name": "0055_participant_operations_depth.sql",
+      "sha256": "8bbb0060fa3ce50b9c2e5a73eaee4effd7bf6a5cd7169c9281811c9aba6b16a2"
+    },
+    {
+      "name": "0056_reviewer_abstention.sql",
+      "sha256": "7fb7f37fb089b7762b854c02656e05d37dce299124f2a5aa3bc9c75f88b7bda4"
+    },
+    {
+      "name": "0057_schedule_scenarios_digests_ai_feedback.sql",
+      "sha256": "a3597c1029a248c2b1515c5a2f44245dc34a9510ad0df12739def4c29211d1b5"
+    },
+    {
+      "name": "0058_sponsor_portal.sql",
+      "sha256": "172fb3a79474eab1053c557896e28d28d816006dc85c33f642f5c2b43e99a736"
+    },
+    {
+      "name": "0059_sponsor_retention_guards.sql",
+      "sha256": "0cf6aedee500ba09721fd75d9d795ff1e50c016e0fefabc8b5c54cbc81e187da"
+    }
+  ]
+}

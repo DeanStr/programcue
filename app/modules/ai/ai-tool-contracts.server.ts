@@ -6,7 +6,7 @@ import {
 } from "~/modules/communications/communication-service-shared";
 import {
   assignmentBatchSchema,
-  draftRoundUpdateSchema,
+  criterionSchema,
 } from "~/modules/evaluations/evaluation-schema";
 import {
   schedulePlacementSchema,
@@ -162,6 +162,22 @@ export const formPublicationProposalArgumentsSchema = z
     formId: z.string().trim().min(1).max(100),
     formRevision: z.number().int().positive(),
     draftRevision: z.number().int().positive(),
+  })
+  .strict();
+
+/**
+ * The assistant may change only a round's name and rubric criteria. Every
+ * other round setting (blind review, review window, scorecard selection and
+ * recommendation choices) is outside this contract and keeps its stored value
+ * when an approved proposal is applied, so approval can never change a field
+ * the preview did not show.
+ */
+export const rubricUpdateProposalArgumentsSchema = z
+  .object({
+    roundId: z.string().trim().min(1).max(80),
+    revision: z.number().int().positive(),
+    name: z.string().trim().min(1).max(120),
+    criteria: z.array(criterionSchema).min(1).max(30),
   })
   .strict();
 
@@ -419,8 +435,8 @@ const formDraftProposalMetadataSchema = domainMetadataSchema(
 );
 const rubricProposalMetadataSchema = domainMetadataSchema(
   "propose_rubric_update",
-  draftRoundUpdateSchema,
-  draftRoundUpdateSchema,
+  rubricUpdateProposalArgumentsSchema,
+  rubricUpdateProposalArgumentsSchema,
 );
 const assignmentProposalMetadataSchema = domainMetadataSchema(
   "propose_reviewer_assignment",
@@ -653,8 +669,8 @@ export const AI_TOOLS: AiToolDefinition[] = [
   defineAiTool(
     "propose_rubric_update",
     "write",
-    "Prepare an exact preview for updating one existing draft or active evaluation round with no assignments. Use current round, criterion and revision identifiers and preserve domain weight invariants. Approval is required before the round is saved.",
-    draftRoundUpdateSchema,
+    "Prepare an exact preview for replacing the name and rubric criteria of one existing draft or active evaluation round with no assignments. Use current round, criterion and revision identifiers and preserve domain weight invariants. Blind review, the review window, scorecard selection and recommendation choices cannot be changed by this tool and stay as they are. Approval is required before the round is saved.",
+    rubricUpdateProposalArgumentsSchema,
   ),
   defineAiTool(
     "propose_reviewer_assignment",

@@ -1,3 +1,4 @@
+import { bytesToBase64Url, bytesToHex } from "~/platform/security/bytes";
 import {
   credentialKeyCandidates,
   RotatingCredentialKeyConfigurationError,
@@ -11,13 +12,6 @@ export class WebhookCredentialConfigurationError extends Error {
     super(message);
     this.name = "WebhookCredentialConfigurationError";
   }
-}
-
-function bytesToBase64(bytes: Uint8Array) {
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
 }
 
 function base64ToBytes(value: string) {
@@ -53,7 +47,7 @@ async function webhookCredentialKeyring(
 }
 
 export function createWebhookSecret() {
-  return `whsec_${bytesToBase64(crypto.getRandomValues(new Uint8Array(32)))}`;
+  return `whsec_${bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)))}`;
 }
 
 export async function encryptWebhookSecret(
@@ -72,7 +66,7 @@ export async function encryptWebhookSecret(
     active.key,
     encoder.encode(secret),
   );
-  return `v2:${active.id}:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(encrypted))}`;
+  return `v2:${active.id}:${bytesToBase64Url(iv)}:${bytesToBase64Url(new Uint8Array(encrypted))}`;
 }
 
 export async function decryptWebhookSecret(
@@ -156,7 +150,5 @@ export async function signWebhookPayload(
     key,
     encoder.encode(`${timestamp}.${payload}`),
   );
-  return [...new Uint8Array(signature)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return bytesToHex(signature);
 }

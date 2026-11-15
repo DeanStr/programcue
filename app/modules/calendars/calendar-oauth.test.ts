@@ -446,9 +446,15 @@ describe("direct-calendar OAuth", () => {
 
   it("refreshes an expiring token and marks rejected refresh grants for attention", async () => {
     let rejectRefresh = false;
+    let rateLimitRefresh = false;
     let refreshCalls = 0;
     const { service, testEnv } = await oauthEnvironment(async () => {
       refreshCalls += 1;
+      if (rateLimitRefresh)
+        return Response.json(
+          { error_description: "Too many token requests." },
+          { status: 429, headers: { "Retry-After": "600" } },
+        );
       if (rejectRefresh)
         return Response.json(
           { error_description: "The refresh grant was revoked." },
@@ -542,6 +548,106 @@ describe("direct-calendar OAuth", () => {
         .bind(connectionId)
         .first(),
     ).resolves.toEqual({ status: "needs_attention" });
+
+    // A rate-limited token endpoint says when to come back; the sync retry
+    // must wait that long rather than its default backoff.
+    rateLimitRefresh = true;
+    await expect(
+      service.refreshConnection(viewer, connectionId),
+    ).rejects.toMatchObject({
+      status: 429,
+      transient: true,
+      retryAfterSeconds: 600,
+    });
+  });
+
+  it("lets concurrent syncs share one refreshed token instead of failing the losers", async () => {
+    let started = 0;
+    let releaseRefreshes!: () => void;
+    const bothStarted = new Promise<void>((resolve) => {
+      releaseRefreshes = resolve;
+    });
+    const fetcher = (async () => {
+      started += 1;
+      const call = started;
+      if (started === 2) releaseRefreshes();
+      await bothStarted;
+      return Response.json({
+        access_token: `concurrent-access-token-${call}`,
+        expires_in: 7_200,
+        token_type: "Bearer",
+      });
+    }) as unknown as typeof fetch;
+    const { service, testEnv } = await oauthEnvironment(fetcher);
+    const connectionId = crypto.randomUUID();
+    const context = {
+      connectionId,
+      organisationId: viewer.organisationId,
+      provider: "google" as const,
+    };
+    await testEnv.DB.prepare(
+      `INSERT INTO calendar_connections (
+         id, organisation_id, event_id, person_id, provider, account_reference,
+         encrypted_credentials, scopes_json, status, expires_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'google', ?, ?, '[]', 'connected', 1, unixepoch(), unixepoch())`,
+    )
+      .bind(
+        connectionId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        `concurrent-refresh-${crypto.randomUUID()}`,
+        await encryptCalendarCredentials(
+          {
+            accessToken: "expired-access-token",
+            refreshToken: "shared-refresh-token",
+            accessTokenExpiresAt: 1,
+            tokenType: "Bearer",
+            calendarId: "primary",
+          },
+          credentialKey,
+          context,
+        ),
+      )
+      .run();
+
+    const results = await Promise.all([
+      service.refreshConnection(viewer, connectionId),
+      service.refreshConnection(viewer, connectionId),
+    ]);
+    expect(started).toBe(2);
+    const stored = await testEnv.DB.prepare(
+      `SELECT encrypted_credentials AS encryptedCredentials, expires_at AS expiresAt,
+              status
+         FROM calendar_connections WHERE id = ?`,
+    )
+      .bind(connectionId)
+      .first<{
+        encryptedCredentials: string;
+        expiresAt: number;
+        status: string;
+      }>();
+    expect(stored?.status).toBe("connected");
+    expect(stored?.expiresAt).toBeGreaterThan(Math.floor(Date.now() / 1_000));
+    // One refresh wins; the other re-reads and reuses the winner's token.
+    expect(results.map((result) => result.refreshed).sort()).toEqual([
+      false,
+      true,
+    ]);
+    expect(results.map((result) => result.expiresAt)).toEqual([
+      stored?.expiresAt,
+      stored?.expiresAt,
+    ]);
+    await expect(
+      decryptCalendarCredentials(
+        stored!.encryptedCredentials,
+        credentialKey,
+        context,
+      ),
+    ).resolves.toMatchObject({
+      accessToken: expect.stringMatching(/^concurrent-access-token-[12]$/),
+      refreshToken: "shared-refresh-token",
+    });
   });
 
   it("keeps a provider-rotated refresh token when key rewrapping races the refresh", async () => {

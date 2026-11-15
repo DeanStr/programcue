@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parsePersistedJson } from "~/lib/json";
 import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import { ApiError, type ApiPrincipal } from "./api.server";
 import {
@@ -18,16 +19,6 @@ const submissionTracksSchema = z.array(
   }),
 );
 const submissionRoutedTeamIdsSchema = z.array(z.string().min(1));
-
-function parseJson(value: unknown, label: string) {
-  if (value === null) return null;
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    throw new Error(`${label} contains invalid persisted JSON.`);
-  }
-}
 
 function serialise(row: ApiRecord) {
   const result: Record<string, unknown> = { ...row };
@@ -70,7 +61,10 @@ function serialise(row: ApiRecord) {
   ]) {
     if (field in result) {
       const key = field.slice(0, -4);
-      result[key] = parseJson(result[field], `${String(result.id)} ${key}`);
+      result[key] = parsePersistedJson(
+        result[field],
+        `${String(result.id)} ${key}`,
+      );
       delete result[field];
     }
   }
@@ -83,7 +77,7 @@ function serialise(row: ApiRecord) {
   }
   if ("tracksJson" in result) {
     const tracks = submissionTracksSchema.parse(
-      parseJson(result.tracksJson, `${String(result.id)} tracks`),
+      parsePersistedJson(result.tracksJson, `${String(result.id)} tracks`),
     );
     if (result.status !== "draft" && tracks.length === 0) {
       throw new Error(
@@ -95,7 +89,7 @@ function serialise(row: ApiRecord) {
   }
   if ("routedTeamIdsJson" in result) {
     result.routedTeamIds = submissionRoutedTeamIdsSchema.parse(
-      parseJson(
+      parsePersistedJson(
         result.routedTeamIdsJson,
         `${String(result.id)} routed team IDs`,
       ),

@@ -7,18 +7,19 @@ import {
   isSharedSessionDeliverableTask,
   parseTaskEvidenceDetails,
   participantPrerequisitesAccessibleSql,
+  type TaskContext,
   type TaskRow,
-  TaskServiceFoundation,
   TaskStateError,
+  taskAccessClause,
 } from "./task-service-foundation.server";
 
-export class ParticipantTaskWorkflowFoundation extends TaskServiceFoundation {
-  protected async participantDependenciesComplete(
-    viewer: Viewer,
-    taskId: string,
-  ) {
-    const state = await this.env.DB.prepare(
-      `SELECT
+export async function participantDependenciesComplete(
+  context: TaskContext,
+  viewer: Viewer,
+  taskId: string,
+) {
+  const state = await context.env.DB.prepare(
+    `SELECT
          NOT EXISTS (
            SELECT 1 FROM task_instance_dependencies dependency
            JOIN task_instances prerequisite
@@ -30,21 +31,25 @@ export class ParticipantTaskWorkflowFoundation extends TaskServiceFoundation {
          AND ${participantPrerequisitesAccessibleSql("task")} AS ready
         FROM task_instances task
        WHERE task.id = ? AND task.event_id = ?`,
+  )
+    .bind(
+      viewer.personId,
+      viewer.personId,
+      viewer.personId,
+      taskId,
+      viewer.eventId,
     )
-      .bind(
-        viewer.personId,
-        viewer.personId,
-        viewer.personId,
-        taskId,
-        viewer.eventId,
-      )
-      .first<{ ready: number }>();
-    return state?.ready === 1;
-  }
+    .first<{ ready: number }>();
+  return state?.ready === 1;
+}
 
-  protected async participantTask(viewer: Viewer, taskId: string) {
-    const task = await this.env.DB.prepare(
-      `
+export async function participantTask(
+  context: TaskContext,
+  viewer: Viewer,
+  taskId: string,
+) {
+  const task = await context.env.DB.prepare(
+    `
       SELECT ti.id, ti.template_id AS templateId, ti.target_type AS targetType,
              ti.target_id AS targetId, target_session.title AS targetLabel,
              ti.owner_person_id AS ownerPersonId, p.display_name AS ownerName, ti.title, ti.description,
@@ -62,78 +67,83 @@ export class ParticipantTaskWorkflowFoundation extends TaskServiceFoundation {
           ON ti.target_type = 'session'
          AND target_session.id = ti.target_id
          AND target_session.event_id = ti.event_id
-       WHERE ti.id = ? AND ti.event_id = ? AND ${this.taskAccessClause()}
+       WHERE ti.id = ? AND ti.event_id = ? AND ${taskAccessClause()}
     `,
+  )
+    .bind(
+      taskId,
+      viewer.eventId,
+      viewer.personId,
+      viewer.personId,
+      viewer.personId,
     )
-      .bind(
-        taskId,
-        viewer.eventId,
-        viewer.personId,
-        viewer.personId,
-        viewer.personId,
-      )
-      .first<TaskRow>();
-    if (
-      task &&
-      JSON.parse(task.configurationJson).preset ===
-        SESSION_DETAILS_REVIEW_PRESET &&
-      !(await isCanonicalSessionDetailsReviewTask(
-        this.env,
-        viewer.eventId,
-        task.id,
-      ))
-    ) {
-      throw new TaskStateError(
-        "The session-details review task differs from the required shared acknowledgement.",
-      );
-    }
-    return task;
+    .first<TaskRow>();
+  if (
+    task &&
+    JSON.parse(task.configurationJson).preset ===
+      SESSION_DETAILS_REVIEW_PRESET &&
+    !(await isCanonicalSessionDetailsReviewTask(
+      context.env,
+      viewer.eventId,
+      task.id,
+    ))
+  ) {
+    throw new TaskStateError(
+      "The session-details review task differs from the required shared acknowledgement.",
+    );
   }
+  return task;
+}
 
-  async assertFileEvidenceUploadAllowed(viewer: Viewer, taskId: string) {
-    await this.airtable.assertReadable(viewer);
-    const task = await this.participantTask(viewer, taskId);
-    if (task?.taskType !== "file_upload")
-      throw new TaskStateError(
-        "File task not found or not owned by this speaker.",
-      );
-    if (["completed", "waived"].includes(task.status))
-      throw new TaskStateError("This task is already completed or waived.");
-    if (!(await this.participantDependenciesComplete(viewer, task.id)))
-      throw new TaskStateError("Complete the prerequisite tasks first.");
-    return task;
+export async function assertFileEvidenceUploadAllowed(
+  context: TaskContext,
+  viewer: Viewer,
+  taskId: string,
+) {
+  await context.airtable.assertReadable(viewer);
+  const task = await participantTask(context, viewer, taskId);
+  if (task?.taskType !== "file_upload")
+    throw new TaskStateError(
+      "File task not found or not owned by this speaker.",
+    );
+  if (["completed", "waived"].includes(task.status))
+    throw new TaskStateError("This task is already completed or waived.");
+  if (!(await participantDependenciesComplete(context, viewer, task.id)))
+    throw new TaskStateError("Complete the prerequisite tasks first.");
+  return task;
+}
+
+export async function submittedFileEvidence(
+  context: TaskContext,
+  viewer: Viewer,
+  task: TaskRow,
+): Promise<{
+  assetId: string;
+  versionId: string;
+  versionNumber: number;
+} | null> {
+  if (task.status !== "submitted") return null;
+  if (!task.evidenceJson) {
+    throw new TaskStateError(
+      "The submitted file task is missing canonical evidence metadata.",
+    );
   }
-
-  protected async submittedFileEvidence(
-    viewer: Viewer,
-    task: TaskRow,
-  ): Promise<{
-    assetId: string;
-    versionId: string;
-    versionNumber: number;
-  } | null> {
-    if (task.status !== "submitted") return null;
-    if (!task.evidenceJson) {
-      throw new TaskStateError(
-        "The submitted file task is missing canonical evidence metadata.",
-      );
-    }
-    let details: ReturnType<typeof parseTaskEvidenceDetails>;
-    try {
-      details = parseTaskEvidenceDetails(task.id, task.evidenceJson);
-    } catch {
-      throw new TaskStateError(
-        "The submitted file task has invalid canonical evidence metadata.",
-      );
-    }
-    if (!details.fileAssetId || !details.fileVersionId) {
-      throw new TaskStateError(
-        "The submitted file task is missing canonical evidence metadata.",
-      );
-    }
-    const sharedSessionDeliverable = isSharedSessionDeliverableTask(task);
-    const canonical = await this.env.DB.prepare(
-      `SELECT version.version_number AS versionNumber
+  let details: ReturnType<typeof parseTaskEvidenceDetails>;
+  try {
+    details = parseTaskEvidenceDetails(task.id, task.evidenceJson);
+  } catch {
+    throw new TaskStateError(
+      "The submitted file task has invalid canonical evidence metadata.",
+    );
+  }
+  if (!details.fileAssetId || !details.fileVersionId) {
+    throw new TaskStateError(
+      "The submitted file task is missing canonical evidence metadata.",
+    );
+  }
+  const sharedSessionDeliverable = isSharedSessionDeliverableTask(task);
+  const canonical = await context.env.DB.prepare(
+    `SELECT version.version_number AS versionNumber
          FROM file_assets asset
          JOIN file_versions version
            ON version.id = ? AND version.asset_id = asset.id
@@ -156,29 +166,28 @@ export class ParticipantTaskWorkflowFoundation extends TaskServiceFoundation {
             SELECT 1 FROM audit_events audit
              WHERE audit.id = 'file-erasure:' || asset.id
           )`,
+  )
+    .bind(
+      details.fileVersionId,
+      sharedSessionDeliverable ? 1 : 0,
+      viewer.personId,
+      details.fileAssetId,
+      viewer.eventId,
+      sharedSessionDeliverable ? 1 : 0,
+      viewer.personId,
+      task.id,
+      sharedSessionDeliverable ? 1 : 0,
+      viewer.personId,
     )
-      .bind(
-        details.fileVersionId,
-        sharedSessionDeliverable ? 1 : 0,
-        viewer.personId,
-        details.fileAssetId,
-        viewer.eventId,
-        sharedSessionDeliverable ? 1 : 0,
-        viewer.personId,
-        task.id,
-        sharedSessionDeliverable ? 1 : 0,
-        viewer.personId,
-      )
-      .first<{ versionNumber: number }>();
-    if (!canonical || !Number.isSafeInteger(canonical.versionNumber)) {
-      throw new TaskStateError(
-        "The submitted file task has inconsistent canonical evidence.",
-      );
-    }
-    return {
-      assetId: details.fileAssetId,
-      versionId: details.fileVersionId,
-      versionNumber: canonical.versionNumber,
-    };
+    .first<{ versionNumber: number }>();
+  if (!canonical || !Number.isSafeInteger(canonical.versionNumber)) {
+    throw new TaskStateError(
+      "The submitted file task has inconsistent canonical evidence.",
+    );
   }
+  return {
+    assetId: details.fileAssetId,
+    versionId: details.fileVersionId,
+    versionNumber: canonical.versionNumber,
+  };
 }

@@ -108,6 +108,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     );
     const programmeCacheHeaders = await publishedProgrammeCacheHeaders(
       request,
+      env,
       programme,
       "",
       "live",

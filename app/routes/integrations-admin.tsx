@@ -11,31 +11,22 @@ import { providerLabel } from "~/lib/provider-labels";
 import { fieldLabel, fieldValue } from "~/lib/record-labels";
 import { AcceleventsProviderError } from "~/modules/integrations/accelevents-provider.server";
 import { isAcceleventsTerminalRunStatus } from "~/modules/integrations/accelevents-run-contract";
-import { IntegrationCredentialConfigurationError } from "~/modules/integrations/integration-credentials.server";
 import {
   IntegrationService,
   IntegrationStateError,
 } from "~/modules/integrations/integration-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
+import { EvaluationCredentialPermissionError } from "~/platform/evaluation/evaluation-outbound-policy.server";
+import { IntegrationCredentialConfigurationError } from "~/platform/security/integration-credentials.server";
 import type { Route } from "./+types/integrations-admin";
 
 export const meta = () => [{ title: "Integrations · Program Cue" }];
 
-async function administrator(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  return { env, viewer };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new IntegrationService(env);
   const workspace = await service.getWorkspace(viewer);
   const requestedConnection = new URL(request.url).searchParams.get(
@@ -67,7 +58,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       headers: { allow: "POST" },
     });
   }
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const form = await request.formData();
   const intent = form.get("intent");
   const service = new IntegrationService(env);
@@ -145,6 +139,17 @@ export async function action({ request, context }: Route.ActionArgs) {
           operationId: null,
         },
         { status: error instanceof IntegrationStateError ? 409 : 422 },
+      );
+    }
+    if (error instanceof EvaluationCredentialPermissionError) {
+      return data(
+        {
+          ok: false as const,
+          message: error.message,
+          connectionId: null,
+          operationId: null,
+        },
+        { status: 403 },
       );
     }
     if (error instanceof Response) throw error;

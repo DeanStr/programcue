@@ -35,8 +35,7 @@ import {
 import { UnknownMergeVariableError } from "~/modules/communications/merge-template";
 import { RecipientLimitError } from "~/modules/communications/recipient-query.server";
 import { EventService } from "~/modules/events/event-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import "~/styles/workspace-communication-composer.css";
 import { Button, ButtonLink } from "~/components/ui/button";
 import type { Route } from "./+types/communication-composer";
@@ -52,14 +51,6 @@ type ComposerActionResult = {
   preview?: CommunicationPreview;
   operationId?: string;
 };
-
-async function viewerFor(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  return requireCurrentEventRole(request, env, ["owner", "administrator"]);
-}
 
 function preset<T>(value: string | null, schema: ZodType<T>) {
   if (value === null) return null;
@@ -78,8 +69,10 @@ function requireDraftId(value: string | undefined) {
 }
 
 export async function loader({ request, context, params }: Route.LoaderArgs) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new CommunicationService(env);
   const event = await new EventService(env).getSetup(viewer);
   const centre = await service.listCentre(viewer);
@@ -151,8 +144,10 @@ async function draftFields(form: FormData, eventTimezone: string) {
 }
 
 export async function action({ request, context, params }: Route.ActionArgs) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new CommunicationService(env);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");

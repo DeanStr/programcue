@@ -1,5 +1,9 @@
 import { participantResourceTaskAccessSql } from "~/modules/tasks/task-service-foundation.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import {
+  EVALUATION_RECIPIENT_EXCLUSION_REASON,
+  evaluationRecipientPolicy,
+} from "~/platform/evaluation/evaluation-outbound-policy.server";
 import type {
   AudienceType,
   CommunicationCategory,
@@ -76,8 +80,16 @@ export class RecipientQuery {
 
     const invalid: RecipientPreview["invalid"] = [];
     const valid: CommunicationRecipient[] = [];
+    const evaluationRecipients = await evaluationRecipientPolicy(
+      this.env,
+      viewer.organisationId,
+    );
     for (const row of byAddress.values()) {
-      const issue = emailDeliveryIssue(row.address, this.env.APP_ENV);
+      const issue =
+        emailDeliveryIssue(row.address, this.env.APP_ENV) ??
+        (evaluationRecipients && !evaluationRecipients.allows(row.address)
+          ? EVALUATION_RECIPIENT_EXCLUSION_REASON
+          : null);
       if (issue) {
         invalid.push({
           address: row.address,

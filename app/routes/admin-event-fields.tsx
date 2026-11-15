@@ -6,29 +6,22 @@ import {
   EventFieldStateError,
 } from "~/modules/fields/event-field-service.server";
 import { fixedParticipantProfileFields } from "~/modules/fields/event-field-types";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import type { Route } from "./+types/admin-event-fields";
 
-async function administrator(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  return { env, viewer };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   return new EventFieldService(env).configuration(viewer);
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
   const service = new EventFieldService(env);

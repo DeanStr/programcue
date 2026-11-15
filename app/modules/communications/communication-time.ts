@@ -1,4 +1,4 @@
-import { eventLocalTimeEpoch } from "~/modules/schedule/schedule-time";
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 
 const LOCAL_DATE_TIME =
   /^(?<date>\d{4}-\d{2}-\d{2})T(?<hour>\d{2}):(?<minute>\d{2})$/;

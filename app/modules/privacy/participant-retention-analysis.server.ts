@@ -1,4 +1,5 @@
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   candidateBindings,
   candidateSql,
@@ -7,42 +8,47 @@ import {
   type InternalMapping,
   type ParticipantCandidate,
   ParticipantRetentionAccessError,
-  ParticipantRetentionFoundation,
+  type ParticipantRetentionContext,
   ParticipantRetentionStateError,
   parseCompletionMetadata,
   participantRetentionTaskPredicateSql,
   RETAINED_PERSON_PREFIX,
   requireOwner,
-  sha256Hex,
 } from "./participant-retention-foundation.server";
 
-export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionFoundation {
-  protected async candidates(viewer: Viewer, limit?: number) {
-    const result = await this.env.DB.prepare(
-      candidateSql(limit === undefined ? "" : "LIMIT ?"),
-    )
-      .bind(
-        ...candidateBindings(viewer),
-        ...(limit === undefined ? [] : [limit]),
-      )
-      .all<ParticipantCandidate>();
-    return result.results;
-  }
+export async function candidates(
+  context: ParticipantRetentionContext,
+  viewer: Viewer,
+  limit?: number,
+) {
+  const result = await context.env.DB.prepare(
+    candidateSql(limit === undefined ? "" : "LIMIT ?"),
+  )
+    .bind(...candidateBindings(viewer), ...(limit === undefined ? [] : [limit]))
+    .all<ParticipantCandidate>();
+  return result.results;
+}
 
-  protected async candidateCount(viewer: Viewer) {
-    const row = await this.env.DB.prepare(
-      `SELECT COUNT(*) AS total FROM (${candidateSql("")}) candidates`,
-    )
-      .bind(...candidateBindings(viewer))
-      .first<{ total: number }>();
-    return count(row?.total);
-  }
+async function candidateCount(
+  context: ParticipantRetentionContext,
+  viewer: Viewer,
+) {
+  const row = await context.env.DB.prepare(
+    `SELECT COUNT(*) AS total FROM (${candidateSql("")}) candidates`,
+  )
+    .bind(...candidateBindings(viewer))
+    .first<{ total: number }>();
+  return count(row?.total);
+}
 
-  protected async completionIntegrity(viewer: Viewer) {
-    const checks = [
-      {
-        area: "sponsor profile, contact, or proposal",
-        sql: `WITH locked AS (
+async function completionIntegrity(
+  context: ParticipantRetentionContext,
+  viewer: Viewer,
+) {
+  const checks = [
+    {
+      area: "sponsor profile, contact, or proposal",
+      sql: `WITH locked AS (
           SELECT event_id FROM participant_retention_locked_events
            WHERE event_id = ? AND organisation_id = ?
         )
@@ -52,10 +58,10 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
           + (SELECT COUNT(*) FROM sponsor_contacts WHERE event_id IN locked)
           + (SELECT COUNT(*) FROM sponsored_session_proposals WHERE event_id IN locked)
           AS total`,
-      },
-      {
-        area: "participant identity or credential",
-        sql: `WITH locked AS (
+    },
+    {
+      area: "participant identity or credential",
+      sql: `WITH locked AS (
           SELECT event_id FROM participant_retention_locked_events
            WHERE event_id = ? AND organisation_id = ?
         )
@@ -94,10 +100,10 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
           + (SELECT COUNT(*) FROM speaker_profile_revisions revision
               WHERE revision.event_id IN locked)
           AS total`,
-      },
-      {
-        area: "submission, speaker, or review",
-        sql: `WITH locked AS (
+    },
+    {
+      area: "submission, speaker, or review",
+      sql: `WITH locked AS (
           SELECT event_id FROM participant_retention_locked_events
            WHERE event_id = ? AND organisation_id = ?
         )
@@ -143,10 +149,10 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
           + (SELECT COUNT(*) FROM evaluation_discussion_messages record
               WHERE record.event_id IN locked AND record.body IS NOT NULL)
           AS total`,
-      },
-      {
-        area: "participant workspace or private-file",
-        sql: `WITH locked AS (
+    },
+    {
+      area: "participant workspace or private-file",
+      sql: `WITH locked AS (
           SELECT event_id FROM participant_retention_locked_events
            WHERE event_id = ? AND organisation_id = ?
         )
@@ -215,10 +221,10 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
               OR record.manifest_json IS NOT NULL OR record.manifest_hash IS NOT NULL
               OR record.last_error IS NOT NULL))
           AS total`,
-      },
-      {
-        area: "communication or calendar recipient",
-        sql: `WITH locked AS (
+    },
+    {
+      area: "communication or calendar recipient",
+      sql: `WITH locked AS (
           SELECT event_id FROM participant_retention_locked_events
            WHERE event_id = ? AND organisation_id = ?
         )
@@ -251,10 +257,10 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
            WHERE invitation.event_id IN locked
              AND (attempt.provider_event_id IS NOT NULL OR attempt.error_message IS NOT NULL))
           AS total`,
-      },
-      {
-        area: "cached provider or operation payload",
-        sql: `WITH locked AS (
+    },
+    {
+      area: "cached provider or operation payload",
+      sql: `WITH locked AS (
           SELECT event_id, completed_at FROM participant_retention_locked_events
            WHERE event_id = ? AND organisation_id = ?
         )
@@ -301,10 +307,10 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
              AND (delivery.entity_id IS NOT NULL
                OR COALESCE(json_extract(delivery.payload_json, '$.redacted'), 0) <> 1))
           AS total`,
-      },
-      {
-        area: "application-session token",
-        sql: `WITH locked AS (
+    },
+    {
+      area: "application-session token",
+      sql: `WITH locked AS (
           SELECT event_id FROM participant_retention_locked_events
            WHERE event_id = ? AND organisation_id = ?
         )
@@ -320,33 +326,34 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
                  'anonymous-application-session:' || form.id || ':'
              )
          )`,
-      },
-    ] as const;
-    const results = await this.env.DB.batch(
-      checks.map((check) =>
-        this.env.DB.prepare(check.sql).bind(
-          viewer.eventId,
-          viewer.organisationId,
-        ),
+    },
+  ] as const;
+  const results = await context.env.DB.batch(
+    checks.map((check) =>
+      context.env.DB.prepare(check.sql).bind(
+        viewer.eventId,
+        viewer.organisationId,
       ),
-    );
-    return checks.flatMap((check, index) => {
-      const row = results[index]?.results[0] as { total?: number } | undefined;
-      const total = count(row?.total);
-      return total === 0
-        ? []
-        : [
-            `${total} ${check.area} record${total === 1 ? " does" : "s do"} not match the completed retention state.`,
-          ];
-    });
-  }
+    ),
+  );
+  return checks.flatMap((check, index) => {
+    const row = results[index]?.results[0] as { total?: number } | undefined;
+    const total = count(row?.total);
+    return total === 0
+      ? []
+      : [
+          `${total} ${check.area} record${total === 1 ? " does" : "s do"} not match the completed retention state.`,
+        ];
+  });
+}
 
-  protected async classifyCandidate(
-    viewer: Viewer,
-    candidate: ParticipantCandidate,
-  ) {
-    const state = await this.env.DB.prepare(
-      `SELECT
+async function classifyCandidate(
+  context: ParticipantRetentionContext,
+  viewer: Viewer,
+  candidate: ParticipantCandidate,
+) {
+  const state = await context.env.DB.prepare(
+    `SELECT
          (
            EXISTS (
              SELECT 1 FROM memberships
@@ -455,36 +462,39 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
            SELECT COUNT(*) FROM audit_events
             WHERE event_id = ? AND actor_person_id = ?
          ) AS immutableAuditRows`,
+  )
+    .bind(
+      ...Array.from({ length: 20 }, () => [
+        candidate.id,
+        viewer.eventId,
+      ]).flat(),
+      candidate.id,
+      candidate.id,
+      viewer.eventId,
+      viewer.organisationId,
+      viewer.eventId,
+      candidate.id,
     )
-      .bind(
-        ...Array.from({ length: 20 }, () => [
-          candidate.id,
-          viewer.eventId,
-        ]).flat(),
-        candidate.id,
-        candidate.id,
-        viewer.eventId,
-        viewer.organisationId,
-        viewer.eventId,
-        candidate.id,
-      )
-      .first<{ shared: number; immutableAuditRows: number }>();
-    if (!state) {
-      throw new ParticipantRetentionStateError(
-        "Participant retention could not classify an eligible identity.",
-      );
-    }
-    return {
-      shared: state.shared === 1,
-      immutableAuditRows: count(state.immutableAuditRows),
-    };
+    .first<{ shared: number; immutableAuditRows: number }>();
+  if (!state) {
+    throw new ParticipantRetentionStateError(
+      "Participant retention could not classify an eligible identity.",
+    );
   }
+  return {
+    shared: state.shared === 1,
+    immutableAuditRows: count(state.immutableAuditRows),
+  };
+}
 
-  async preview(viewer: Viewer) {
-    requireOwner(viewer);
-    const [state, pendingParticipants, subjectSummary] = await Promise.all([
-      this.env.DB.prepare(
-        `SELECT event.name, event.ends_at AS endsAt,
+export async function previewRetention(
+  context: ParticipantRetentionContext,
+  viewer: Viewer,
+) {
+  requireOwner(viewer);
+  const [state, pendingParticipants, subjectSummary] = await Promise.all([
+    context.env.DB.prepare(
+      `SELECT event.name, event.ends_at AS endsAt,
                 event.retention_months AS retentionMonths,
                 event.file_retention_hold_at AS holdAt,
                 event.repository_provider AS repositoryProvider,
@@ -541,39 +551,39 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
            FROM events event
            LEFT JOIN audit_events completion ON completion.id = ?
           WHERE event.id = ? AND event.organisation_id = ?`,
+    )
+      .bind(
+        completionId(viewer.eventId),
+        completionId(viewer.eventId),
+        viewer.eventId,
+        viewer.organisationId,
       )
-        .bind(
-          completionId(viewer.eventId),
-          completionId(viewer.eventId),
-          viewer.eventId,
-          viewer.organisationId,
-        )
-        .first<{
-          name: string;
-          endsAt: number;
-          retentionMonths: number;
-          holdAt: number | null;
-          repositoryProvider: string;
-          eligibleAt: number;
-          completedAt: number | null;
-          completionMetadata: string | null;
-          publishedForms: number;
-          featuredSpeakerReferences: number;
-          pendingFiles: number;
-          activeOperations: number;
-          activeCommunications: number;
-          activeCalendarAttempts: number;
-          activeCalendarInvitations: number;
-          activeIntegrationRuns: number;
-          activeWebhookDeliveries: number;
-          immutableAuditRecords: number;
-          retainedProgrammeRecords: number;
-          externalIntegrationConnections: number;
-          externalDeliveryRecords: number;
-        }>(),
-      this.candidateCount(viewer),
-      this.env.DB.prepare(
-        `SELECT COUNT(*) AS anonymisedParticipants,
+      .first<{
+        name: string;
+        endsAt: number;
+        retentionMonths: number;
+        holdAt: number | null;
+        repositoryProvider: string;
+        eligibleAt: number;
+        completedAt: number | null;
+        completionMetadata: string | null;
+        publishedForms: number;
+        featuredSpeakerReferences: number;
+        pendingFiles: number;
+        activeOperations: number;
+        activeCommunications: number;
+        activeCalendarAttempts: number;
+        activeCalendarInvitations: number;
+        activeIntegrationRuns: number;
+        activeWebhookDeliveries: number;
+        immutableAuditRecords: number;
+        retainedProgrammeRecords: number;
+        externalIntegrationConnections: number;
+        externalDeliveryRecords: number;
+      }>(),
+    candidateCount(context, viewer),
+    context.env.DB.prepare(
+      `SELECT COUNT(*) AS anonymisedParticipants,
                 COALESCE(SUM(CASE WHEN json_extract(metadata_json, '$.sharedIdentity') = 1
                                   THEN 1 ELSE 0 END), 0) AS sharedIdentities,
                 COALESCE(SUM(CASE
@@ -582,127 +592,128 @@ export abstract class ParticipantRetentionAnalysis extends ParticipantRetentionF
                   AS sharedIdentityAuditLinks
            FROM audit_events
           WHERE event_id = ? AND action = 'participant.retention.subject_anonymised'`,
-      )
-        .bind(viewer.eventId)
-        .first<{
-          anonymisedParticipants: number;
-          sharedIdentities: number;
-          sharedIdentityAuditLinks: number;
-        }>(),
-    ]);
-    if (!state) {
-      throw new ParticipantRetentionAccessError();
-    }
-    if (this.projectionDepth === 0) await this.airtable.assertReadable(viewer);
-    const completedMetadata = parseCompletionMetadata(state.completionMetadata);
-    const now = Math.floor(Date.now() / 1_000);
-    const blockers: string[] = [];
-    if (state.holdAt !== null)
-      blockers.push("The event retention hold is active.");
-    if (state.eligibleAt > now)
-      blockers.push("The configured event retention period has not elapsed.");
-    if (count(state.publishedForms) > 0)
-      blockers.push(
-        `${count(state.publishedForms)} public form${count(state.publishedForms) === 1 ? " is" : "s are"} still published. Close or archive every public form first.`,
-      );
-    if (count(state.featuredSpeakerReferences) > 0)
-      blockers.push(
-        `${count(state.featuredSpeakerReferences)} featured speaker${count(state.featuredSpeakerReferences) === 1 ? " remains" : "s remain"} on the published event site. Remove ${count(state.featuredSpeakerReferences) === 1 ? "that speaker" : "those speakers"} before anonymising participant data.`,
-      );
-    if (count(state.pendingFiles) > 0)
-      blockers.push(
-        `${count(state.pendingFiles)} private file asset${count(state.pendingFiles) === 1 ? " must" : "s must"} be permanently erased first.`,
-      );
-    const activeWork =
-      count(state.activeOperations) +
-      count(state.activeCommunications) +
-      count(state.activeCalendarAttempts) +
-      count(state.activeIntegrationRuns) +
-      count(state.activeWebhookDeliveries);
-    if (activeWork > 0)
-      blockers.push(
-        `${activeWork} provider or background operation${activeWork === 1 ? " is" : "s are"} actively running. Wait for a terminal result before anonymising.`,
-      );
-    if (count(state.activeCalendarInvitations) > 0)
-      blockers.push(
-        `${count(state.activeCalendarInvitations)} direct calendar invitation${count(state.activeCalendarInvitations) === 1 ? " requires" : "s require"} cancellation and provider reconciliation first.`,
-      );
-    const integrityViolations: string[] = [];
-    if (state.completedAt !== null && state.completionMetadata === null)
-      integrityViolations.push(
-        "The completion tombstone exists without its immutable completion audit.",
-      );
-    if (state.completedAt === null && state.completionMetadata !== null)
-      integrityViolations.push(
-        "The immutable completion audit exists without the event completion tombstone.",
-      );
-    if (state.completedAt !== null && pendingParticipants > 0)
-      integrityViolations.push(
-        `${pendingParticipants} non-pseudonymous participant link${pendingParticipants === 1 ? " exists" : "s exist"} after completion.`,
-      );
-    if (state.completedAt !== null)
-      integrityViolations.push(...(await this.completionIntegrity(viewer)));
-    if (state.completedAt !== null && blockers.length > 0)
-      integrityViolations.push(...blockers);
-    return {
-      name: state.name,
-      retentionMonths: count(state.retentionMonths),
-      eligibleAt: count(state.eligibleAt),
-      eligible: state.eligibleAt <= now,
-      holdAt: state.holdAt,
-      completedAt: state.completedAt,
-      completed: state.completedAt !== null,
-      pendingParticipants,
-      anonymisedParticipants: count(subjectSummary?.anonymisedParticipants),
-      sharedIdentities: count(subjectSummary?.sharedIdentities),
-      immutableAuditRecords: count(state.immutableAuditRecords),
-      sharedIdentityAuditLinks: count(subjectSummary?.sharedIdentityAuditLinks),
-      retainedProgrammeRecords: count(state.retainedProgrammeRecords),
-      repositoryProvider: state.repositoryProvider,
-      externalProviderErasureRequired:
-        completedMetadata?.externalProviderErasureRequired ??
-        (state.repositoryProvider === "airtable" ||
-          count(state.externalIntegrationConnections) > 0 ||
-          count(state.externalDeliveryRecords) > 0),
-      unscopedStoresNotAutomaticallyRedacted:
-        completedMetadata?.unscopedStoresNotAutomaticallyRedacted ?? [
-          "webhook_receipts",
-          "abuse_rate_limits",
-        ],
-      blockers: state.completedAt === null ? blockers : [],
-      integrityViolations,
-      canRun:
-        state.completedAt === null &&
-        blockers.length === 0 &&
-        integrityViolations.length === 0,
-    };
+    )
+      .bind(viewer.eventId)
+      .first<{
+        anonymisedParticipants: number;
+        sharedIdentities: number;
+        sharedIdentityAuditLinks: number;
+      }>(),
+  ]);
+  if (!state) {
+    throw new ParticipantRetentionAccessError();
   }
+  if (context.projectionDepth === 0)
+    await context.airtable.assertReadable(viewer);
+  const completedMetadata = parseCompletionMetadata(state.completionMetadata);
+  const now = Math.floor(Date.now() / 1_000);
+  const blockers: string[] = [];
+  if (state.holdAt !== null)
+    blockers.push("The event retention hold is active.");
+  if (state.eligibleAt > now)
+    blockers.push("The configured event retention period has not elapsed.");
+  if (count(state.publishedForms) > 0)
+    blockers.push(
+      `${count(state.publishedForms)} public form${count(state.publishedForms) === 1 ? " is" : "s are"} still published. Close or archive every public form first.`,
+    );
+  if (count(state.featuredSpeakerReferences) > 0)
+    blockers.push(
+      `${count(state.featuredSpeakerReferences)} featured speaker${count(state.featuredSpeakerReferences) === 1 ? " remains" : "s remain"} on the published event site. Remove ${count(state.featuredSpeakerReferences) === 1 ? "that speaker" : "those speakers"} before anonymising participant data.`,
+    );
+  if (count(state.pendingFiles) > 0)
+    blockers.push(
+      `${count(state.pendingFiles)} private file asset${count(state.pendingFiles) === 1 ? " must" : "s must"} be permanently erased first.`,
+    );
+  const activeWork =
+    count(state.activeOperations) +
+    count(state.activeCommunications) +
+    count(state.activeCalendarAttempts) +
+    count(state.activeIntegrationRuns) +
+    count(state.activeWebhookDeliveries);
+  if (activeWork > 0)
+    blockers.push(
+      `${activeWork} provider or background operation${activeWork === 1 ? " is" : "s are"} actively running. Wait for a terminal result before anonymising.`,
+    );
+  if (count(state.activeCalendarInvitations) > 0)
+    blockers.push(
+      `${count(state.activeCalendarInvitations)} direct calendar invitation${count(state.activeCalendarInvitations) === 1 ? " requires" : "s require"} cancellation and provider reconciliation first.`,
+    );
+  const integrityViolations: string[] = [];
+  if (state.completedAt !== null && state.completionMetadata === null)
+    integrityViolations.push(
+      "The completion tombstone exists without its immutable completion audit.",
+    );
+  if (state.completedAt === null && state.completionMetadata !== null)
+    integrityViolations.push(
+      "The immutable completion audit exists without the event completion tombstone.",
+    );
+  if (state.completedAt !== null && pendingParticipants > 0)
+    integrityViolations.push(
+      `${pendingParticipants} non-pseudonymous participant link${pendingParticipants === 1 ? " exists" : "s exist"} after completion.`,
+    );
+  if (state.completedAt !== null)
+    integrityViolations.push(...(await completionIntegrity(context, viewer)));
+  if (state.completedAt !== null && blockers.length > 0)
+    integrityViolations.push(...blockers);
+  return {
+    name: state.name,
+    retentionMonths: count(state.retentionMonths),
+    eligibleAt: count(state.eligibleAt),
+    eligible: state.eligibleAt <= now,
+    holdAt: state.holdAt,
+    completedAt: state.completedAt,
+    completed: state.completedAt !== null,
+    pendingParticipants,
+    anonymisedParticipants: count(subjectSummary?.anonymisedParticipants),
+    sharedIdentities: count(subjectSummary?.sharedIdentities),
+    immutableAuditRecords: count(state.immutableAuditRecords),
+    sharedIdentityAuditLinks: count(subjectSummary?.sharedIdentityAuditLinks),
+    retainedProgrammeRecords: count(state.retainedProgrammeRecords),
+    repositoryProvider: state.repositoryProvider,
+    externalProviderErasureRequired:
+      completedMetadata?.externalProviderErasureRequired ??
+      (state.repositoryProvider === "airtable" ||
+        count(state.externalIntegrationConnections) > 0 ||
+        count(state.externalDeliveryRecords) > 0),
+    unscopedStoresNotAutomaticallyRedacted:
+      completedMetadata?.unscopedStoresNotAutomaticallyRedacted ?? [
+        "webhook_receipts",
+        "abuse_rate_limits",
+      ],
+    blockers: state.completedAt === null ? blockers : [],
+    integrityViolations,
+    canRun:
+      state.completedAt === null &&
+      blockers.length === 0 &&
+      integrityViolations.length === 0,
+  };
+}
 
-  protected async buildMappings(
-    viewer: Viewer,
-    operationId: string,
-    candidates: ParticipantCandidate[],
-  ): Promise<InternalMapping[]> {
-    const mappings: InternalMapping[] = [];
-    for (const candidate of candidates) {
-      const digest = await sha256Hex(
-        `program-cue-participant-retention-v1:${viewer.eventId}:${candidate.id}`,
-      );
-      const classification = await this.classifyCandidate(viewer, candidate);
-      const pseudonymToken = crypto.randomUUID();
-      const retiredToken = crypto.randomUUID();
-      mappings.push({
-        ...candidate,
-        pseudonymId: `${RETAINED_PERSON_PREFIX}${pseudonymToken}`,
-        pseudonymEmail: `retained-${pseudonymToken}@privacy.invalid`,
-        retiredEmail: `retired-account-${retiredToken}@privacy.invalid`,
-        subjectAuditId: `participant-retention-subject:${viewer.eventId}:${digest}`,
-        ...classification,
-        eventId: viewer.eventId,
-        organisationId: viewer.organisationId,
-        operationId,
-      });
-    }
-    return mappings;
+export async function buildMappings(
+  context: ParticipantRetentionContext,
+  viewer: Viewer,
+  operationId: string,
+  candidates: ParticipantCandidate[],
+): Promise<InternalMapping[]> {
+  const mappings: InternalMapping[] = [];
+  for (const candidate of candidates) {
+    const digest = await sha256Hex(
+      `program-cue-participant-retention-v1:${viewer.eventId}:${candidate.id}`,
+    );
+    const classification = await classifyCandidate(context, viewer, candidate);
+    const pseudonymToken = crypto.randomUUID();
+    const retiredToken = crypto.randomUUID();
+    mappings.push({
+      ...candidate,
+      pseudonymId: `${RETAINED_PERSON_PREFIX}${pseudonymToken}`,
+      pseudonymEmail: `retained-${pseudonymToken}@privacy.invalid`,
+      retiredEmail: `retired-account-${retiredToken}@privacy.invalid`,
+      subjectAuditId: `participant-retention-subject:${viewer.eventId}:${digest}`,
+      ...classification,
+      eventId: viewer.eventId,
+      organisationId: viewer.organisationId,
+      operationId,
+    });
   }
+  return mappings;
 }

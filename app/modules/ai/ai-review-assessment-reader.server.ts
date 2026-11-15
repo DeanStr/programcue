@@ -10,7 +10,9 @@ import {
 import { AiReviewAssessmentStateError } from "./ai-review-assessment-errors";
 import {
   type AiReviewAssessmentRow,
+  assertAssessmentAdministrator,
   assessmentFromRow,
+  epochSeconds,
   type ProviderKey,
   providerLabels,
 } from "./ai-review-assessment-support.server";
@@ -55,22 +57,6 @@ function assertAssessmentReader(viewer: Viewer) {
       status: 403,
     });
   }
-}
-
-function assertAssessmentAdministrator(viewer: Viewer) {
-  if (viewer.role !== "owner" && viewer.role !== "administrator") {
-    throw new Response("AI review assessment changes are not authorised.", {
-      status: 403,
-    });
-  }
-}
-
-function epochSeconds(value: Date) {
-  const epoch = Math.floor(value.getTime() / 1_000);
-  if (!Number.isFinite(epoch)) {
-    throw new Error("AI assessment time source returned an invalid date.");
-  }
-  return epoch;
 }
 
 export class AiReviewAssessmentReader {

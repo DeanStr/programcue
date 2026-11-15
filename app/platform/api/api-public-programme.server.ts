@@ -14,6 +14,9 @@ import {
 } from "~/modules/programme/public-programme-service.server";
 import { PublishedHeadshotService } from "~/modules/programme/published-headshot-service.server";
 import { ensureDemoProgramme } from "~/platform/demo/seed.server";
+import { requestCarriesEvaluationSessionCookie } from "~/platform/evaluation/evaluation-session.server";
+import { requireSourceRevision } from "~/platform/observability/source-revision.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { ApiError } from "./api.server";
 import {
   decodePublicCursor,
@@ -69,16 +72,6 @@ function invalidPublicCursor(): never {
     "INVALID_CURSOR",
     "cursor is invalid or no longer supported",
   );
-}
-
-async function sha256Hex(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 async function publishedPageDescriptor(
@@ -620,36 +613,46 @@ export function requirePublishedProgramme<T>(programme: T | null): T {
 
 async function publicResourceRevision(
   request: Request,
+  buildRevision: string,
   contentRevision: string,
 ) {
   const url = new URL(request.url);
   url.searchParams.sort();
   const resource = `${url.pathname}${url.search}`;
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`${resource}\n${contentRevision}`),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(`${buildRevision}\n${resource}\n${contentRevision}`);
 }
 
+/**
+ * Published representations are shared-cacheable only when nothing in the
+ * response depends on the requester. The root document renders the selected
+ * evaluation persona, so a request carrying an evaluation session is private.
+ * The ETag also names the deployed build: cached HTML references hashed assets
+ * that a later deploy removes, so it must not revalidate across deploys.
+ */
 export async function publishedProgrammeCacheHeaders(
   request: Request,
+  env: { APP_ENV?: unknown; SOURCE_REVISION?: unknown },
   programme: Pick<PublishedProgramme, "contentRevision">,
   representationRevision = "",
   cachePolicy: "publication" | "live" = "publication",
 ) {
+  const etag = `"program-cue-publication-${await publicResourceRevision(request, requireSourceRevision(env), `${programme.contentRevision}\n${representationRevision}`)}"`;
+  if (requestCarriesEvaluationSessionCookie(request)) {
+    return { "cache-control": "private, no-store", etag } as const;
+  }
   return {
     "cache-control":
       cachePolicy === "live"
         ? "public, max-age=0, s-maxage=0, must-revalidate"
         : "public, max-age=0, s-maxage=300, stale-while-revalidate=60, must-revalidate",
-    etag: `"program-cue-publication-${await publicResourceRevision(request, `${programme.contentRevision}\n${representationRevision}`)}"`,
+    etag,
   } as const;
 }
 
 export function publishedProgrammeNotModified(request: Request, etag: string) {
+  // A browser may hold an anonymous copy from before an evaluator selected a
+  // persona; revalidating it would hide the personalised banner.
+  if (requestCarriesEvaluationSessionCookie(request)) return false;
   const candidate = request.headers.get("if-none-match");
   if (!candidate) return false;
   return (

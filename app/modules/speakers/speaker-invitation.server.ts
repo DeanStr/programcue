@@ -4,9 +4,9 @@ import {
   acceptedSpeakerInvitationReadiness,
   magicLink,
   randomToken,
-  sha256Base64Url,
 } from "~/modules/evaluations/accepted-speaker-invitation-plan.server";
 import { requireRuntimeMode } from "~/platform/runtime-environment.server";
+import { sha256Base64Url } from "~/platform/security/sha256";
 
 export type SpeakerInvitationDelivery =
   | "not_required"
@@ -615,15 +615,14 @@ export async function unavailableDirectSessionSpeakerEmails(input: {
 }) {
   if (!input.emails.length) return [];
   const emails = [...new Set(input.emails.map((email) => email.toLowerCase()))];
-  const placeholders = emails.map(() => "?").join(",");
   const rows = await input.env.DB.prepare(
     `SELECT lower(person.email) AS email
        FROM people person
-      WHERE lower(person.email) IN (${placeholders})
+      WHERE person.email IN (SELECT value FROM json_each(?))
         AND NOT ${directSessionSpeakerRelationshipSql}`,
   )
     .bind(
-      ...emails,
+      JSON.stringify(emails),
       ...directSessionSpeakerRelationshipBindings(
         input.organisationId,
         input.eventId,

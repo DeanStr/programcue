@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { emailDeliveryIssue } from "~/modules/communications/email-deliverability";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Base64Url } from "~/platform/security/sha256";
 import {
   type AcceptedEvent,
   type AcceptedSpeakerInvitationMessage,
@@ -8,7 +9,6 @@ import {
   acceptedSpeakerInvitationReadiness,
   deterministicResendToken,
   magicLink,
-  sha256Base64Url,
 } from "./accepted-speaker-invitation-plan.server";
 import {
   EvaluationDecisionAuthorityError,

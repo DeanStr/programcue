@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { safeDownloadName } from "~/modules/files/file-policy";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { ContentManagementStateError } from "./content-management-errors";
 import {
   contentZipConfirmSchema,
@@ -375,13 +376,7 @@ export class ContentArchiveService {
       viewer,
       rawInput,
     );
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(`${input.groupBy}:${input.manifest}`),
-    );
-    const digestHex = Array.from(new Uint8Array(digest), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
+    const digestHex = await sha256Hex(`${input.groupBy}:${input.manifest}`);
     const idempotencyKey = `content-zip:${input.groupBy}:${digestHex}`;
     const scope = {
       eventId: viewer.eventId,

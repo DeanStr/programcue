@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parsePersistedJson } from "~/lib/json";
 import { requireValue } from "~/lib/required-value";
 import { ApiError, type ApiPrincipal } from "./api.server";
 import {
@@ -109,15 +110,6 @@ export function parseIntegrationQuery(
     querySchemas[resource] as unknown as z.ZodType<IntegrationQuery>,
     `The integration ${resource} query parameters are invalid`,
   );
-}
-
-function parseJson(value: unknown, label: string) {
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    throw new Error(`${label} contains invalid persisted JSON.`);
-  }
 }
 
 function conditions(
@@ -311,27 +303,27 @@ export class ApiIntegrationService {
         result[field] = isoTimestamp(result[field] as number | null);
     }
     if (resource === "connections") {
-      result.configuration = parseJson(
+      result.configuration = parsePersistedJson(
         result.configurationJson,
         `Integration connection ${String(result.id)} configuration`,
       );
       result.hasCredentials = Boolean(result.hasCredentials);
       delete result.configurationJson;
     } else if (resource === "mappings") {
-      result.metadata = parseJson(
+      result.metadata = parsePersistedJson(
         result.metadataJson,
         `Integration mapping ${String(result.id)} metadata`,
       );
       delete result.metadataJson;
     } else if (resource === "runs") {
-      result.summary = parseJson(
+      result.summary = parsePersistedJson(
         result.summaryJson,
         `Integration run ${String(result.id)} summary`,
       );
       result.dryRun = Boolean(result.dryRun);
       delete result.summaryJson;
     } else {
-      result.diff = parseJson(
+      result.diff = parsePersistedJson(
         result.diffJson,
         `Integration run item ${String(result.id)} diff`,
       );

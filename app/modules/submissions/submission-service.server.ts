@@ -1,322 +1,260 @@
-import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
-import { AcceptedCoSpeakerWorkflows } from "./submission-accepted-co-speaker-workflows.server";
-import { SubmissionAdministrationWorkflows } from "./submission-administration-workflows.server";
-import { SubmissionApplicantWorkflows } from "./submission-applicant-workflows.server";
-import { SubmissionCoSpeakerWorkflows } from "./submission-co-speaker-workflows.server";
-import { SubmissionFormWorkflows } from "./submission-form-workflows.server";
-import { SubmissionServiceFoundation } from "./submission-service-foundation.server";
-import { SubmissionSubmittedRevisionWorkflows } from "./submission-submitted-revision-workflows.server";
+import type { ContextArguments } from "~/lib/context-arguments";
+import type { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
+import {
+  inviteAcceptedCoSpeaker,
+  recoverAcceptedCoSpeakerInvitation,
+} from "./submission-accepted-co-speaker-workflows.server";
+import {
+  getAdminSubmission,
+  getAdminSubmissionQueueContext,
+  listAdminSubmissionPage,
+  listAdminSubmissions,
+} from "./submission-administration-queries.server";
+import {
+  authorizeApplicantMultipartUpload,
+  authorizeApplicantProfileImport,
+  createDraft,
+  discardDraft,
+  getApplicantPortal,
+  saveDraft,
+  startAnonymousDraft,
+  submitDraft,
+  submitDraftForParticipantApi,
+  withdrawSubmission,
+  withdrawSubmissionForParticipantApi,
+} from "./submission-applicant-workflows.server";
+import {
+  claimCoSpeaker,
+  claimCoSpeakerToken,
+  getCoSpeakerClaim,
+  resendCoSpeakerInvitation,
+  updateClaimedCoSpeakerProfile,
+  updateClaimedSpeakerProfile,
+} from "./submission-co-speaker-workflows.server";
+import {
+  createDirectSession,
+  createDirectSessionForApi,
+} from "./submission-direct-session-commands.server";
+import { synchronizeSubmissionFormEventChoices } from "./submission-form-choice-synchronization";
+import { submissionFormWorkspaceToInput } from "./submission-form-choice-synchronization.server";
+import {
+  defaultFormInput,
+  getAdminWorkspace,
+  getDefaultFormInput,
+  getFormEventTimezone,
+  getLatestPublishedFormSlug,
+  listAdminForms,
+  listRoutingTeams,
+  listRoutingTracks,
+  publishForm,
+  saveForm,
+} from "./submission-form-workflows.server";
+import { createManualApplication } from "./submission-manual-application-commands.server";
+import {
+  createSubmissionContext,
+  getApplicantAccessForm,
+  getApplicationEventScope,
+  getConfiguredSessionFormats,
+  getDraftDiscardAccessForm,
+  getPublicForm,
+  requireClaimedCoSpeakerContext,
+  type SubmissionContext,
+} from "./submission-service-foundation.server";
+import { reviseSubmitted } from "./submission-submitted-revision-workflows.server";
 
 export {
   PublicFormUnavailableError,
   type SubmissionApiActor,
 } from "./submission-service-foundation.server";
 
-/** Stable submission façade composed from independent workflow services. */
+/** Stable submission façade over context-first workflow functions. */
 export class SubmissionService {
-  static workspaceToInput(
-    ...args: Parameters<
-      typeof SubmissionAdministrationWorkflows.workspaceToInput
-    >
-  ) {
-    return SubmissionAdministrationWorkflows.workspaceToInput(...args);
-  }
+  static workspaceToInput = submissionFormWorkspaceToInput;
+  static synchronizeFormEventChoices = synchronizeSubmissionFormEventChoices;
 
-  static synchronizeFormEventChoices(
-    ...args: Parameters<
-      typeof SubmissionAdministrationWorkflows.synchronizeFormEventChoices
-    >
-  ) {
-    return SubmissionAdministrationWorkflows.synchronizeFormEventChoices(
-      ...args,
-    );
-  }
-
-  private readonly shared: SubmissionServiceFoundation;
-  private readonly forms: SubmissionFormWorkflows;
-  private readonly coSpeakers: SubmissionCoSpeakerWorkflows;
-  private readonly acceptedCoSpeakers: AcceptedCoSpeakerWorkflows;
-  private readonly applicantWorkflows: SubmissionApplicantWorkflows;
-  private readonly submittedRevisions: SubmissionSubmittedRevisionWorkflows;
-  private readonly administration: SubmissionAdministrationWorkflows;
-  readonly repository: SubmissionServiceFoundation["repository"];
-  readonly applicants: SubmissionServiceFoundation["applicants"];
+  private readonly context: SubmissionContext;
+  readonly repository: SubmissionContext["repository"];
+  readonly applicants: SubmissionContext["applicants"];
 
   constructor(
     env: CloudflareEnvironment,
     dependencies: { airtable?: AirtableProviderBoundary } = {},
   ) {
-    const airtable = dependencies.airtable ?? new AirtableProviderBoundary(env);
-    const collaborators = { airtable };
-    this.shared = new SubmissionServiceFoundation(env, collaborators);
-    this.forms = new SubmissionFormWorkflows(env, collaborators);
-    this.coSpeakers = new SubmissionCoSpeakerWorkflows(env, collaborators);
-    this.acceptedCoSpeakers = new AcceptedCoSpeakerWorkflows(
-      env,
-      collaborators,
-    );
-    this.applicantWorkflows = new SubmissionApplicantWorkflows(
-      env,
-      collaborators,
-    );
-    this.submittedRevisions = new SubmissionSubmittedRevisionWorkflows(
-      env,
-      collaborators,
-    );
-    this.administration = new SubmissionAdministrationWorkflows(
-      env,
-      collaborators,
-    );
-    this.repository = this.shared.repository;
-    this.applicants = this.shared.applicants;
+    this.context = createSubmissionContext(env, dependencies);
+    this.repository = this.context.repository;
+    this.applicants = this.context.applicants;
   }
 
   getApplicationEventScope(
-    ...args: Parameters<SubmissionServiceFoundation["getApplicationEventScope"]>
+    ...args: ContextArguments<typeof getApplicationEventScope>
   ) {
-    return this.shared.getApplicationEventScope(...args);
+    return getApplicationEventScope(this.context, ...args);
   }
   getConfiguredSessionFormats(
-    ...args: Parameters<
-      SubmissionServiceFoundation["getConfiguredSessionFormats"]
-    >
+    ...args: ContextArguments<typeof getConfiguredSessionFormats>
   ) {
-    return this.shared.getConfiguredSessionFormats(...args);
+    return getConfiguredSessionFormats(this.context, ...args);
   }
-  getPublicForm(
-    ...args: Parameters<SubmissionServiceFoundation["getPublicForm"]>
-  ) {
-    return this.shared.getPublicForm(...args);
+  getPublicForm(...args: ContextArguments<typeof getPublicForm>) {
+    return getPublicForm(this.context, ...args);
   }
   getApplicantAccessForm(
-    ...args: Parameters<SubmissionServiceFoundation["getApplicantAccessForm"]>
+    ...args: ContextArguments<typeof getApplicantAccessForm>
   ) {
-    return this.shared.getApplicantAccessForm(...args);
+    return getApplicantAccessForm(this.context, ...args);
   }
   getDraftDiscardAccessForm(
-    ...args: Parameters<
-      SubmissionServiceFoundation["getDraftDiscardAccessForm"]
-    >
+    ...args: ContextArguments<typeof getDraftDiscardAccessForm>
   ) {
-    return this.shared.getDraftDiscardAccessForm(...args);
+    return getDraftDiscardAccessForm(this.context, ...args);
   }
   requireClaimedCoSpeakerContext(
-    ...args: Parameters<
-      SubmissionServiceFoundation["requireClaimedCoSpeakerContext"]
-    >
+    ...args: ContextArguments<typeof requireClaimedCoSpeakerContext>
   ) {
-    return this.shared.requireClaimedCoSpeakerContext(...args);
+    return requireClaimedCoSpeakerContext(this.context, ...args);
   }
 
-  getAdminWorkspace(
-    ...args: Parameters<SubmissionFormWorkflows["getAdminWorkspace"]>
-  ) {
-    return this.forms.getAdminWorkspace(...args);
+  getAdminWorkspace(...args: ContextArguments<typeof getAdminWorkspace>) {
+    return getAdminWorkspace(this.context, ...args);
   }
-  listAdminForms(
-    ...args: Parameters<SubmissionFormWorkflows["listAdminForms"]>
-  ) {
-    return this.forms.listAdminForms(...args);
+  listAdminForms(...args: ContextArguments<typeof listAdminForms>) {
+    return listAdminForms(this.context, ...args);
   }
   getLatestPublishedFormSlug(
-    ...args: Parameters<SubmissionFormWorkflows["getLatestPublishedFormSlug"]>
+    ...args: ContextArguments<typeof getLatestPublishedFormSlug>
   ) {
-    return this.forms.getLatestPublishedFormSlug(...args);
+    return getLatestPublishedFormSlug(this.context, ...args);
   }
-  defaultFormInput(
-    ...args: Parameters<SubmissionFormWorkflows["defaultFormInput"]>
-  ) {
-    return this.forms.defaultFormInput(...args);
+  defaultFormInput(...args: Parameters<typeof defaultFormInput>) {
+    return defaultFormInput(...args);
   }
-  getFormEventTimezone(
-    ...args: Parameters<SubmissionFormWorkflows["getFormEventTimezone"]>
-  ) {
-    return this.forms.getFormEventTimezone(...args);
+  getFormEventTimezone(...args: ContextArguments<typeof getFormEventTimezone>) {
+    return getFormEventTimezone(this.context, ...args);
   }
 
-  getDefaultFormInput(
-    ...args: Parameters<SubmissionFormWorkflows["getDefaultFormInput"]>
-  ) {
-    return this.forms.getDefaultFormInput(...args);
+  getDefaultFormInput(...args: ContextArguments<typeof getDefaultFormInput>) {
+    return getDefaultFormInput(this.context, ...args);
   }
-  saveForm(...args: Parameters<SubmissionFormWorkflows["saveForm"]>) {
-    return this.forms.saveForm(...args);
+  saveForm(...args: ContextArguments<typeof saveForm>) {
+    return saveForm(this.context, ...args);
   }
-  publishForm(...args: Parameters<SubmissionFormWorkflows["publishForm"]>) {
-    return this.forms.publishForm(...args);
+  publishForm(...args: ContextArguments<typeof publishForm>) {
+    return publishForm(this.context, ...args);
   }
-  listRoutingTeams(
-    ...args: Parameters<SubmissionFormWorkflows["listRoutingTeams"]>
-  ) {
-    return this.forms.listRoutingTeams(...args);
+  listRoutingTeams(...args: ContextArguments<typeof listRoutingTeams>) {
+    return listRoutingTeams(this.context, ...args);
   }
-  listRoutingTracks(
-    ...args: Parameters<SubmissionFormWorkflows["listRoutingTracks"]>
-  ) {
-    return this.forms.listRoutingTracks(...args);
+  listRoutingTracks(...args: ContextArguments<typeof listRoutingTracks>) {
+    return listRoutingTracks(this.context, ...args);
   }
 
   inviteAcceptedCoSpeaker(
-    ...args: Parameters<AcceptedCoSpeakerWorkflows["inviteAcceptedCoSpeaker"]>
+    ...args: ContextArguments<typeof inviteAcceptedCoSpeaker>
   ) {
-    return this.acceptedCoSpeakers.inviteAcceptedCoSpeaker(...args);
+    return inviteAcceptedCoSpeaker(this.context, ...args);
   }
   recoverAcceptedCoSpeakerInvitation(
-    ...args: Parameters<
-      AcceptedCoSpeakerWorkflows["recoverAcceptedCoSpeakerInvitation"]
-    >
+    ...args: ContextArguments<typeof recoverAcceptedCoSpeakerInvitation>
   ) {
-    return this.acceptedCoSpeakers.recoverAcceptedCoSpeakerInvitation(...args);
+    return recoverAcceptedCoSpeakerInvitation(this.context, ...args);
   }
   updateClaimedSpeakerProfile(
-    ...args: Parameters<
-      SubmissionCoSpeakerWorkflows["updateClaimedSpeakerProfile"]
-    >
+    ...args: ContextArguments<typeof updateClaimedSpeakerProfile>
   ) {
-    return this.coSpeakers.updateClaimedSpeakerProfile(...args);
+    return updateClaimedSpeakerProfile(this.context, ...args);
   }
   updateClaimedCoSpeakerProfile(
-    ...args: Parameters<
-      SubmissionCoSpeakerWorkflows["updateClaimedCoSpeakerProfile"]
-    >
+    ...args: ContextArguments<typeof updateClaimedCoSpeakerProfile>
   ) {
-    return this.coSpeakers.updateClaimedCoSpeakerProfile(...args);
+    return updateClaimedCoSpeakerProfile(this.context, ...args);
   }
-  claimCoSpeaker(
-    ...args: Parameters<SubmissionCoSpeakerWorkflows["claimCoSpeaker"]>
-  ) {
-    return this.coSpeakers.claimCoSpeaker(...args);
+  claimCoSpeaker(...args: ContextArguments<typeof claimCoSpeaker>) {
+    return claimCoSpeaker(this.context, ...args);
   }
-  getCoSpeakerClaim(
-    ...args: Parameters<SubmissionCoSpeakerWorkflows["getCoSpeakerClaim"]>
-  ) {
-    return this.coSpeakers.getCoSpeakerClaim(...args);
+  getCoSpeakerClaim(...args: ContextArguments<typeof getCoSpeakerClaim>) {
+    return getCoSpeakerClaim(this.context, ...args);
   }
-  claimCoSpeakerToken(
-    ...args: Parameters<SubmissionCoSpeakerWorkflows["claimCoSpeakerToken"]>
-  ) {
-    return this.coSpeakers.claimCoSpeakerToken(...args);
+  claimCoSpeakerToken(...args: ContextArguments<typeof claimCoSpeakerToken>) {
+    return claimCoSpeakerToken(this.context, ...args);
   }
   resendCoSpeakerInvitation(
-    ...args: Parameters<
-      SubmissionCoSpeakerWorkflows["resendCoSpeakerInvitation"]
-    >
+    ...args: ContextArguments<typeof resendCoSpeakerInvitation>
   ) {
-    return this.coSpeakers.resendCoSpeakerInvitation(...args);
+    return resendCoSpeakerInvitation(this.context, ...args);
   }
 
   authorizeApplicantProfileImport(
-    ...args: Parameters<
-      SubmissionApplicantWorkflows["authorizeApplicantProfileImport"]
-    >
+    ...args: ContextArguments<typeof authorizeApplicantProfileImport>
   ) {
-    return this.applicantWorkflows.authorizeApplicantProfileImport(...args);
+    return authorizeApplicantProfileImport(this.context, ...args);
   }
   authorizeApplicantMultipartUpload(
-    ...args: Parameters<
-      SubmissionApplicantWorkflows["authorizeApplicantMultipartUpload"]
-    >
+    ...args: ContextArguments<typeof authorizeApplicantMultipartUpload>
   ) {
-    return this.applicantWorkflows.authorizeApplicantMultipartUpload(...args);
+    return authorizeApplicantMultipartUpload(this.context, ...args);
   }
-  getApplicantPortal(
-    ...args: Parameters<SubmissionApplicantWorkflows["getApplicantPortal"]>
-  ) {
-    return this.applicantWorkflows.getApplicantPortal(...args);
+  getApplicantPortal(...args: ContextArguments<typeof getApplicantPortal>) {
+    return getApplicantPortal(this.context, ...args);
   }
-  createDraft(
-    ...args: Parameters<SubmissionApplicantWorkflows["createDraft"]>
-  ) {
-    return this.applicantWorkflows.createDraft(...args);
+  createDraft(...args: ContextArguments<typeof createDraft>) {
+    return createDraft(this.context, ...args);
   }
-  startAnonymousDraft(
-    ...args: Parameters<SubmissionApplicantWorkflows["startAnonymousDraft"]>
-  ) {
-    return this.applicantWorkflows.startAnonymousDraft(...args);
+  startAnonymousDraft(...args: ContextArguments<typeof startAnonymousDraft>) {
+    return startAnonymousDraft(this.context, ...args);
   }
-  saveDraft(...args: Parameters<SubmissionApplicantWorkflows["saveDraft"]>) {
-    return this.applicantWorkflows.saveDraft(...args);
+  saveDraft(...args: ContextArguments<typeof saveDraft>) {
+    return saveDraft(this.context, ...args);
   }
-  discardDraft(
-    ...args: Parameters<SubmissionApplicantWorkflows["discardDraft"]>
-  ) {
-    return this.applicantWorkflows.discardDraft(...args);
+  discardDraft(...args: ContextArguments<typeof discardDraft>) {
+    return discardDraft(this.context, ...args);
   }
-  submitDraft(
-    ...args: Parameters<SubmissionApplicantWorkflows["submitDraft"]>
-  ) {
-    return this.applicantWorkflows.submitDraft(...args);
+  submitDraft(...args: ContextArguments<typeof submitDraft>) {
+    return submitDraft(this.context, ...args);
   }
   submitDraftForParticipantApi(
-    ...args: Parameters<
-      SubmissionApplicantWorkflows["submitDraftForParticipantApi"]
-    >
+    ...args: ContextArguments<typeof submitDraftForParticipantApi>
   ) {
-    return this.applicantWorkflows.submitDraftForParticipantApi(...args);
+    return submitDraftForParticipantApi(this.context, ...args);
   }
-  reviseSubmitted(
-    ...args: Parameters<SubmissionSubmittedRevisionWorkflows["reviseSubmitted"]>
-  ) {
-    return this.submittedRevisions.reviseSubmitted(...args);
+  reviseSubmitted(...args: ContextArguments<typeof reviseSubmitted>) {
+    return reviseSubmitted(this.context, ...args);
   }
-  withdrawSubmission(
-    ...args: Parameters<SubmissionApplicantWorkflows["withdrawSubmission"]>
-  ) {
-    return this.applicantWorkflows.withdrawSubmission(...args);
+  withdrawSubmission(...args: ContextArguments<typeof withdrawSubmission>) {
+    return withdrawSubmission(this.context, ...args);
   }
   withdrawSubmissionForParticipantApi(
-    ...args: Parameters<
-      SubmissionApplicantWorkflows["withdrawSubmissionForParticipantApi"]
-    >
+    ...args: ContextArguments<typeof withdrawSubmissionForParticipantApi>
   ) {
-    return this.applicantWorkflows.withdrawSubmissionForParticipantApi(...args);
+    return withdrawSubmissionForParticipantApi(this.context, ...args);
   }
 
-  listAdminSubmissions(
-    ...args: Parameters<
-      SubmissionAdministrationWorkflows["listAdminSubmissions"]
-    >
-  ) {
-    return this.administration.listAdminSubmissions(...args);
+  listAdminSubmissions(...args: ContextArguments<typeof listAdminSubmissions>) {
+    return listAdminSubmissions(this.context, ...args);
   }
   listAdminSubmissionPage(
-    ...args: Parameters<
-      SubmissionAdministrationWorkflows["listAdminSubmissionPage"]
-    >
+    ...args: ContextArguments<typeof listAdminSubmissionPage>
   ) {
-    return this.administration.listAdminSubmissionPage(...args);
+    return listAdminSubmissionPage(this.context, ...args);
   }
   getAdminSubmissionQueueContext(
-    ...args: Parameters<
-      SubmissionAdministrationWorkflows["getAdminSubmissionQueueContext"]
-    >
+    ...args: ContextArguments<typeof getAdminSubmissionQueueContext>
   ) {
-    return this.administration.getAdminSubmissionQueueContext(...args);
+    return getAdminSubmissionQueueContext(this.context, ...args);
   }
-  getAdminSubmission(
-    ...args: Parameters<SubmissionAdministrationWorkflows["getAdminSubmission"]>
-  ) {
-    return this.administration.getAdminSubmission(...args);
+  getAdminSubmission(...args: ContextArguments<typeof getAdminSubmission>) {
+    return getAdminSubmission(this.context, ...args);
   }
-  createDirectSession(
-    ...args: Parameters<
-      SubmissionAdministrationWorkflows["createDirectSession"]
-    >
-  ) {
-    return this.administration.createDirectSession(...args);
+  createDirectSession(...args: ContextArguments<typeof createDirectSession>) {
+    return createDirectSession(this.context, ...args);
   }
   createDirectSessionForApi(
-    ...args: Parameters<
-      SubmissionAdministrationWorkflows["createDirectSessionForApi"]
-    >
+    ...args: ContextArguments<typeof createDirectSessionForApi>
   ) {
-    return this.administration.createDirectSessionForApi(...args);
+    return createDirectSessionForApi(this.context, ...args);
   }
   createManualApplication(
-    ...args: Parameters<
-      SubmissionAdministrationWorkflows["createManualApplication"]
-    >
+    ...args: ContextArguments<typeof createManualApplication>
   ) {
-    return this.administration.createManualApplication(...args);
+    return createManualApplication(this.context, ...args);
   }
 }

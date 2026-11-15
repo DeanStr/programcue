@@ -5,6 +5,7 @@ import {
   apiSuccess,
   correlationId,
   readJson,
+  requireSameOrigin,
 } from "~/platform/api/api.server";
 import { requireEventRole } from "~/platform/auth/authorize.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
@@ -25,16 +26,6 @@ const retryItemSchema = z
   })
   .strict();
 const operationIdSchema = z.string().trim().min(1).max(200);
-
-function requireSameOrigin(request: Request) {
-  if (request.headers.get("origin") !== new URL(request.url).origin) {
-    throw new ApiError(
-      403,
-      "SAME_ORIGIN_REQUIRED",
-      "Operation commands require an exact same-origin request",
-    );
-  }
-}
 
 function operationApiError(error: unknown) {
   if (error instanceof ZodError) {
@@ -78,7 +69,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
         "Operation commands require POST",
       );
     }
-    requireSameOrigin(request);
+    requireSameOrigin(
+      request,
+      "Operation commands require an exact same-origin request",
+    );
     if (!params.eventId) {
       throw new ApiError(404, "EVENT_NOT_FOUND", "Event not found");
     }

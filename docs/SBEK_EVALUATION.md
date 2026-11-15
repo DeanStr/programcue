@@ -71,6 +71,11 @@ Temporarily install these additional reset secrets before seeding:
 - `EVALUATOR_SHOWCASE_SPEAKER_EMAIL`: Priya Shah's routeable showcase email
   address for email-based calendar invitations.
 
+Evaluation sessions email only those six addresses. To let a human evaluator
+receive mail at another inbox, also set the optional
+`EVALUATION_CONTROLLED_RECIPIENTS` secret to at most 20 comma-separated exact
+addresses; any other recipient is excluded from previews or fails explicitly.
+
 The six addresses must be distinct, must not use reserved domains and must be
 controlled by the evaluation operator. Alex and Priya Shah are populated
 showcase identities rather than SBEK aliases; their addresses allow publishing

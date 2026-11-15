@@ -2,9 +2,9 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_EVENT_BRAND_ACCENT } from "~/lib/brand";
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { ResourceService } from "~/modules/resources/resource-service.server";
 import { ScheduleService } from "~/modules/schedule/schedule-service.server";
-import { eventLocalTimeEpoch } from "~/modules/schedule/schedule-time";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { OperationService } from "~/platform/operations/operation-service.server";
 import { ParticipantApplicationSummaryService } from "./participant-application-summary.server";

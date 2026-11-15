@@ -25,7 +25,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
       "schedule",
     );
     const headers = {
-      ...(await publishedProgrammeCacheHeaders(request, page)),
+      ...(await publishedProgrammeCacheHeaders(request, env, page)),
       "access-control-allow-origin": "*",
     };
     if (publishedProgrammeNotModified(request, headers.etag)) {

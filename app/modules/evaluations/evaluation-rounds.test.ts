@@ -1368,6 +1368,146 @@ describe("evaluation vertical slice", () => {
       });
     });
 
+    it("assigns and advances a 30-submission shortlist within D1's bound-parameter limit", async () => {
+      await resetEvaluationFixture();
+      const service = new EvaluationService(
+        env as unknown as CloudflareEnvironment,
+      );
+      const submissionIds = Array.from(
+        { length: 30 },
+        (_, index) => `eval-scale-submission-${index}`,
+      );
+      try {
+        await env.DB.batch(
+          submissionIds.map((submissionId, index) =>
+            env.DB.prepare(
+              `INSERT INTO submissions (
+                 id, event_id, form_version_id, submitter_person_id,
+                 submitter_email, public_reference, title, category, format,
+                 status, answers_json, submitted_snapshot_json, revision,
+                 submitted_at, created_at, updated_at
+               ) VALUES (
+                 ?, ?, 'eval-test-form-v1', 'person-demo-submitter',
+                 'alex.submitter@example.com', ?, ?, 'Operations',
+                 'Presentation', 'submitted', '{}', ?, 1,
+                 unixepoch(), unixepoch(), unixepoch()
+               )`,
+            ).bind(
+              submissionId,
+              admin.eventId,
+              `SUB-EVAL-SCALE-${index}`,
+              `Scale proposal ${index}`,
+              submittedSnapshot(),
+            ),
+          ),
+        );
+        const planId = await service.savePlan(admin, {
+          revision: 0,
+          name: "Scale advance plan",
+          status: "active",
+          rounds: [
+            {
+              id: "eval-scale-round-one",
+              name: "Initial review",
+              anonymous: false,
+              recommendationChoices: defaultRecommendationChoices(),
+              criteria,
+            },
+          ],
+        });
+        const nextRoundId = await service.addNextRound(admin, {
+          planId,
+          planRevision: 1,
+          name: "Final review",
+          opensAt: null,
+          closesAt: null,
+          dueAt: null,
+          cloneRoundId: "eval-scale-round-one",
+        });
+        await addRoundReviewer("eval-scale-round-one");
+        await addRoundReviewer(nextRoundId);
+
+        await service.assign(admin, {
+          roundId: "eval-scale-round-one",
+          targetType: "submission",
+          targetIds: submissionIds,
+          evaluatorPersonIds: [evaluator.personId],
+        });
+        const assignments = await env.DB.prepare(
+          `SELECT id FROM evaluator_assignments
+            WHERE event_id = ? AND round_id = 'eval-scale-round-one'
+            ORDER BY submission_id`,
+        )
+          .bind(admin.eventId)
+          .all<{ id: string }>();
+        expect(assignments.results).toHaveLength(submissionIds.length);
+        const reviewerCriteria = (
+          await service.getReviewerWorkspace(
+            evaluator,
+            assignments.results[0].id,
+          )
+        ).criteria;
+        for (const assignment of assignments.results) {
+          await service.saveReview(
+            evaluator,
+            {
+              assignmentId: assignment.id,
+              revision: 0,
+              scores: Object.fromEntries(
+                reviewerCriteria.map((criterion) => [criterion.id, 4]),
+              ),
+              recommendation: "accept",
+              confidence: 4,
+              submitterFeedback: "Shortlisted.",
+              privateNotes: "Advance with the shortlist.",
+              conflictAffirmed: true,
+              intent: "submit",
+            },
+            "participant_ui",
+          );
+        }
+
+        await expect(
+          service.advanceRound(admin, {
+            fromRoundId: "eval-scale-round-one",
+            fromRoundRevision: 1,
+            toRoundId: nextRoundId,
+            toRoundRevision: 1,
+            submissionIds,
+            evaluatorPersonIds: [evaluator.personId],
+            teamId: null,
+            confirmed: true,
+          }),
+        ).resolves.toMatchObject({
+          advancedSubmissionCount: submissionIds.length,
+          assignmentCount: submissionIds.length,
+        });
+        expect(
+          await env.DB.prepare(
+            `SELECT
+               (SELECT COUNT(*) FROM evaluator_assignments
+                 WHERE event_id = ?1 AND round_id = ?2
+                   AND status = 'assigned') AS nextAssignedCount,
+               (SELECT COUNT(*) FROM submissions
+                 WHERE event_id = ?1 AND id LIKE 'eval-scale-submission-%'
+                   AND status = 'assigned') AS assignedSubmissionCount`,
+          )
+            .bind(admin.eventId, nextRoundId)
+            .first(),
+        ).toEqual({
+          nextAssignedCount: submissionIds.length,
+          assignedSubmissionCount: submissionIds.length,
+        });
+      } finally {
+        await env.DB.prepare(
+          `DELETE FROM submissions
+            WHERE event_id = ? AND id LIKE 'eval-scale-submission-%'`,
+        )
+          .bind(admin.eventId)
+          .run();
+      }
+    });
+
     it("supports mixed rubric inputs, confirmed moderation and explicit review reopening", async () => {
       await resetEvaluationFixture();
       const service = new EvaluationService(

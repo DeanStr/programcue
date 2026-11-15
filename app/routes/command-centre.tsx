@@ -11,6 +11,11 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
 import { Link, useFetcher, useRevalidator } from "react-router";
+import {
+  ContextualAiResultPanel,
+  ProposalApproval,
+} from "~/components/assistant-result-panel";
+import type { ReminderDeliveryOptions } from "~/components/contextual-ai-actions";
 import { Button, ButtonLink } from "~/components/ui/button";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { EventDateTime } from "~/components/ui/event-date-time";
@@ -23,11 +28,6 @@ import type {
   AiProposalPreview,
   ContextualAiResult,
 } from "~/modules/ai/ai-types";
-import {
-  ContextualAiResultPanel,
-  ProposalApproval,
-} from "~/modules/ai/assistant-result-panel";
-import type { ReminderDeliveryOptions } from "~/modules/ai/contextual-ai-actions";
 import { ensureDemoEvaluationData } from "~/modules/evaluations/demo.server";
 import { groupProgrammeSetupSteps } from "~/modules/readiness/programme-workflow-phases";
 import {

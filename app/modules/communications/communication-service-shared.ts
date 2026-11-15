@@ -1,5 +1,6 @@
+import { isCredentialFreeHttpsUrl } from "~/lib/https-url";
 import { requireValue } from "~/lib/required-value";
-import { isCredentialFreeHttpsUrl } from "~/modules/events/https-url";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   type AudienceType,
   type CommunicationCategory,
@@ -528,13 +529,7 @@ export async function communicationDeliveryIdempotencyKey(
     baseKey,
     recipientAddress.toLocaleLowerCase("en"),
   ]);
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity)),
-  );
-  const fingerprint = Array.from(digest, (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  return `${communicationDeliveryIdempotencyNamespace}${fingerprint}`;
+  return `${communicationDeliveryIdempotencyNamespace}${await sha256Hex(identity)}`;
 }
 
 export async function recipientFingerprint(
@@ -551,19 +546,11 @@ export async function recipientFingerprint(
       ]),
     )
     .sort();
-  const digest = new Uint8Array(
-    await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(
-        JSON.stringify({
-          recipients: identities,
-          ...(authority === undefined ? {} : { authority }),
-        }),
-      ),
-    ),
-  );
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
+  return sha256Hex(
+    JSON.stringify({
+      recipients: identities,
+      ...(authority === undefined ? {} : { authority }),
+    }),
   );
 }
 
@@ -584,12 +571,7 @@ export async function communicationRequestHash(
     scheduledAt: input.scheduledAt ?? null,
     mode: input.mode ?? "send",
   });
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity)),
-  );
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
+  return sha256Hex(identity);
 }
 
 export type ExistingCommunication = {

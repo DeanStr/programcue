@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { loadLatestSchedulePublicationDigest } from "./schedule-publication-digest.server";
 import { buildSchedulePublicationPreview } from "./schedule-publication-preview.server";
 import { ScheduleService } from "./schedule-service.server";
@@ -9,7 +10,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer as viewer,
 } from "./schedule-service-test-fixture";
-import { eventLocalTimeEpoch } from "./schedule-time";
 
 beforeEach(async () => {
   await prepareScheduleServiceTest();

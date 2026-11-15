@@ -17,8 +17,7 @@ import {
   statusPresentation,
 } from "~/components/ui/domain-status-badge";
 import { EmptyState } from "~/components/ui/states";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import {
   type SessionBulkAction,
   SessionBulkService,
@@ -26,20 +25,11 @@ import {
 } from "~/platform/operations/session-bulk-service.server";
 import type { Route } from "./+types/admin-session-bulk";
 
-async function administrator(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  return { env, viewer };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const url = new URL(request.url);
   const operationId = url.searchParams.get("operation") ?? "";
   const service = new SessionBulkService(env);
@@ -71,7 +61,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       headers: { allow: "POST" },
     });
   }
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
   const service = new SessionBulkService(env);

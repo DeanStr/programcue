@@ -3,17 +3,21 @@ import { z } from "zod";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { safeReturnTo } from "~/platform/auth/return-to";
 import { readBoundedResponseJson } from "~/platform/http/read-response";
+import { parseRetryAfterSeconds } from "~/platform/operations/provider-retry";
+import { bytesToBase64Url } from "~/platform/security/bytes";
 import {
   credentialKeyCandidates,
   RotatingCredentialKeyConfigurationError,
   rotatingCredentialKeyring,
 } from "~/platform/security/rotating-credential-key.server";
+import { sha256Base64Url } from "~/platform/security/sha256";
 import {
   type CalendarCredentials,
   type CalendarOAuthCallbackPhase,
   CalendarOAuthUnexpectedError,
   CalendarProviderConfigurationError,
   CalendarProviderRequestError,
+  CalendarProviderTransportError,
   calendarCredentialGeneration,
   decryptCalendarCredentials,
   encryptCalendarCredentials,
@@ -87,15 +91,6 @@ function required(value: string | undefined, name: string) {
   return value.trim();
 }
 
-function bytesBase64Url(value: Uint8Array) {
-  let binary = "";
-  for (const byte of value) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
 function base64UrlBytes(value: string) {
   try {
     const padded = value.replaceAll("-", "+").replaceAll("_", "/");
@@ -137,13 +132,13 @@ async function sealState(
     active.key,
     new TextEncoder().encode(JSON.stringify(payload)),
   );
-  return bytesBase64Url(
+  return bytesToBase64Url(
     new TextEncoder().encode(
       JSON.stringify({
         version: 2,
         keyId: active.id,
-        iv: bytesBase64Url(iv),
-        ciphertext: bytesBase64Url(new Uint8Array(ciphertext)),
+        iv: bytesToBase64Url(iv),
+        ciphertext: bytesToBase64Url(new Uint8Array(ciphertext)),
       }),
     ),
   );
@@ -205,26 +200,14 @@ async function stableCalendarConnectionId(
   provider: DirectCalendarProviderName,
   accountReference: string,
 ) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(
-      JSON.stringify([
-        "calendar-connection",
-        personId,
-        provider,
-        accountReference,
-      ]),
-    ),
-  );
-  return `calendar-${bytesBase64Url(new Uint8Array(digest))}`;
-}
-
-async function pkceChallenge(verifier: string) {
-  return bytesBase64Url(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
-    ),
-  );
+  return `calendar-${await sha256Base64Url(
+    JSON.stringify([
+      "calendar-connection",
+      personId,
+      provider,
+      accountReference,
+    ]),
+  )}`;
 }
 
 function oauthConfiguration(
@@ -308,6 +291,7 @@ async function parseTokenResponse(provider: string, response: Response) {
       detail.success && detail.data.error_description
         ? detail.data.error_description.slice(0, 500)
         : `${provider} OAuth returned HTTP ${response.status}.`,
+      parseRetryAfterSeconds(response.headers.get("retry-after")),
     );
   }
   const parsed = tokenResponseSchema.safeParse(body);
@@ -398,8 +382,10 @@ export class CalendarOAuthService {
         "Calendar OAuth return path must be a safe local application path.",
       );
     const configuration = oauthConfiguration(this.oauthEnv, provider);
-    const verifier = bytesBase64Url(crypto.getRandomValues(new Uint8Array(48)));
-    const nonce = bytesBase64Url(crypto.getRandomValues(new Uint8Array(24)));
+    const verifier = bytesToBase64Url(
+      crypto.getRandomValues(new Uint8Array(48)),
+    );
+    const nonce = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(24)));
     const expiresAt = Math.floor(Date.now() / 1_000) + 10 * 60;
     const state = await sealState(
       {
@@ -422,7 +408,7 @@ export class CalendarOAuthService {
       response_type: "code",
       scope: configuration.scope,
       state,
-      code_challenge: await pkceChallenge(verifier),
+      code_challenge: await sha256Base64Url(verifier),
       code_challenge_method: "S256",
       ...(provider === "google"
         ? { access_type: "offline", prompt: "consent" }
@@ -629,11 +615,30 @@ export class CalendarOAuthService {
     return state;
   }
 
+  /**
+   * Refreshes an expiring access token. Concurrent Queue syncs for one person
+   * may race here: the loser of the credential compare-and-set re-reads the
+   * connection once and uses the winner's fresh token instead of failing.
+   */
   async refreshConnection(
     viewer: Pick<Viewer, "organisationId" | "eventId" | "personId">,
     connectionId: string,
     minimumLifetimeSeconds = 300,
-  ) {
+  ): Promise<{ refreshed: boolean; expiresAt: number }> {
+    return this.refreshConnectionAttempt(
+      viewer,
+      connectionId,
+      minimumLifetimeSeconds,
+      true,
+    );
+  }
+
+  private async refreshConnectionAttempt(
+    viewer: Pick<Viewer, "organisationId" | "eventId" | "personId">,
+    connectionId: string,
+    minimumLifetimeSeconds: number,
+    retryOnConflict: boolean,
+  ): Promise<{ refreshed: boolean; expiresAt: number }> {
     const connection = await this.env.DB.prepare(
       `SELECT cc.id, cc.provider, cc.encrypted_credentials AS encryptedCredentials,
               cc.expires_at AS expiresAt, cc.status
@@ -731,6 +736,9 @@ export class CalendarOAuthService {
             client_secret: configuration.clientSecret,
             scope: configuration.scope,
           }),
+        }).catch((error: unknown) => {
+          // A refresh that never got a response is safe to repeat.
+          throw new CalendarProviderTransportError(connection.provider, error);
         }),
       );
     } catch (error) {
@@ -809,6 +817,18 @@ export class CalendarOAuthService {
         new CalendarProviderConfigurationError(
           "Calendar credentials changed while the access token was refreshed.",
         );
+      // Another worker refreshed or replaced these credentials concurrently.
+      // Re-read them once; a fresh token is used as-is, and only a second
+      // conflict is reported.
+      const resolveConflict = () =>
+        retryOnConflict
+          ? this.refreshConnectionAttempt(
+              viewer,
+              connectionId,
+              minimumLifetimeSeconds,
+              false,
+            )
+          : Promise.reject(conflict());
       if (
         !latest?.encryptedCredentials ||
         latest.expiresAt !== connection.expiresAt ||
@@ -816,7 +836,7 @@ export class CalendarOAuthService {
         (await calendarCredentialGeneration(latest.encryptedCredentials)) !==
           credentialGeneration
       )
-        throw conflict();
+        return resolveConflict();
       const recovered = await this.env.DB.prepare(
         `UPDATE calendar_connections
             SET encrypted_credentials = ?, expires_at = ?, status = 'connected',
@@ -837,7 +857,7 @@ export class CalendarOAuthService {
           latest.status,
         )
         .run();
-      if ((recovered.meta.changes ?? 0) !== 1) throw conflict();
+      if ((recovered.meta.changes ?? 0) !== 1) return resolveConflict();
     }
     return { refreshed: true, expiresAt };
   }

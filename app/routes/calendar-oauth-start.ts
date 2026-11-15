@@ -4,6 +4,7 @@ import { z } from "zod";
 import { CalendarOAuthService } from "~/modules/calendars/calendar-oauth.server";
 import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { EVALUATION_CREDENTIALS_UNAVAILABLE_MESSAGE } from "~/platform/evaluation/evaluation-outbound-policy.server";
 
 const providerSchema = z.enum(["google", "microsoft"]);
 const OAUTH_COOKIE = "program_cue_calendar_oauth";
@@ -24,6 +25,15 @@ export async function loader({
     "submitter",
     "speaker",
   ]);
+  // A calendar grant would outlive the shared-code evaluation session, and
+  // provider-sent attendee invitations bypass the evaluation recipient bound.
+  if (viewer.evaluation) {
+    throw new Response(EVALUATION_CREDENTIALS_UNAVAILABLE_MESSAGE, {
+      status: 403,
+      statusText: "Unavailable to evaluation sessions",
+      headers: { "cache-control": "no-store" },
+    });
+  }
   const provider = providerSchema.safeParse(params.provider);
   if (!provider.success)
     throw new Response("Calendar provider was not found.", { status: 404 });

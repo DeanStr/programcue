@@ -20,7 +20,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     const input = parseStrictQuery(request, publicSpeakerQuerySchema);
     const page = await getPublicSpeakerPage(env, params.slug ?? "", input);
     const headers = {
-      ...(await publishedProgrammeCacheHeaders(request, page)),
+      ...(await publishedProgrammeCacheHeaders(request, env, page)),
       "access-control-allow-origin": "*",
     };
     if (publishedProgrammeNotModified(request, headers.etag)) {

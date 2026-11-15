@@ -1,14 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readValidatedReleaseMigrations } from "./migration-manifest.mjs";
 import { resolvePackageExecutable } from "./package-executable.mjs";
 import { validateRemotePublicSiteSchema } from "./validate-remote-public-site-schema.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REMOTE_SCHEMA_TIMEOUT_MS = 60_000;
-export const lastImmutableMigrationName =
-  "0032_event_brand_asset_normalization.sql";
 export const reviewerAiMigrationName = "0036_reviewer_ai_hardening.sql";
 export const publicSiteMigrationName = "0037_public_event_site.sql";
 export const publicSiteRelationshipGuardMigrationName =
@@ -430,26 +428,18 @@ function executeRemoteCommands(commands, label) {
   return response;
 }
 
-export function validateRemoteSchemaEvidence(
-  response,
+/**
+ * The applied ledger must be an exact prefix of this checkout's migration
+ * order, and every applied migration must be frozen in the release manifest.
+ */
+export function validateRemoteMigrationLedger(
+  appliedMigrationNames,
   localMigrationNames,
+  frozenMigrationNames,
   { allowPendingMigrations = false } = {},
 ) {
-  if (!Array.isArray(response) || response.length !== 13) {
-    throw new Error(
-      "Remote D1 schema validation returned an unexpected result set.",
-    );
-  }
-  const appliedMigrationNames = successfulResults(
-    response[0],
-    "migration ledger",
-  ).map((row) => row.name);
-  const immutableMigrationCount =
-    localMigrationNames.indexOf(lastImmutableMigrationName) + 1;
-  if (immutableMigrationCount === 0) {
-    throw new Error(
-      `Local migrations are missing immutable production migration ${lastImmutableMigrationName}.`,
-    );
+  if (!Array.isArray(frozenMigrationNames)) {
+    throw new Error("Remote D1 validation requires the frozen migration list.");
   }
   const expectedAppliedNames = localMigrationNames.slice(
     0,
@@ -457,7 +447,6 @@ export function validateRemoteSchemaEvidence(
   );
   if (
     appliedMigrationNames.some((name) => typeof name !== "string") ||
-    appliedMigrationNames.length < immutableMigrationCount ||
     !sameOrder(appliedMigrationNames, expectedAppliedNames) ||
     (!allowPendingMigrations &&
       appliedMigrationNames.length !== localMigrationNames.length)
@@ -474,6 +463,37 @@ export function validateRemoteSchemaEvidence(
       `Remote D1 migration ledger does not match this release (missing: ${missing.join(", ") || "none"}; unexpected: ${unexpected.join(", ") || "none"}; order mismatch: ${orderMismatch ? "yes" : "no"}).`,
     );
   }
+  const unfrozen = appliedMigrationNames.filter(
+    (name, index) => frozenMigrationNames[index] !== name,
+  );
+  if (unfrozen.length > 0) {
+    throw new Error(
+      `Remote D1 has applied migrations that this release has not frozen in scripts/migration-manifest.json (${unfrozen.join(", ")}).`,
+    );
+  }
+  return localMigrationNames.slice(appliedMigrationNames.length);
+}
+
+export function validateRemoteSchemaEvidence(
+  response,
+  localMigrationNames,
+  { allowPendingMigrations = false, frozenMigrationNames } = {},
+) {
+  if (!Array.isArray(response) || response.length !== 13) {
+    throw new Error(
+      "Remote D1 schema validation returned an unexpected result set.",
+    );
+  }
+  const appliedMigrationNames = successfulResults(
+    response[0],
+    "migration ledger",
+  ).map((row) => row.name);
+  validateRemoteMigrationLedger(
+    appliedMigrationNames,
+    localMigrationNames,
+    frozenMigrationNames,
+    { allowPendingMigrations },
+  );
 
   const sessionParticipationDecisionsApplied = appliedMigrationNames.includes(
     sessionParticipationDecisionsMigrationName,
@@ -609,11 +629,67 @@ export function validateRemoteSchemaEvidence(
   };
 }
 
+/**
+ * Returns the migrations this release would apply. The caller passes the
+ * output of readValidatedReleaseMigrations, so every local name is frozen.
+ */
+export function readPendingRemoteMigrations(releaseMigrationNames) {
+  const [ledger] = executeRemoteCommands(
+    ["SELECT name FROM d1_migrations ORDER BY id"],
+    "migration ledger",
+  );
+  return validateRemoteMigrationLedger(
+    successfulResults(ledger, "migration ledger").map((row) => row.name),
+    releaseMigrationNames,
+    releaseMigrationNames,
+    { allowPendingMigrations: true },
+  );
+}
+
+/* Queue consumers hold a 60-second claim lease on these operation types and
+   renew it while they work. File-scan dispatch is excluded: its lease waits
+   hours for an external callback, not for running Worker code. */
+const LEASED_QUEUE_OPERATION_TYPES = [
+  "communication.send",
+  "calendar.sync",
+  "decision.notification",
+  "submission.notification",
+  "schedule.calendar_fanout",
+  "integration.accelevents.export",
+  "webhook.deliver",
+  "content.zip.export",
+];
+
+/**
+ * Counts Queue operations whose claim lease is unexpired: work that a Queue
+ * consumer claimed or renewed within the last minute.
+ */
+export function readActiveQueueClaimCount() {
+  const types = LEASED_QUEUE_OPERATION_TYPES.map((type) => `'${type}'`).join(
+    ", ",
+  );
+  const [response] = executeRemoteCommands(
+    [
+      `SELECT COUNT(*) AS activeClaims FROM operation_jobs
+        WHERE type IN (${types}) AND status = 'running'
+          AND claim_expires_at > unixepoch()`,
+    ],
+    "active Queue claim check",
+  );
+  const count = successfulResults(response, "active Queue claim check")[0]
+    ?.activeClaims;
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new Error(
+      "Remote D1 active Queue claim check received an invalid count.",
+    );
+  }
+  return count;
+}
+
 function run() {
   const allowPendingMigrations = process.argv.includes("--before-migrate");
-  const localMigrationNames = readdirSync(resolve(repositoryRoot, "migrations"))
-    .filter((name) => /^\d{4}_[a-z0-9_]+\.sql$/u.test(name))
-    .sort();
+  // Every local migration must be frozen before any remote query or mutation.
+  const localMigrationNames = readValidatedReleaseMigrations();
   const objectNames = [
     ...requiredBrandSchemaObjects.keys(),
     ...requiredReviewerAiSchemaObjects.keys(),
@@ -707,6 +783,7 @@ function run() {
   );
   const evidence = validateRemoteSchemaEvidence(response, localMigrationNames, {
     allowPendingMigrations,
+    frozenMigrationNames: localMigrationNames,
   });
   if (allowPendingMigrations) {
     console.log(

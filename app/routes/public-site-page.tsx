@@ -66,6 +66,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
   );
   const cacheHeaders = await publishedProgrammeCacheHeaders(
     request,
+    env,
     site,
     `public-site-${site.contentRevision}-${site.revision}-${programmeRevision}`,
   );

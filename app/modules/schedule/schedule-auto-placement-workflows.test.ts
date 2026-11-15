@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { autoPlacementRequestHash } from "./schedule-auto-placement";
 import {
@@ -16,7 +17,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer as viewer,
 } from "./schedule-service-test-fixture";
-import { eventLocalTimeEpoch } from "./schedule-time";
 
 async function resetAutoPlacementSessions() {
   await env.DB.batch([

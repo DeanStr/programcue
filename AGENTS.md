@@ -33,7 +33,8 @@
 - Revalidate blocking schedule conflicts at publication boundaries.
 - Limit public programme endpoints to published data.
 - Treat uploaded files as private. Do not claim upload completion when only local filename metadata was stored.
-- While no deployed migration history exists, prefer updating the pre-release baseline schema directly. Once a migration has been deployed or shared as an immutable baseline, add a new numbered migration instead.
+- Migrations are forward-only numbered files. Never edit, rename or delete a migration frozen in `scripts/migration-manifest.json` (released or being released); add a new numbered migration. Unfrozen migrations may still be edited until `npm run db:migrations:freeze` freezes them for a release.
+- `npm run deploy` applies pending migrations only while production is in maintenance mode, so new code never runs against the old schema. The drain cannot prove that every invocation of the previous release has ended, so keep each migration compatible with the previous release's code: drop, rename or repurpose an object only in a release after the one that stopped using it. Never roll the Worker back past an applied migration without first restoring the database.
 - Keep consequential actions explicit: show affected records or material changes, require confirmation and report honest progress and results.
 - Provide keyboard alternatives for pointer-only interactions and preserve focus after dialogs close.
 

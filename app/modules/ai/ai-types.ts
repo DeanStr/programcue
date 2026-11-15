@@ -169,7 +169,6 @@ export type AiAssistantResult = z.infer<typeof aiAssistantResultSchema>;
 export type ContextualAiResult = {
   operationId: string;
   kind:
-    | "review_aid"
     | "readiness_summary"
     | "schedule_conflict_explanation"
     | "reminder_draft"

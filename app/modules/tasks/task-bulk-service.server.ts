@@ -1,6 +1,6 @@
 import { ZodError } from "zod";
+import { parseJson } from "~/lib/json";
 import { requireValue } from "~/lib/required-value";
-
 import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import {
@@ -13,7 +13,6 @@ import {
 } from "~/platform/evaluation/evaluation-fixture-reset-lock.server";
 import {
   taskBulkActionLabels as actionLabels,
-  parseTaskBulkJson as parseJson,
   taskBulkPreviewInputSchema as previewInputSchema,
   type StoredTemplateSnapshot,
   storedTaskBulkItemSchema as storedItemSchema,

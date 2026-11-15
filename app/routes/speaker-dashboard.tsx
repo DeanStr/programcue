@@ -14,7 +14,7 @@ import {
 } from "~/components/speaker-dashboard-overview";
 import { useSpeakerWorkspace } from "~/components/speaker-workspace-context";
 import { ButtonLink } from "~/components/ui/button";
-import { statusPresentation } from "~/components/ui/status-presentation";
+import { statusPresentation } from "~/lib/status-presentation";
 import { ResourceService } from "~/modules/resources/resource-service.server";
 import { requireSpeakerWorkspace } from "~/modules/speakers/speaker-workspace.server";
 import { ParticipantApplicationSummaryService } from "~/modules/submissions/participant-application-summary.server";

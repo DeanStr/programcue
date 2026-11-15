@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { scheduleConflictFingerprint } from "./schedule-conflict-fingerprint";
 import {
   assertPublishable,
@@ -7,7 +7,6 @@ import {
   intervalsOverlap,
   type SpeakerBlackoutWindow,
 } from "./schedule-rules";
-import { eventLocalTimeEpoch } from "./schedule-time";
 
 const policies = {
   room: "block",

@@ -1,4 +1,4 @@
-import { eventLocalCalendarDate } from "~/modules/schedule/schedule-time";
+import { eventLocalCalendarDate } from "~/lib/schedule-time";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import {
   type ProgrammeEmbedConfiguration,

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { ensureDemoData } from "~/platform/demo/seed.server";
-import { SubmissionAdminRepository } from "./submission-admin-repository.server";
+import { D1SubmissionRepository } from "./submission-repository.server";
 import { SubmissionService } from "./submission-service.server";
 
 const viewer: Viewer = {
@@ -24,7 +24,7 @@ describe("submission administration list", () => {
         return statement;
       },
     };
-    const repository = new SubmissionAdminRepository({
+    const repository = new D1SubmissionRepository({
       DB: {
         prepare: () => statement,
         batch: async () => [

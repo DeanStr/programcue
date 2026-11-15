@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import { readReleaseRevision } from "./validate-release-state.mjs";
 
-const HEALTH_URL = "https://app.programcue.com/api/v1/health";
+export const HEALTH_URL = "https://app.programcue.com/api/v1/health";
 const MAX_ATTEMPTS = 12;
 const RETRY_DELAY_MS = 5_000;
 

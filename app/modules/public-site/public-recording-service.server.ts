@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { eventLocalExclusiveEndEpoch } from "~/modules/schedule/schedule-time";
+import { eventLocalExclusiveEndEpoch } from "~/lib/schedule-time";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { recordingDraftInputSchema, revisionInputSchema } from "./public-site";
 import {

@@ -10,6 +10,7 @@ import {
   correlationId,
   readJson,
   requireIdempotencyKey,
+  requireSameOrigin,
 } from "~/platform/api/api.server";
 import { apiParticipantTaskCompletionSchema } from "~/platform/api/api-command-contract";
 import { ApiParticipantService } from "~/platform/api/api-participant-service.server";
@@ -17,16 +18,6 @@ import { ApiPersonIdempotencyService } from "~/platform/api/api-person-idempoten
 import { requireEventRole } from "~/platform/auth/authorize.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
 import type { Route } from "./+types/api-participant-task-completion";
-
-function requireSameOrigin(request: Request) {
-  if (request.headers.get("origin") !== new URL(request.url).origin) {
-    throw new ApiError(
-      403,
-      "SAME_ORIGIN_REQUIRED",
-      "Participant task completion requires an exact same-origin request",
-    );
-  }
-}
 
 function participantTaskError(error: unknown) {
   if (error instanceof ZodError) {
@@ -61,7 +52,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
         "Participant task completion requires POST",
       );
     }
-    requireSameOrigin(request);
+    requireSameOrigin(
+      request,
+      "Participant task completion requires an exact same-origin request",
+    );
     if (!params.eventId || !params.taskId) {
       throw new ApiError(404, "TASK_NOT_FOUND", "Task not found");
     }

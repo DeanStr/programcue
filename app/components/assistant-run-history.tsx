@@ -1,6 +1,6 @@
 import { ButtonLink } from "~/components/ui/button";
 import { EventDateTime } from "~/components/ui/event-date-time";
-import type { AssistantRunReport } from "./ai-run-report.server";
+import type { AssistantRunReport } from "~/modules/ai/ai-run-report.server";
 import { EvidenceList } from "./assistant-result-panel";
 
 export function AssistantRunHistory({ runs }: { runs: AssistantRunReport[] }) {

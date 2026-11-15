@@ -248,9 +248,11 @@ export class DataImportValidationContext {
                          AND version.released_at IS NOT NULL
                     ) AS safeSubmittedEvidence
                FROM task_instances task
-              WHERE task.id IN (${taskIds.map(() => "?").join(", ")})`,
+              WHERE task.id IN (
+                SELECT CAST(value AS TEXT) FROM json_each(?)
+              )`,
           )
-            .bind(...taskIds)
+            .bind(JSON.stringify(taskIds))
             .all<{
               id: string;
               key: string;

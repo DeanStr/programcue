@@ -1,5 +1,10 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import {
+  eventBoundaryCalendarDate,
+  eventLocalTimeEpoch,
+  participantAllDayRange,
+} from "~/lib/schedule-time";
 import type { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import { ScheduleService } from "~/modules/schedule/schedule-service.server";
 import {
@@ -7,11 +12,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer,
 } from "~/modules/schedule/schedule-service-test-fixture";
-import {
-  eventBoundaryCalendarDate,
-  eventLocalTimeEpoch,
-  participantAllDayRange,
-} from "~/modules/schedule/schedule-time";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { SpeakerAvailabilityService } from "./speaker-availability-service.server";
 import { SpeakerAdminStateError } from "./speaker-service-errors";

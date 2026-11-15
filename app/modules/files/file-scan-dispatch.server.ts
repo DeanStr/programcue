@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { readBoundedResponseText } from "~/platform/http/read-response";
+import { bytesToBase64 } from "~/platform/security/bytes";
 import {
   QueueClaimLeaseBusyError,
   QueueClaimLeaseLostError,
@@ -117,15 +118,6 @@ function requireScannerConfiguration(env: CloudflareEnvironment) {
   return { endpoint, dispatchSecret, callback };
 }
 
-function base64(bytes: ArrayBuffer) {
-  const view = new Uint8Array(bytes);
-  let binary = "";
-  for (let offset = 0; offset < view.length; offset += 8_192) {
-    binary += String.fromCharCode(...view.subarray(offset, offset + 8_192));
-  }
-  return btoa(binary);
-}
-
 async function signScannerDispatch(
   rawBody: string,
   timestamp: number,
@@ -143,7 +135,7 @@ async function signScannerDispatch(
     key,
     new TextEncoder().encode(`${timestamp}.${rawBody}`),
   );
-  return `v1,${base64(signature)}`;
+  return `v1,${bytesToBase64(new Uint8Array(signature))}`;
 }
 
 /**

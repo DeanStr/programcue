@@ -2,7 +2,7 @@ import { z } from "zod";
 import { emailDeliveryIssue } from "~/modules/communications/email-deliverability";
 import { requireEmailProviderConfiguration } from "~/modules/communications/email-provider.server";
 import { requiresProductionSecurity } from "~/platform/runtime-environment.server";
-import { hashApplicantToken } from "./applicant-session.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { SubmissionStateError } from "./submission-repository-shared";
 
 const coSpeakerQueueMessageSchema = z
@@ -142,7 +142,7 @@ export async function buildCoSpeakerInvitationPlan(
     );
   }
   const rawToken = crypto.randomUUID() + crypto.randomUUID();
-  const tokenHash = await hashApplicantToken(
+  const tokenHash = await sha256Hex(
     `co-speaker-claim:${context.formId}:${speaker.id}:${rawToken}`,
   );
   const claimUrl = new URL(

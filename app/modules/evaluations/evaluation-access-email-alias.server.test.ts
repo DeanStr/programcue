@@ -136,7 +136,30 @@ describe("evaluation reviewer email alias", () => {
     );
     vi.stubGlobal("fetch", delivery);
     const email = "controlled-inbox@programcue.dev";
-    const service = new EvaluationService(productionEvaluationEnvironment());
+    // An address the operator has not provisioned is refused before any
+    // identity, membership or provider work.
+    await expect(
+      new EvaluationService(
+        productionEvaluationEnvironment(),
+      ).inviteEvaluationMember(evaluationAdmin, {
+        name: "Controlled Inbox Reviewer",
+        email,
+        role: "evaluator",
+        teamId: null,
+      }),
+    ).rejects.toThrow(/controlled evaluation mailboxes/u);
+    expect(delivery).not.toHaveBeenCalled();
+    await expect(
+      (env as unknown as CloudflareEnvironment).DB.prepare(
+        "SELECT id FROM people WHERE email = ? COLLATE NOCASE",
+      )
+        .bind(email)
+        .first(),
+    ).resolves.toBeNull();
+    const service = new EvaluationService({
+      ...productionEvaluationEnvironment(),
+      EVALUATION_CONTROLLED_RECIPIENTS: email,
+    } as CloudflareEnvironment);
 
     const invited = await service.inviteEvaluationMember(evaluationAdmin, {
       name: "Controlled Inbox Reviewer",

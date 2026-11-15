@@ -6,7 +6,12 @@ import { IntegrationService } from "~/modules/integrations/integration-service.s
 import { ScheduleService } from "~/modules/schedule/schedule-service.server";
 import { SubmissionService } from "~/modules/submissions/submission-service.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { AiProposalStateError } from "./ai-assistant-errors";
+import {
+  assistantPlacementConflicts,
+  placementConflictFingerprint,
+} from "./ai-schedule-placement-conflicts.server";
 import type { assistantProposalMetadataSchema } from "./ai-tool-contracts.server";
 
 type AssistantProposalMetadata = z.infer<
@@ -34,16 +39,6 @@ export type ExecutedDomainProposal = {
   operationId: string | null;
   details: Record<string, unknown>;
 };
-
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 export class AiDomainProposalExecutor {
   constructor(
@@ -127,10 +122,31 @@ export class AiDomainProposalExecutor {
     >,
   ): Promise<ExecutedDomainProposal> {
     const { proposalId, metadata, operationId } = input;
+    const evaluation = new EvaluationService(this.env);
+    const round = (
+      await evaluation.getAdminWorkspace(viewer)
+    ).plan?.rounds.find(
+      (candidate) => candidate.id === metadata.snapshot.roundId,
+    );
+    if (!round) {
+      throw new AiProposalStateError(
+        "The evaluation round in this rubric proposal is no longer available in this event.",
+      );
+    }
     await this.beforeMutation();
-    await new EvaluationService(this.env).updateDraftRound(
+    // Only the previewed name and criteria are submitted. Omitted round
+    // settings (blind review, review window, scorecard selection) keep their
+    // stored values inside the CAS update; recommendation choices are required
+    // input, so the current stored choices are passed through unchanged.
+    await evaluation.updateDraftRound(
       viewer,
-      metadata.snapshot,
+      {
+        roundId: metadata.snapshot.roundId,
+        revision: metadata.snapshot.revision,
+        name: metadata.snapshot.name,
+        criteria: metadata.snapshot.criteria,
+        recommendationChoices: round.recommendationChoices,
+      },
       {
         operationId,
         auditId: `assistant-rubric-audit:${proposalId}`,
@@ -159,7 +175,7 @@ export class AiDomainProposalExecutor {
     const { metadata, operationId } = input;
     const evaluation = new EvaluationService(this.env);
     const assignmentInput = metadata.snapshot.input;
-    const requestHash = await sha256(JSON.stringify(assignmentInput));
+    const requestHash = await sha256Hex(JSON.stringify(assignmentInput));
     const recordedAssignment = await this.env.DB.prepare(
       `SELECT status, request_hash AS requestHash
          FROM idempotency_records
@@ -265,16 +281,49 @@ export class AiDomainProposalExecutor {
     >,
   ): Promise<ExecutedDomainProposal> {
     const { metadata, operationId } = input;
-    await this.beforeMutation();
-    const result = await new ScheduleService(this.env).place(
-      viewer,
-      metadata.snapshot.input,
-      {
-        actorId: `assistant:${viewer.personId}`,
-        idempotencyKey: operationId,
-        requestHash: await sha256(JSON.stringify(metadata.snapshot.input)),
-      },
+    const schedules = new ScheduleService(this.env);
+    const scheduleActorId = `assistant:${viewer.personId}`;
+    const requestHash = await sha256Hex(
+      JSON.stringify(metadata.snapshot.input),
     );
+    const recordedPlacement = await this.env.DB.prepare(
+      `SELECT status, request_hash AS requestHash
+         FROM idempotency_records
+        WHERE organisation_id = ? AND event_id = ? AND actor_id = ?
+          AND scope = 'schedule.entry.place' AND idempotency_key = ?
+          AND expires_at > unixepoch()`,
+    )
+      .bind(viewer.organisationId, viewer.eventId, scheduleActorId, operationId)
+      .first<{ status: string; requestHash: string }>();
+    if (recordedPlacement?.status !== "completed") {
+      const current = assistantPlacementConflicts(
+        await schedules.getWorkspace(viewer),
+        metadata.snapshot.input,
+      );
+      if (!current) {
+        throw new AiProposalStateError(
+          "The proposed session or room is no longer available in this event.",
+        );
+      }
+      if (
+        placementConflictFingerprint(current.conflicts) !==
+        placementConflictFingerprint(metadata.snapshot.warningConflicts)
+      ) {
+        throw new AiProposalStateError(
+          "The schedule conflicts for this placement changed after preview. Prepare and inspect a fresh placement preview.",
+        );
+      }
+    } else if (recordedPlacement.requestHash !== requestHash) {
+      throw new AiProposalStateError(
+        "The durable schedule placement does not match this proposal.",
+      );
+    }
+    await this.beforeMutation();
+    const result = await schedules.place(viewer, metadata.snapshot.input, {
+      actorId: scheduleActorId,
+      idempotencyKey: operationId,
+      requestHash,
+    });
     return {
       entityType: "schedule_entry",
       entityId: result.entryId,
@@ -323,7 +372,7 @@ export class AiDomainProposalExecutor {
           "The form no longer exists in this event.",
         );
       }
-      const currentSchemaHash = await sha256(
+      const currentSchemaHash = await sha256Hex(
         JSON.stringify({
           schema: current.draftVersion.schema,
           routing: current.draftVersion.routing,
@@ -376,7 +425,7 @@ export class AiDomainProposalExecutor {
     const { metadata, operationId } = input;
     const schedules = new ScheduleService(this.env);
     const scheduleActorId = `assistant:${viewer.personId}`;
-    const requestHash = await sha256(JSON.stringify(metadata.arguments));
+    const requestHash = await sha256Hex(JSON.stringify(metadata.arguments));
     const recordedPublication = await this.env.DB.prepare(
       `SELECT status, request_hash AS requestHash
          FROM idempotency_records
@@ -388,7 +437,7 @@ export class AiDomainProposalExecutor {
       .first<{ status: string; requestHash: string }>();
     if (recordedPublication?.status !== "completed") {
       const current = await schedules.getWorkspace(viewer);
-      const currentEntriesHash = await sha256(
+      const currentEntriesHash = await sha256Hex(
         JSON.stringify(
           current.entries.map((entry) => ({
             id: entry.id,
@@ -474,7 +523,7 @@ export class AiDomainProposalExecutor {
         viewer,
         metadata.snapshot.connectionId,
       );
-      const currentPlanHash = await sha256(JSON.stringify(current.items));
+      const currentPlanHash = await sha256Hex(JSON.stringify(current.items));
       if (
         currentPlanHash !== metadata.snapshot.planHash ||
         current.previewFingerprint !== previewFingerprint

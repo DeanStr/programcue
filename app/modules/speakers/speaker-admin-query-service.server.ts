@@ -260,12 +260,12 @@ export class SpeakerAdminQueryService {
                  created_at AS createdAt, released_at AS releasedAt
             FROM file_versions
            WHERE event_id = ?
-             AND asset_id IN (${assetIds.map(() => "?").join(",")})
+             AND asset_id IN (SELECT value FROM json_each(?))
              AND deleted_at IS NULL
            ORDER BY asset_id, version_number DESC
         `,
         )
-          .bind(viewer.eventId, ...assetIds)
+          .bind(viewer.eventId, JSON.stringify(assetIds))
           .all<AdminSpeakerFileVersion>()
       : { results: [] as AdminSpeakerFileVersion[] };
     if (!event)

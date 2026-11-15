@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ContextArguments } from "~/lib/context-arguments";
 import {
   AirtableProviderBoundary,
   airtableIntentCommand,
@@ -24,7 +25,15 @@ import {
 import { EventRealtimeService } from "~/platform/realtime/event-realtime.server";
 import { ApiError, apiRequestHash } from "./api.server";
 import { isoTimestamp, parseStrictQuery } from "./api-pagination.server";
-import { ApiParticipantRecoveryService } from "./api-participant-recovery-service.server";
+import {
+  type ApiParticipantRecoveryContext,
+  recordSubmissionCommandChange,
+  recoverSubmissionCommand,
+  recoverTaskCompletion,
+  resumeSubmissionNotifications,
+  submissionCommandContext,
+  submissionNotificationState,
+} from "./api-participant-recovery-service.server";
 import { ApiParticipantResourceReader } from "./api-participant-resource-reader.server";
 
 export const PARTICIPANT_API_RESOURCES = [
@@ -165,7 +174,7 @@ function serialiseParticipantCommandResponse(value: unknown) {
 
 export class ApiParticipantService {
   private readonly airtable: AirtableProviderBoundary;
-  private readonly recovery: ApiParticipantRecoveryService;
+  private readonly recovery: ApiParticipantRecoveryContext;
 
   constructor(
     private readonly env: CloudflareEnvironment,
@@ -173,7 +182,7 @@ export class ApiParticipantService {
   ) {
     this.airtable =
       dependencies.airtable ?? new AirtableProviderBoundary(this.env);
-    this.recovery = new ApiParticipantRecoveryService(env);
+    this.recovery = { env };
   }
 
   async profile(viewer: Viewer) {
@@ -446,49 +455,39 @@ export class ApiParticipantService {
   }
 
   recoverTaskCompletion(
-    ...args: Parameters<ApiParticipantRecoveryService["recoverTaskCompletion"]>
+    ...args: ContextArguments<typeof recoverTaskCompletion>
   ) {
-    return this.recovery.recoverTaskCompletion(...args);
+    return recoverTaskCompletion(this.recovery, ...args);
   }
 
   recoverSubmissionCommand(
-    ...args: Parameters<
-      ApiParticipantRecoveryService["recoverSubmissionCommand"]
-    >
+    ...args: ContextArguments<typeof recoverSubmissionCommand>
   ) {
-    return this.recovery.recoverSubmissionCommand(...args);
+    return recoverSubmissionCommand(this.recovery, ...args);
   }
 
   resumeSubmissionNotifications(
-    ...args: Parameters<
-      ApiParticipantRecoveryService["resumeSubmissionNotifications"]
-    >
+    ...args: ContextArguments<typeof resumeSubmissionNotifications>
   ) {
-    return this.recovery.resumeSubmissionNotifications(...args);
+    return resumeSubmissionNotifications(this.recovery, ...args);
   }
 
   submissionNotificationState(
-    ...args: Parameters<
-      ApiParticipantRecoveryService["submissionNotificationState"]
-    >
+    ...args: ContextArguments<typeof submissionNotificationState>
   ) {
-    return this.recovery.submissionNotificationState(...args);
+    return submissionNotificationState(this.recovery, ...args);
   }
 
   recordSubmissionCommandChange(
-    ...args: Parameters<
-      ApiParticipantRecoveryService["recordSubmissionCommandChange"]
-    >
+    ...args: ContextArguments<typeof recordSubmissionCommandChange>
   ) {
-    return this.recovery.recordSubmissionCommandChange(...args);
+    return recordSubmissionCommandChange(this.recovery, ...args);
   }
 
   submissionCommandContext(
-    ...args: Parameters<
-      ApiParticipantRecoveryService["submissionCommandContext"]
-    >
+    ...args: ContextArguments<typeof submissionCommandContext>
   ) {
-    return this.recovery.submissionCommandContext(...args);
+    return submissionCommandContext(this.recovery, ...args);
   }
 
   async list(

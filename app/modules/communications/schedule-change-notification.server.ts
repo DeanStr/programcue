@@ -6,6 +6,7 @@ import {
   atomicBatchGuardStatement,
   isAtomicBatchGuardError,
 } from "~/platform/database/atomic-batch-guard.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { templateContentSchema } from "./communication-schema";
 import {
   CommunicationStateError,
@@ -152,16 +153,6 @@ function descriptionsFor(
     }
   }
   return descriptions;
-}
-
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 function publicProgrammeUrl(env: CloudflareEnvironment, slug: string) {
@@ -752,7 +743,7 @@ export class ScheduleChangeNotificationService {
             recipient.address,
           ),
           renderedSubject,
-          renderedBodySha256: await sha256(renderedBody),
+          renderedBodySha256: await sha256Hex(renderedBody),
         };
       }),
     );

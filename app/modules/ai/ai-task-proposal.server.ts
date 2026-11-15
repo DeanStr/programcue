@@ -77,11 +77,8 @@ export async function prepareTaskProposal(
         "Explain the distinct coordination action and its evidence before proposing a readiness task.",
       );
   }
-  const { targetLabel, ownerLabel } = await validateTaskReferences(
-    env,
-    viewer,
-    args,
-  );
+  const { targetLabel, ownerLabel, dependencyLabels } =
+    await validateTaskReferences(env, viewer, args);
   const preview: AiTaskProposalPreview = {
     id: crypto.randomUUID(),
     toolName: "propose_task",
@@ -107,8 +104,20 @@ export async function prepareTaskProposal(
         before: null,
         after: ownerLabel ?? "Unassigned",
       },
+      {
+        field: "Task type",
+        before: null,
+        after: args.taskType.replaceAll("_", " "),
+      },
       { field: "Impact", before: null, after: args.impact },
       { field: "Due date", before: null, after: args.dueAt ?? "No due date" },
+      {
+        field: "Depends on",
+        before: null,
+        after: dependencyLabels.length
+          ? dependencyLabels.join(" · ")
+          : "No dependencies",
+      },
     ],
     affectedRecords: context?.records
       .filter((record) => !record.covered)

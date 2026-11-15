@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { PublicProgrammeService } from "~/modules/programme/public-programme-service.server";
 import { ScheduleService } from "~/modules/schedule/schedule-service.server";
 import {
@@ -8,7 +8,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer as viewer,
 } from "~/modules/schedule/schedule-service-test-fixture";
-import { eventLocalTimeEpoch } from "~/modules/schedule/schedule-time";
 import {
   assertContentApprovalProvenance,
   ContentManagementService,

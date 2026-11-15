@@ -1,10 +1,10 @@
-import { publicSiteSectionLabels } from "~/components/admin-public-site-constants";
 import {
   defaultPublicSiteDraft,
   PUBLIC_SITE_PAGE_TYPES,
   type PublicSiteDraft,
   type PublicSiteSponsor,
   type PublishedPublicSiteSnapshot,
+  publicSiteSectionLabels,
 } from "./public-site";
 
 const THEME_LABELS: Record<PublicSiteDraft["theme"], string> = {

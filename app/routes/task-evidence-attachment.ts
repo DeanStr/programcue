@@ -3,6 +3,7 @@ import {
   FileDiscardIncompleteError,
   FileService,
 } from "~/modules/files/file-service.server";
+import { multipartMethodNotAllowed } from "~/modules/files/multipart-request.server";
 import { ensureDemoSpeakerData } from "~/modules/speakers/demo.server";
 import {
   TaskEvidenceAttachmentConflictError,
@@ -132,8 +133,5 @@ export async function action({ request, context }: Route.ActionArgs) {
 }
 
 export function loader() {
-  return new Response("Method not allowed", {
-    status: 405,
-    headers: { allow: "POST", "cache-control": "no-store" },
-  });
+  return multipartMethodNotAllowed();
 }

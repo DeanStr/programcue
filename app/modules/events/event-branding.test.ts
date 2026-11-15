@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { optionalCredentialFreeHttpsUrlSchema } from "~/lib/https-url";
 import {
   assertEventBrandImageDimensions,
   EventBrandImageNormalizationError,
@@ -7,7 +8,6 @@ import {
   EVENT_BRAND_ASSET_DIMENSION_POLICY,
   eventBrandDraftInputSchema,
 } from "./event-branding";
-import { optionalCredentialFreeHttpsUrlSchema } from "./https-url";
 
 describe("event branding rules", () => {
   it("rejects credential-bearing support URLs without rejecting explicit ports", () => {

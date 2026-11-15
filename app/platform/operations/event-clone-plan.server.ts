@@ -4,6 +4,7 @@ import { requireValue } from "~/lib/required-value";
 import { communicationTriggerConfigurationSchema } from "~/modules/communications/communication-schema";
 import { parseSessionFormatsConfiguration } from "~/modules/events/event-configuration";
 import type { AirtableProvisioningRoom } from "~/modules/events/event-repository-provisioning.server";
+import { endOfDayEpoch, startOfDayEpoch } from "~/modules/events/event-schema";
 import { parseEventFilePolicy } from "~/modules/files/file-policy";
 import { routingSchema } from "~/modules/submissions/submission-schema";
 import type { Viewer } from "~/platform/auth/authorize.server";
@@ -19,24 +20,6 @@ export class EventCloneConfigurationError extends Error {
     super(message);
     this.name = "EventCloneConfigurationError";
   }
-}
-
-function startEpoch(date: string) {
-  return Math.floor(Date.parse(`${date}T00:00:00Z`) / 1_000);
-}
-
-function endEpoch(date: string) {
-  return Math.floor(Date.parse(`${date}T23:59:59Z`) / 1_000);
-}
-
-export function cloneDate(epoch: number) {
-  return new Date(epoch * 1_000).toISOString().slice(0, 10);
-}
-
-export function nextYearDate(value: string) {
-  const parsed = new Date(`${value}T12:00:00Z`);
-  parsed.setUTCFullYear(parsed.getUTCFullYear() + 1);
-  return parsed.toISOString().slice(0, 10);
 }
 
 export function cloneNameDefault(sourceName: string) {
@@ -411,8 +394,8 @@ export function buildEventClonePlan(
       input.name,
       input.slug,
       input.timezone,
-      startEpoch(input.startDate),
-      endEpoch(input.endDate),
+      startOfDayEpoch(input.startDate),
+      endOfDayEpoch(input.endDate),
       source.venueName,
       source.venueAddress,
       source.venueMapUrl,

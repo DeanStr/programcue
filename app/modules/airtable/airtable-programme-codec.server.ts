@@ -1,5 +1,5 @@
 import { z } from "zod";
-
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   type AirtableRecord,
   airtableAndFormula,
@@ -275,13 +275,7 @@ export async function entityHash(
         left.tableId.localeCompare(right.tableId) ||
         left.key.localeCompare(right.key),
     );
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(source)),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(JSON.stringify(source));
 }
 
 export async function publishedRecordsHash(

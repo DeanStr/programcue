@@ -10,15 +10,18 @@ import {
   requireEmailProviderConfiguration,
 } from "~/modules/communications/email-provider.server";
 import { EventRepositoryProvisioningService } from "~/modules/events/event-repository-provisioning.server";
-import { timezoneSchema } from "~/modules/events/event-schema";
+import {
+  dateFromEpoch,
+  nextYearDate,
+  timezoneSchema,
+} from "~/modules/events/event-schema";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { assertNotEvaluationCredentialActor } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import {
   buildEventClonePlan,
-  cloneDate,
   cloneNameDefault,
   cloneSlugDefault,
   EventCloneConfigurationError,
-  nextYearDate,
 } from "./event-clone-plan.server";
 import { readEventCloneSource } from "./event-clone-source.server";
 
@@ -285,8 +288,8 @@ export class EventCloneService {
           existingSlugs.results.map((row) => row.slug),
         ),
         timezone: source.timezone,
-        startDate: nextYearDate(cloneDate(source.startsAt)),
-        endDate: nextYearDate(cloneDate(source.endsAt)),
+        startDate: nextYearDate(dateFromEpoch(source.startsAt)),
+        endDate: nextYearDate(dateFromEpoch(source.endsAt)),
         airtableTableName: AIRTABLE_ROOMS_TABLE,
       },
       reusableSenderProfiles,
@@ -297,6 +300,9 @@ export class EventCloneService {
   async clone(viewer: Viewer, rawInput: unknown): Promise<EventCloneSummary> {
     await this.assertOrganisationAuthority(viewer);
     const input = cloneEventSchema.parse(rawInput);
+    // Repository credentials outlive the shared-code evaluation session.
+    if (input.repositoryProvider === "airtable")
+      assertNotEvaluationCredentialActor(viewer);
     const airtableConnection =
       input.repositoryProvider === "airtable"
         ? airtableConnectionInputSchema.parse({

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   AcceleventsProvider,
   type AcceleventsSessionPayload,
@@ -241,13 +242,7 @@ export function stableJson(value: unknown) {
 }
 
 export async function sourceHash(payload: unknown) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(stableJson(payload)),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(stableJson(payload));
 }
 
 export function mappingPayload(mapping: MappingRow | undefined) {
@@ -323,74 +318,85 @@ export function summary(items: IntegrationPlanItem[]) {
   };
 }
 
-export abstract class IntegrationServiceFoundation {
-  protected readonly airtable: AirtableProviderBoundary;
-  constructor(
-    protected readonly env: CloudflareEnvironment,
-    protected readonly dependencies: IntegrationServiceDependencies = {},
-  ) {
-    this.airtable =
-      dependencies.airtable ?? new AirtableProviderBoundary(this.env);
-  }
+export type IntegrationServiceContext = {
+  env: CloudflareEnvironment;
+  dependencies: IntegrationServiceDependencies;
+  airtable: AirtableProviderBoundary;
+};
 
-  protected assertAdministrator(viewer: IntegrationAdminActor) {
-    if ("kind" in viewer) {
-      if (
-        viewer.kind !== "api_key" ||
-        viewer.personId !== null ||
-        !viewer.actorId.startsWith("api_key:")
-      ) {
-        throw new Response("Invalid integration API actor", { status: 403 });
-      }
-      return;
+export function createIntegrationServiceContext(
+  env: CloudflareEnvironment,
+  dependencies: IntegrationServiceDependencies = {},
+): IntegrationServiceContext {
+  return {
+    env,
+    dependencies,
+    airtable: dependencies.airtable ?? new AirtableProviderBoundary(env),
+  };
+}
+
+export function assertAdministrator(viewer: IntegrationAdminActor) {
+  if ("kind" in viewer) {
+    if (
+      viewer.kind !== "api_key" ||
+      viewer.personId !== null ||
+      !viewer.actorId.startsWith("api_key:")
+    ) {
+      throw new Response("Invalid integration API actor", { status: 403 });
     }
-    if (!(["owner", "administrator"] as const).includes(viewer.role as never))
-      throw new Response("Administrator access is required", { status: 403 });
+    return;
   }
+  if (!(["owner", "administrator"] as const).includes(viewer.role as never))
+    throw new Response("Administrator access is required", { status: 403 });
+}
 
-  protected auditActor(viewer: IntegrationAdminActor) {
-    return "kind" in viewer
-      ? {
-          personId: null,
-          actorId: viewer.actorId,
-          actorKind: "api_key" as const,
-          origin: "api" as const,
-        }
-      : {
-          personId: viewer.personId,
-          actorId: null,
-          actorKind: "person" as const,
-          origin: "admin_ui" as const,
-        };
-  }
+export function integrationAuditActor(viewer: IntegrationAdminActor) {
+  return "kind" in viewer
+    ? {
+        personId: null,
+        actorId: viewer.actorId,
+        actorKind: "api_key" as const,
+        origin: "api" as const,
+      }
+    : {
+        personId: viewer.personId,
+        actorId: null,
+        actorKind: "person" as const,
+        origin: "admin_ui" as const,
+      };
+}
 
-  protected accelevents(
-    credentials: z.infer<typeof acceleventsCredentialsSchema>,
-  ) {
-    return (
-      this.dependencies.createAccelevents?.(credentials) ??
-      new AcceleventsProvider(credentials)
+export function accelevents(
+  context: IntegrationServiceContext,
+  credentials: z.infer<typeof acceleventsCredentialsSchema>,
+) {
+  return (
+    context.dependencies.createAccelevents?.(credentials) ??
+    new AcceleventsProvider(credentials)
+  );
+}
+
+export async function enqueue(
+  context: IntegrationServiceContext,
+  message: z.infer<typeof integrationRunMessageSchema>,
+) {
+  if (context.dependencies.enqueue)
+    return context.dependencies.enqueue(message);
+  if (!context.env.OPERATIONS_QUEUE)
+    throw new IntegrationStateError(
+      "The operations Queue binding is required for integration exports.",
     );
-  }
+  await context.env.OPERATIONS_QUEUE.send(message);
+}
 
-  protected async enqueue(
-    message: z.infer<typeof integrationRunMessageSchema>,
-  ) {
-    if (this.dependencies.enqueue) return this.dependencies.enqueue(message);
-    if (!this.env.OPERATIONS_QUEUE)
-      throw new IntegrationStateError(
-        "The operations Queue binding is required for integration exports.",
-      );
-    await this.env.OPERATIONS_QUEUE.send(message);
-  }
-
-  protected async existingRun(
-    viewer: IntegrationAdminActor,
-    connectionId: string,
-    idempotencyKey: string,
-  ) {
-    return this.env.DB.prepare(
-      `SELECT run.id AS runId, run.operation_id AS operationId,
+export async function existingRun(
+  context: IntegrationServiceContext,
+  viewer: IntegrationAdminActor,
+  connectionId: string,
+  idempotencyKey: string,
+) {
+  return context.env.DB.prepare(
+    `SELECT run.id AS runId, run.operation_id AS operationId,
               operation.status AS operationStatus, run.dry_run AS dryRun,
               json_extract(run.summary_json, '$.requestHash') AS requestHash,
               json_extract(run.summary_json, '$.previewFingerprint') AS previewFingerprint
@@ -399,30 +405,29 @@ export abstract class IntegrationServiceFoundation {
          LEFT JOIN operation_jobs operation ON operation.id = run.operation_id
         WHERE run.connection_id = ? AND run.idempotency_key = ?
           AND connection.event_id = ? AND connection.organisation_id = ?`,
-    )
-      .bind(connectionId, idempotencyKey, viewer.eventId, viewer.organisationId)
-      .first<ExistingRun>();
-  }
+  )
+    .bind(connectionId, idempotencyKey, viewer.eventId, viewer.organisationId)
+    .first<ExistingRun>();
+}
 
-  protected replayRun(
-    existing: ExistingRun,
-    dryRun: boolean,
-    requestHash: string,
+export function replayRun(
+  existing: ExistingRun,
+  dryRun: boolean,
+  requestHash: string,
+) {
+  if (
+    Boolean(existing.dryRun) !== dryRun ||
+    existing.requestHash !== requestHash
   ) {
-    if (
-      Boolean(existing.dryRun) !== dryRun ||
-      existing.requestHash !== requestHash
-    ) {
-      throw new IntegrationStateError(
-        "This idempotency key was already used with a different export request.",
-      );
-    }
-    return {
-      runId: existing.runId,
-      operationId: existing.operationId,
-      queued: existing.operationStatus === "queued",
-      replayed: true,
-      previewFingerprint: existing.previewFingerprint,
-    };
+    throw new IntegrationStateError(
+      "This idempotency key was already used with a different export request.",
+    );
   }
+  return {
+    runId: existing.runId,
+    operationId: existing.operationId,
+    queued: existing.operationStatus === "queued",
+    replayed: true,
+    previewFingerprint: existing.previewFingerprint,
+  };
 }

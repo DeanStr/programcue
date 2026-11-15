@@ -38,8 +38,7 @@ import {
   EventService,
 } from "~/modules/events/event-service.server";
 import { FILE_SIZE_MIB } from "~/modules/files/file-policy";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import {
   notifyRouteChange,
   recordRouteChange,
@@ -82,17 +81,11 @@ function responseIntent(
   return "save";
 }
 
-async function getViewer(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  return requireCurrentEventRole(request, env, ["owner", "administrator"]);
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await getViewer(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const [event, incompleteEvents] = await Promise.all([
     new EventService(env).getSetup(viewer),
     new EventRepositoryRecoveryService(env).listIncomplete(viewer),
@@ -139,8 +132,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       status: 405,
       headers: { allow: "POST" },
     });
-  const { env } = getCloudflareContext(context);
-  const viewer = await getViewer(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new EventService(env);
   const formData = await request.formData();
   const intent = formData.get("_intent");

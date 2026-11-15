@@ -1,11 +1,111 @@
 # Verified implementation status
 
-Evidence recorded through **5 November 2026**, including editing session speakers, changing released decisions from the queue, the starter email review fixes, the dependency advisory overrides, the Better Auth and zod security upgrade, starter emails for new events, phone Applications filters and the form builder palette, review fixes for typed fields and live filters, typed application answer fields, live list filters and the planner chrome pass, the shared workbench title follow-up, the navigation and page header pass, the local interface consistency pass and its visual review follow-up, the interface refinement and visual evaluation pass, assistant request presentation and partial task coverage, readiness source links, the sponsor/deliverables release, application/scanner releases, a controlled live invited-speaker journey and autonomous backup acceptance.
+Evidence recorded through **14 November 2026**, including the repository review fixes and service structure pass, editing session speakers, changing released decisions from the queue, the starter email review fixes, the dependency advisory overrides, the Better Auth and zod security upgrade, starter emails for new events, phone Applications filters and the form builder palette, review fixes for typed fields and live filters, typed application answer fields, live list filters and the planner chrome pass, the shared workbench title follow-up, the navigation and page header pass, the local interface consistency pass and its visual review follow-up, the interface refinement and visual evaluation pass, assistant request presentation and partial task coverage, readiness source links, the sponsor/deliverables release, application/scanner releases, a controlled live invited-speaker journey and autonomous backup acceptance.
 This is the current capability,
 requirements and acceptance index; consolidation does not constitute a new
 verification or deployment. The [product specification](../sessionboard-replacement-full-scope-implementation-specification-with-competition-ux.md)
 owns intended scope, [DECISIONS.md](DECISIONS.md) owns engineering decisions, and
 Git history retains earlier committed work logs.
+
+## Repository review fixes and structure pass — 14 November 2026
+
+**Local production slices; migrations `0062`–`0064`; not deployed; not committed.**
+See *Repository review fixes — 14 November 2026* and *Modular monolith
+ownership boundaries* in [DECISIONS.md](DECISIONS.md). A whole-repository
+review found eight defects; each is fixed with Worker tests.
+
+- **D1 bound-parameter limit.** Eighteen statements that expanded one `?` per
+  list element (evaluation advance, assignment and results, CRM outreach and
+  import, speaker invitations, published headshots, import validation, form
+  publication and others) now bind one JSON array through `json_each`. Worker
+  tests fail any statement bound with more than 100 parameters.
+- **Queue reliability.** Maintenance and failed readiness acknowledge Queue
+  batches instead of exhausting retries; a minutely sweeper re-dispatches
+  stalled operations and fails them after five attempts
+  (`recovery_dispatch_count`, migration `0062`); automatic recovery and
+  automatic email sends stop 12 hours after an operation's first attempt
+  (`operation_jobs.first_attempt_at`, migration `0064`); email, calendar and webhook
+  providers retry transient failures with backoff, including Google and
+  Microsoft network failures; webhook and calendar consumers do not claim a
+  retry before it is due (`operation_jobs.next_attempt_at`, migration
+  `0063`); retried email bodies are
+  byte-identical; a concurrent calendar token refresh no longer fails its
+  siblings; failed reminder runs retry at most three times a day.
+- **Assistant.** Proposal previews show every field approval applies (rubric,
+  task, form draft and schedule placement tools); the unused review-aid
+  endpoint is removed; AI runs are limited per person and per organisation;
+  truncated Anthropic output is rejected; provider error text is sanitised.
+- **Identity.** An unverified email no longer authorises memberships,
+  invitations, sponsor portals or itineraries, and social sign-up cannot
+  create a person for an address the provider did not confirm.
+- **Release.** Pending migrations are applied inside a maintenance window
+  with a recorded Time Travel bookmark, after a 330-second drain and a check
+  that no Queue claim lease is active; frozen migrations are hash-checked by
+  `scripts/migration-manifest.json`.
+- **Evaluation mode.** Evaluation sessions email only controlled mailboxes
+  and cannot create API keys, webhooks, provider connections or select an
+  external AI provider; their responses are never publicly cached.
+- **Structure.** Code-sharing inheritance between service classes is gone (75
+  links to none) and multi-line forwarding wrappers fell from 198 to 39;
+  duplicated hashing, encoding, JSON, cookie and guard helpers have one
+  definition each; domain modules no longer import components; five module
+  import cycles were broken and `npm run boundaries:check` ratchets the
+  rest. Public service APIs, SQL and error text are unchanged.
+
+Not covered: existing people rows that already hold an unproven Microsoft
+login are not audited or cleaned; the maintenance release path, D1 Time
+Travel bookmark lookup and stalled-operation recovery have never run against
+Cloudflare; the sign-in "confirm your email" step has automated coverage
+only; the four remaining module cycles (files with its owners,
+evaluations↔submissions, events↔public-site, speakers↔submissions) and
+`app/platform` importing domain modules are unchanged; an operator who
+retries an ambiguous email more than 24 hours later can still double-send,
+which the recorded failure now warns about, and that retry opens a new
+12-hour window for automatic work; the release drain is evidence,
+not proof, that the previous release stopped, so migrations must stay
+compatible with it.
+
+Validation (14 November): `npm run quality:ci`, `npm run typecheck`,
+`npm run test:config` (116), `npm run boundaries:check`,
+`npm run design-system:check`, `npm run openapi:check`, the unit suite (694)
+and the Worker suite with a 30-second timeout (219 files, 2,163 tests) plus
+the agent test all pass. `npm run check` did not complete on this machine:
+it passed every lane before the Worker tests, then five Airtable tests
+exceeded the default 5-second timeout. The same tests time out on an
+untouched checkout of `main` here and pass at 30 seconds.
+Browser evidence is partial. The production-shaped evaluation gate (12) and
+the marketing-site gate (16) pass. The five-shard browser gate did not
+complete: the local Worker server stopped responding mid-run ("Network
+connection lost", no application error) in one to three shards on each of
+three attempts, including a single-server attempt, and the same happens on an
+untouched checkout of `main` on this machine. Across the first attempt and a
+re-run of the crashed shard's specs every browser test passed except two
+that also fail on `main` here: the Form Builder publish-button contrast check
+when other specs share its server, and the schedule pointer-resize test. No
+manual walkthrough was performed, and nothing was deployed.
+
+Follow-up review (15 November): the recovery age limit, due-time enforcement,
+calendar transport retries and the stronger release drain were added. Lint,
+typecheck, config tests (119), the boundary check, the recovery drill, the unit
+suite (696) and the Worker suite at a 30-second timeout (219 files, 2,164
+tests) pass. Browser suites were not re-run; the changes have no interface.
+The release drain and its remote claim check have never run against
+Cloudflare.
+
+Second follow-up (15 November): the 12-hour limit is now measured from an
+immutable first attempt and enforced again before each email send, and a
+rate-limited OAuth token endpoint's `Retry-After` reaches the retry policy.
+Lint, typecheck, config tests (119), the boundary check, the recovery drill,
+the unit suite (696) and the Worker suite at a 30-second timeout (219 files,
+2,166 tests) pass; browser suites were not re-run. Two retry tests asserted an
+exact remaining wait and could fail across a clock second; they now accept the
+range.
+
+Third follow-up (15 November): the sweeper's failure update is conditional on
+the state it read, so it no longer fails an operation an operator retried in
+between. Typecheck, lint and the operations, communications, calendar and
+Queue Worker tests (33 files, 292 tests) pass; the full suites were not
+re-run for this change.
 
 ## Editing session speakers — 5 November 2026
 

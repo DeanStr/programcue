@@ -14,11 +14,11 @@ import {
   type PublicSiteDraft,
   type PublicSitePageType,
   type PublicSiteSectionType,
+  publicSiteSectionLabels,
 } from "~/modules/public-site/public-site";
 import {
   type PublicSiteStatisticType,
   publicSiteSectionDescriptions,
-  publicSiteSectionLabels,
   publicSiteStatisticLabels,
 } from "./admin-public-site-constants";
 import { SitePanelHeading } from "./admin-public-site-panels";

@@ -2,26 +2,34 @@ import type { z } from "zod";
 import { requireValue } from "~/lib/required-value";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { WebhookService } from "~/platform/operations/webhook-service.server";
-import { ParticipantTaskWorkflowFoundation } from "./participant-task-workflow-foundation.server";
+import {
+  assertFileEvidenceUploadAllowed,
+  participantTask,
+  submittedFileEvidence,
+} from "./participant-task-workflow-foundation.server";
 import {
   type CompletedFileEvidenceAsset,
   completedFileEvidenceAttachmentSchema,
   isSharedSessionDeliverableTask,
   parseTaskEvidenceDetails,
   participantPrerequisitesAccessibleSql,
+  projectCommand,
+  queueTaskWebhook,
+  requireTaskWebhookReadiness,
+  type TaskContext,
   TaskEvidenceAttachmentConflictError,
   type TaskRow,
   TaskStateError,
 } from "./task-service-foundation.server";
 
-export class ParticipantTaskEvidenceCommands extends ParticipantTaskWorkflowFoundation {
-  protected async completedFileEvidenceAsset(
-    viewer: Viewer,
-    input: z.infer<typeof completedFileEvidenceAttachmentSchema>,
-    sharedSessionDeliverable: boolean,
-  ) {
-    return this.env.DB.prepare(
-      `
+async function completedFileEvidenceAsset(
+  context: TaskContext,
+  viewer: Viewer,
+  input: z.infer<typeof completedFileEvidenceAttachmentSchema>,
+  sharedSessionDeliverable: boolean,
+) {
+  return context.env.DB.prepare(
+    `
       SELECT fa.id, fv.id AS versionId, fv.version_number AS versionNumber,
              fv.upload_status AS uploadStatus, fv.signature_status AS signatureStatus,
              fv.scan_status AS scanStatus, evidence.id AS evidenceId,
@@ -54,162 +62,169 @@ export class ParticipantTaskEvidenceCommands extends ParticipantTaskWorkflowFoun
          )
        ORDER BY evidence.created_at DESC LIMIT 1
     `,
+  )
+    .bind(
+      input.versionId,
+      viewer.personId,
+      input.assetId,
+      viewer.eventId,
+      sharedSessionDeliverable ? 1 : 0,
+      viewer.personId,
+      input.taskId,
+      viewer.personId,
     )
-      .bind(
-        input.versionId,
-        viewer.personId,
-        input.assetId,
-        viewer.eventId,
-        sharedSessionDeliverable ? 1 : 0,
-        viewer.personId,
-        input.taskId,
-        viewer.personId,
-      )
-      .first<CompletedFileEvidenceAsset>();
-  }
+    .first<CompletedFileEvidenceAsset>();
+}
 
-  protected exactFileEvidenceAlreadyAttached(
-    task: TaskRow,
-    asset: CompletedFileEvidenceAsset | null,
-    input: z.infer<typeof completedFileEvidenceAttachmentSchema>,
-  ) {
-    if (
-      !asset ||
-      !["submitted", "completed"].includes(task.status) ||
-      !["submitted", "approved"].includes(asset.evidenceStatus ?? "") ||
-      asset.uploadStatus !== "uploaded" ||
-      asset.signatureStatus !== "valid" ||
-      !["pending", "clean"].includes(asset.scanStatus) ||
-      !task.evidenceJson
-    )
-      return false;
-    const evidence = parseTaskEvidenceDetails(task.id, task.evidenceJson);
-    return (
-      evidence.fileAssetId === input.assetId &&
-      evidence.fileVersionId === input.versionId
-    );
-  }
+function exactFileEvidenceAlreadyAttached(
+  task: TaskRow,
+  asset: CompletedFileEvidenceAsset | null,
+  input: z.infer<typeof completedFileEvidenceAttachmentSchema>,
+) {
+  if (
+    !asset ||
+    !["submitted", "completed"].includes(task.status) ||
+    !["submitted", "approved"].includes(asset.evidenceStatus ?? "") ||
+    asset.uploadStatus !== "uploaded" ||
+    asset.signatureStatus !== "valid" ||
+    !["pending", "clean"].includes(asset.scanStatus) ||
+    !task.evidenceJson
+  )
+    return false;
+  const evidence = parseTaskEvidenceDetails(task.id, task.evidenceJson);
+  return (
+    evidence.fileAssetId === input.assetId &&
+    evidence.fileVersionId === input.versionId
+  );
+}
 
-  async attachCompletedFileEvidence(viewer: Viewer, rawInput: unknown) {
-    return this.projectCommand(viewer, "task.evidence.attach", rawInput, () =>
-      this.attachCompletedFileEvidenceD1(viewer, rawInput),
-    );
-  }
+export async function attachCompletedFileEvidence(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+) {
+  return projectCommand(context, viewer, "task.evidence.attach", rawInput, () =>
+    attachCompletedFileEvidenceD1(context, viewer, rawInput),
+  );
+}
 
-  protected async attachCompletedFileEvidenceD1(
-    viewer: Viewer,
-    rawInput: unknown,
-  ) {
-    const input = completedFileEvidenceAttachmentSchema.parse(rawInput);
-    const ownedTask = await this.participantTask(viewer, input.taskId);
-    if (ownedTask?.taskType !== "file_upload")
-      throw new TaskStateError(
-        "File task not found or not owned by this speaker.",
-      );
-    const sharedSessionDeliverable = isSharedSessionDeliverableTask(ownedTask);
-    let asset = await this.completedFileEvidenceAsset(
-      viewer,
-      input,
-      sharedSessionDeliverable,
+async function attachCompletedFileEvidenceD1(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+) {
+  const input = completedFileEvidenceAttachmentSchema.parse(rawInput);
+  const ownedTask = await participantTask(context, viewer, input.taskId);
+  if (ownedTask?.taskType !== "file_upload")
+    throw new TaskStateError(
+      "File task not found or not owned by this speaker.",
     );
-    let submittedEvidence: {
-      assetId: string;
-      versionId: string;
-      versionNumber: number;
-    } | null;
-    try {
-      submittedEvidence = await this.submittedFileEvidence(viewer, ownedTask);
-    } catch (error) {
-      if (
-        error instanceof TaskStateError &&
-        asset?.evidenceId === null &&
-        asset?.uploadStatus === "uploaded" &&
-        asset.signatureStatus === "valid" &&
-        ["pending", "clean"].includes(asset.scanStatus)
-      ) {
-        throw new TaskEvidenceAttachmentConflictError(error.message);
-      }
-      throw error;
-    }
-    await this.requireTaskWebhookReadiness(viewer, "task.updated");
-    if (this.exactFileEvidenceAlreadyAttached(ownedTask, asset, input)) {
-      const webhookWarning = await this.queueTaskWebhook(
-        viewer,
-        "participant_ui",
-        {
-          eventType: "task.updated",
-          taskId: input.taskId,
-          operationId:
-            ownedTask.lastOperationId ??
-            `evidence:${requireValue(asset, "Required asset is unavailable.").evidenceId}`,
-          data: { action: "file_evidence_attached", status: ownedTask.status },
-        },
-      );
-      return { ...input, duplicate: true, webhookWarning };
-    }
+  const sharedSessionDeliverable = isSharedSessionDeliverableTask(ownedTask);
+  let asset = await completedFileEvidenceAsset(
+    context,
+    viewer,
+    input,
+    sharedSessionDeliverable,
+  );
+  let submittedEvidence: {
+    assetId: string;
+    versionId: string;
+    versionNumber: number;
+  } | null;
+  try {
+    submittedEvidence = await submittedFileEvidence(context, viewer, ownedTask);
+  } catch (error) {
     if (
-      asset?.uploadStatus !== "uploaded" ||
-      asset.signatureStatus !== "valid" ||
-      !["pending", "clean"].includes(asset.scanStatus)
-    )
-      throw new TaskStateError(
-        "The exact file version did not complete safely or is no longer attachable.",
-      );
-    if (
-      submittedEvidence &&
-      (input.assetId !== submittedEvidence.assetId ||
-        input.versionId === submittedEvidence.versionId ||
-        asset.versionNumber <= submittedEvidence.versionNumber)
+      error instanceof TaskStateError &&
+      asset?.evidenceId === null &&
+      asset?.uploadStatus === "uploaded" &&
+      asset.signatureStatus === "valid" &&
+      ["pending", "clean"].includes(asset.scanStatus)
     ) {
-      const message =
-        "A replacement must be a newer version of this task's canonical evidence asset.";
-      if (asset.evidenceId) throw new TaskStateError(message);
-      throw new TaskEvidenceAttachmentConflictError(message);
+      throw new TaskEvidenceAttachmentConflictError(error.message);
     }
-    if (!submittedEvidence && asset.hasPriorEvidence) {
-      const message =
-        "Evidence from an earlier submission cannot be attached as a new task upload.";
-      if (asset.evidenceId) throw new TaskStateError(message);
-      throw new TaskEvidenceAttachmentConflictError(message);
-    }
-    let task: TaskRow;
-    try {
-      task = await this.assertFileEvidenceUploadAllowed(viewer, input.taskId);
-    } catch (error) {
-      if (error instanceof TaskStateError) {
-        throw new TaskEvidenceAttachmentConflictError(error.message);
-      }
-      throw error;
-    }
-    const evidenceId = crypto.randomUUID();
-    const operationId = crypto.randomUUID();
-    const auditEventId = crypto.randomUUID();
-    const preparedWebhook = await new WebhookService(
-      this.env,
-    ).prepareEventForAudit(
+    throw error;
+  }
+  await requireTaskWebhookReadiness(context, viewer, "task.updated");
+  if (exactFileEvidenceAlreadyAttached(ownedTask, asset, input)) {
+    const webhookWarning = await queueTaskWebhook(
+      context,
       viewer,
+      "participant_ui",
       {
         eventType: "task.updated",
-        entityType: "task",
-        entityId: input.taskId,
-        idempotencyKey: `task.updated:${input.taskId}:${operationId}`,
-        correlationId: operationId,
-        data: { action: "file_evidence_attached", status: "submitted" },
+        taskId: input.taskId,
+        operationId:
+          ownedTask.lastOperationId ??
+          `evidence:${requireValue(asset, "Required asset is unavailable.").evidenceId}`,
+        data: { action: "file_evidence_attached", status: ownedTask.status },
       },
-      auditEventId,
     );
-    const taskEvidenceJson = JSON.stringify({
-      fileAssetId: asset.id,
-      fileVersionId: asset.versionId,
-      scanStatus: asset.scanStatus,
-    });
-    const evidenceJson = JSON.stringify({
-      fileVersionId: asset.versionId,
-      scanStatus: asset.scanStatus,
-    });
-    const [updated] = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `
+    return { ...input, duplicate: true, webhookWarning };
+  }
+  if (
+    asset?.uploadStatus !== "uploaded" ||
+    asset.signatureStatus !== "valid" ||
+    !["pending", "clean"].includes(asset.scanStatus)
+  )
+    throw new TaskStateError(
+      "The exact file version did not complete safely or is no longer attachable.",
+    );
+  if (
+    submittedEvidence &&
+    (input.assetId !== submittedEvidence.assetId ||
+      input.versionId === submittedEvidence.versionId ||
+      asset.versionNumber <= submittedEvidence.versionNumber)
+  ) {
+    const message =
+      "A replacement must be a newer version of this task's canonical evidence asset.";
+    if (asset.evidenceId) throw new TaskStateError(message);
+    throw new TaskEvidenceAttachmentConflictError(message);
+  }
+  if (!submittedEvidence && asset.hasPriorEvidence) {
+    const message =
+      "Evidence from an earlier submission cannot be attached as a new task upload.";
+    if (asset.evidenceId) throw new TaskStateError(message);
+    throw new TaskEvidenceAttachmentConflictError(message);
+  }
+  let task: TaskRow;
+  try {
+    task = await assertFileEvidenceUploadAllowed(context, viewer, input.taskId);
+  } catch (error) {
+    if (error instanceof TaskStateError) {
+      throw new TaskEvidenceAttachmentConflictError(error.message);
+    }
+    throw error;
+  }
+  const evidenceId = crypto.randomUUID();
+  const operationId = crypto.randomUUID();
+  const auditEventId = crypto.randomUUID();
+  const preparedWebhook = await new WebhookService(
+    context.env,
+  ).prepareEventForAudit(
+    viewer,
+    {
+      eventType: "task.updated",
+      entityType: "task",
+      entityId: input.taskId,
+      idempotencyKey: `task.updated:${input.taskId}:${operationId}`,
+      correlationId: operationId,
+      data: { action: "file_evidence_attached", status: "submitted" },
+    },
+    auditEventId,
+  );
+  const taskEvidenceJson = JSON.stringify({
+    fileAssetId: asset.id,
+    fileVersionId: asset.versionId,
+    scanStatus: asset.scanStatus,
+  });
+  const evidenceJson = JSON.stringify({
+    fileVersionId: asset.versionId,
+    scanStatus: asset.scanStatus,
+  });
+  const [updated] = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `
         UPDATE task_instances SET status = 'submitted', readiness_state = 'on_track', readiness_percent = 80,
           evidence_json = ?, submitted_at = unixepoch(), revision = revision + 1,
           last_operation_id = ?, updated_at = unixepoch()
@@ -265,28 +280,28 @@ export class ParticipantTaskEvidenceCommands extends ParticipantTaskWorkflowFoun
                 )
            )
       `,
-      ).bind(
-        taskEvidenceJson,
-        operationId,
-        task.id,
-        viewer.eventId,
-        task.revision,
-        sharedSessionDeliverable ? 1 : 0,
-        viewer.personId,
-        submittedEvidence?.versionId ?? null,
-        submittedEvidence?.assetId ?? null,
-        submittedEvidence?.versionId ?? null,
-        viewer.personId,
-        viewer.personId,
-        viewer.personId,
-        input.versionId,
-        input.assetId,
-        sharedSessionDeliverable ? 1 : 0,
-        viewer.personId,
-        viewer.personId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      taskEvidenceJson,
+      operationId,
+      task.id,
+      viewer.eventId,
+      task.revision,
+      sharedSessionDeliverable ? 1 : 0,
+      viewer.personId,
+      submittedEvidence?.versionId ?? null,
+      submittedEvidence?.assetId ?? null,
+      submittedEvidence?.versionId ?? null,
+      viewer.personId,
+      viewer.personId,
+      viewer.personId,
+      input.versionId,
+      input.assetId,
+      sharedSessionDeliverable ? 1 : 0,
+      viewer.personId,
+      viewer.personId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE task_evidence SET status = 'superseded'
          WHERE task_id = ? AND event_id = ? AND status = 'submitted'
            AND ? IS NOT NULL AND file_asset_id = ?
@@ -298,19 +313,19 @@ export class ParticipantTaskEvidenceCommands extends ParticipantTaskWorkflowFoun
               WHERE id = ? AND event_id = ? AND revision = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        task.id,
-        viewer.eventId,
-        submittedEvidence?.versionId ?? null,
-        submittedEvidence?.assetId ?? null,
-        submittedEvidence?.versionId ?? null,
-        task.id,
-        viewer.eventId,
-        task.revision + 1,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      task.id,
+      viewer.eventId,
+      submittedEvidence?.versionId ?? null,
+      submittedEvidence?.assetId ?? null,
+      submittedEvidence?.versionId ?? null,
+      task.id,
+      viewer.eventId,
+      task.revision + 1,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO task_evidence (id, event_id, task_id, submitted_by_person_id, file_asset_id, evidence_json, status, created_at)
         SELECT ?, ?, ?, ?, ?, ?, 'submitted', unixepoch()
          WHERE EXISTS (
@@ -318,20 +333,20 @@ export class ParticipantTaskEvidenceCommands extends ParticipantTaskWorkflowFoun
             WHERE id = ? AND event_id = ? AND revision = ? AND last_operation_id = ?
          )
       `,
-      ).bind(
-        evidenceId,
-        viewer.eventId,
-        task.id,
-        viewer.personId,
-        asset.id,
-        evidenceJson,
-        task.id,
-        viewer.eventId,
-        task.revision + 1,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      evidenceId,
+      viewer.eventId,
+      task.id,
+      viewer.personId,
+      asset.id,
+      evidenceJson,
+      task.id,
+      viewer.eventId,
+      task.revision + 1,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, metadata_json, created_at
         ) SELECT ?, 'person', 'participant_ui', 1, ?, ?, ?, 'task.file.submitted', 'task_instance', ?, ?, unixepoch()
@@ -339,66 +354,68 @@ export class ParticipantTaskEvidenceCommands extends ParticipantTaskWorkflowFoun
              SELECT 1 FROM task_evidence WHERE id = ? AND event_id = ? AND task_id = ?
            )
       `,
-      ).bind(
-        auditEventId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        task.id,
-        JSON.stringify({
-          evidenceId,
-          assetId: input.assetId,
-          versionId: input.versionId,
-          scanStatus: asset.scanStatus,
-        }),
+    ).bind(
+      auditEventId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      task.id,
+      JSON.stringify({
         evidenceId,
-        viewer.eventId,
-        task.id,
-      ),
-      ...preparedWebhook.statements,
-    ]);
-    if ((updated.meta.changes ?? 0) !== 1) {
-      const currentTask = await this.participantTask(viewer, input.taskId);
-      asset = await this.completedFileEvidenceAsset(
-        viewer,
-        input,
-        sharedSessionDeliverable,
-      );
-      if (
-        currentTask &&
-        this.exactFileEvidenceAlreadyAttached(currentTask, asset, input)
-      ) {
-        const webhookWarning = await this.queueTaskWebhook(
-          viewer,
-          "participant_ui",
-          {
-            eventType: "task.updated",
-            taskId: input.taskId,
-            operationId:
-              currentTask.lastOperationId ??
-              `evidence:${requireValue(asset, "Required asset is unavailable.").evidenceId}`,
-            data: {
-              action: "file_evidence_attached",
-              status: currentTask.status,
-            },
-          },
-        );
-        return { ...input, duplicate: true, webhookWarning };
-      }
-      throw new TaskEvidenceAttachmentConflictError(
-        "This task changed. Refresh before submitting file evidence.",
-      );
-    }
-    const webhookWarning = await this.queueTaskWebhook(
+        assetId: input.assetId,
+        versionId: input.versionId,
+        scanStatus: asset.scanStatus,
+      }),
+      evidenceId,
+      viewer.eventId,
+      task.id,
+    ),
+    ...preparedWebhook.statements,
+  ]);
+  if ((updated.meta.changes ?? 0) !== 1) {
+    const currentTask = await participantTask(context, viewer, input.taskId);
+    asset = await completedFileEvidenceAsset(
+      context,
       viewer,
-      "participant_ui",
-      {
-        eventType: "task.updated",
-        taskId: input.taskId,
-        operationId,
-        data: { action: "file_evidence_attached", status: "submitted" },
-      },
+      input,
+      sharedSessionDeliverable,
     );
-    return { ...input, duplicate: false, webhookWarning };
+    if (
+      currentTask &&
+      exactFileEvidenceAlreadyAttached(currentTask, asset, input)
+    ) {
+      const webhookWarning = await queueTaskWebhook(
+        context,
+        viewer,
+        "participant_ui",
+        {
+          eventType: "task.updated",
+          taskId: input.taskId,
+          operationId:
+            currentTask.lastOperationId ??
+            `evidence:${requireValue(asset, "Required asset is unavailable.").evidenceId}`,
+          data: {
+            action: "file_evidence_attached",
+            status: currentTask.status,
+          },
+        },
+      );
+      return { ...input, duplicate: true, webhookWarning };
+    }
+    throw new TaskEvidenceAttachmentConflictError(
+      "This task changed. Refresh before submitting file evidence.",
+    );
   }
+  const webhookWarning = await queueTaskWebhook(
+    context,
+    viewer,
+    "participant_ui",
+    {
+      eventType: "task.updated",
+      taskId: input.taskId,
+      operationId,
+      data: { action: "file_evidence_attached", status: "submitted" },
+    },
+  );
+  return { ...input, duplicate: false, webhookWarning };
 }

@@ -641,7 +641,7 @@ export class SpeakerPortalService {
             LEFT JOIN task_instances task
               ON asset.target_type = 'task'
              AND task.id = asset.target_id AND task.event_id = asset.event_id
-           WHERE version.asset_id IN (${assetIds.map(() => "?").join(",")})
+           WHERE version.asset_id IN (SELECT value FROM json_each(?))
              AND asset.event_id = ? AND version.deleted_at IS NULL
              AND (
                (
@@ -688,7 +688,7 @@ export class SpeakerPortalService {
         `,
         )
           .bind(
-            ...assetIds,
+            JSON.stringify(assetIds),
             viewer.eventId,
             viewer.personId,
             viewer.personId,

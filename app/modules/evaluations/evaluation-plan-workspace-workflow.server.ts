@@ -1,13 +1,19 @@
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { EvaluationAdminWorkspaceReader } from "./evaluation-admin-workspace-reader.server";
-import { EvaluationServiceFoundation } from "./evaluation-service-foundation.server";
+import {
+  assertEvaluationManager,
+  assertViewerEvent,
+  type EvaluationContext,
+  readAuthoritative,
+} from "./evaluation-service-foundation.server";
 
-export class EvaluationPlanWorkspaceWorkflow extends EvaluationServiceFoundation {
-  async getAdminWorkspace(viewer: Viewer) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    return this.readAuthoritative(viewer, () =>
-      new EvaluationAdminWorkspaceReader(this.env).read(viewer),
-    );
-  }
+export async function getAdminWorkspace(
+  context: EvaluationContext,
+  viewer: Viewer,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  return readAuthoritative(context, viewer, () =>
+    new EvaluationAdminWorkspaceReader(context.env).read(viewer),
+  );
 }

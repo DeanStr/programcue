@@ -1,3 +1,4 @@
+import { eventLocalCalendarDate } from "~/lib/schedule-time";
 import type { parseProgrammeEmbedSearchParameters } from "~/modules/programme/programme-embed-configuration";
 import type { PublicProgrammeSurface } from "~/modules/programme/programme-presentation";
 import type {
@@ -5,7 +6,6 @@ import type {
   PublishedSpeaker,
 } from "~/modules/programme/public-programme-service.server";
 import type { PublishedPublicSite } from "~/modules/public-site/public-site-service.server";
-import { eventLocalCalendarDate } from "~/modules/schedule/schedule-time";
 
 export type PublicProgrammeLoaderData = {
   programme: PublishedProgramme;

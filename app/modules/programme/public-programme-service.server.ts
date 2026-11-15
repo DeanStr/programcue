@@ -1,12 +1,13 @@
+import { eventBoundaryCalendarDate } from "~/lib/schedule-time";
 import { AirtableProgrammeRepository } from "~/modules/airtable/airtable-programme-repository.server";
 import { publicEventBrandAssetPath } from "~/modules/events/event-branding";
 import {
   parseSessionFormatsConfiguration,
   sessionFormatLabel,
 } from "~/modules/events/event-configuration";
-import { eventBoundaryCalendarDate } from "~/modules/schedule/schedule-time";
 import { parsePublicApplicationProjection } from "~/modules/submissions/submission-availability";
 import { ensureDemoProgramme } from "~/platform/demo/seed.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { sortPublishedSpeakers } from "./programme-presentation";
 import {
   type ItineraryIdentity,
@@ -40,8 +41,6 @@ export type {
   PublishedSpeakerPreview,
 } from "./public-programme-types";
 export { publishedHeadshotPath } from "./published-headshot-service.server";
-
-const encoder = new TextEncoder();
 
 export class PublishedProgrammeSnapshotInvariantError extends Error {
   constructor(versionId: string, missingContent: number) {
@@ -195,17 +194,10 @@ export function parsePublishedSpeakerSessionIds(
   return parsed;
 }
 
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 async function publicContentRevision(
   programme: Omit<PublishedProgramme, "contentRevision">,
 ) {
-  return sha256(
+  return sha256Hex(
     JSON.stringify({
       event: [
         programme.event.id,
@@ -871,15 +863,4 @@ export class PublicProgrammeService {
   shareItinerary(programme: PublishedProgramme, identity: ItineraryIdentity) {
     return this.itineraryService().shareItinerary(programme, identity);
   }
-}
-
-export function readCookie(request: Request, name: string) {
-  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const [key, ...value] = part.trim().split("=");
-    if (key !== name) continue;
-    try {
-      return decodeURIComponent(value.join("="));
-    } catch {}
-  }
-  return null;
 }

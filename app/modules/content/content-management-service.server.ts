@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { statusPresentation } from "~/components/ui/status-presentation";
+import { statusPresentation } from "~/lib/status-presentation";
 import { sessionFormatLabelSql } from "~/modules/events/event-configuration";
 import { ContentArchiveService } from "./content-archive-service.server";
 import { ContentManagementStateError } from "./content-management-errors";

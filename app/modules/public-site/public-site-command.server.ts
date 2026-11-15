@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { PublicSiteCommandConflictError } from "./public-site-errors";
 
 export type PublicSiteCommandScope =
@@ -43,16 +44,6 @@ export function parsePublicSiteCommandReplay<T>(
 
 const storedResponseSchema = z.record(z.string(), z.unknown());
 
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 /**
  * Consequential UI commands keep one identity for the exact domain generation
  * they describe. A lost response, harmless loader refresh, or full-page retry
@@ -63,7 +54,7 @@ export async function publicSiteCommandIdForIntent(
   viewer: Pick<Viewer, "organisationId" | "eventId" | "personId">,
   intentKey: string,
 ) {
-  const hex = await sha256(
+  const hex = await sha256Hex(
     JSON.stringify([
       "public-site-command-intent-v1",
       viewer.organisationId,
@@ -167,7 +158,7 @@ export async function preparePublicSiteCommand(
   | { replay: PublicSiteCommandReplay; command: null }
   | { replay: null; command: PublicSiteCommand }
 > {
-  const requestHash = await sha256(JSON.stringify(payload));
+  const requestHash = await sha256Hex(JSON.stringify(payload));
   const replay = await resolveStoredCommand(
     env,
     viewer,

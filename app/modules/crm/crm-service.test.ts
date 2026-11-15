@@ -1328,4 +1328,51 @@ describe("organisation speaker CRM", () => {
     expect(preview.valid).toHaveLength(120);
     expect(preview.invalid).toEqual([]);
   });
+
+  it("imports, lists and drafts outreach for 150 contacts within D1's bound-parameter limit", async () => {
+    const { testEnv, crm } = await service();
+    const suffix = crypto.randomUUID();
+    const emails = Array.from(
+      { length: 150 },
+      (_, index) => `crm-scale-${index}-${suffix}@example.com`,
+    );
+    const csv = [
+      "name,email",
+      ...emails.map((email, index) => `Scale Contact ${index},${email}`),
+    ].join("\n");
+
+    await expect(crm.confirmImport(administrator, csv)).resolves.toEqual({
+      imported: 150,
+    });
+    const people = await testEnv.DB.prepare(
+      `SELECT id FROM people
+        WHERE email IN (SELECT value FROM json_each(?)) ORDER BY id`,
+    )
+      .bind(JSON.stringify(emails))
+      .all<{ id: string }>();
+    const personIds = people.results.map((person) => person.id);
+    expect(personIds).toHaveLength(150);
+
+    const contacts = await crm.listContactsById(administrator, personIds);
+    expect(contacts.map((contact) => contact.personId).sort()).toEqual(
+      personIds,
+    );
+    const draft = await crm.createOutreachDraft(administrator, {
+      personIds,
+      eventId: administrator.currentEventId,
+      idempotencyKey: `crm-scale-outreach-${suffix}`,
+      subject: "Speak at DevFlow Conf 2027?",
+      body: "Hello {{recipient.firstName}}, join {{event.name}}.",
+      physicalAddress: "100 Programme Way, Toronto",
+    });
+    const stored = await testEnv.DB.prepare(
+      `SELECT status, audience_json AS audienceJson FROM communications
+        WHERE id = ? AND event_id = ?`,
+    )
+      .bind(draft.draftId, administrator.currentEventId)
+      .first<{ status: string; audienceJson: string }>();
+    expect(stored?.status).toBe("draft");
+    expect(stored?.audienceJson).toContain(emails[0]);
+    expect(stored?.audienceJson).toContain(emails[149]);
+  });
 });

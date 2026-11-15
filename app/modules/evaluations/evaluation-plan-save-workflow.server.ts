@@ -5,52 +5,63 @@ import {
 import { assertPersistedScorecardConsistency } from "./evaluation-plan-workflow-support.server";
 import { evaluationPlanSchema } from "./evaluation-schema";
 import {
+  assertEvaluationManager,
   assertPlanScorecardConsistency,
+  assertViewerEvent,
+  commandClaimStatements,
   type EvaluationAdminActor,
   type EvaluationApiCommand,
-  EvaluationServiceFoundation,
+  type EvaluationContext,
   evaluationAuditActor,
+  evaluationCommandGuard,
   planCommandResultSchema,
+  prepareApiCommand,
+  projectCommand,
+  readApiCommand,
+  recoverApiCommand,
 } from "./evaluation-service-foundation.server";
 
-export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
-  async savePlan(
-    viewer: EvaluationAdminActor,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.plan.save",
-      input,
-      command,
-      () => this.savePlanD1(viewer, input, command),
-    );
-  }
+export async function savePlan(
+  context: EvaluationContext,
+  viewer: EvaluationAdminActor,
+  input: unknown,
+  command?: EvaluationApiCommand,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.plan.save",
+    input,
+    command,
+    () => savePlanD1(context, viewer, input, command),
+  );
+}
 
-  protected async savePlanD1(
-    viewer: EvaluationAdminActor,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const auditActor = evaluationAuditActor(viewer);
-    const commandState = await this.prepareApiCommand(
-      viewer,
-      "evaluation.plan.save",
-      command,
-      planCommandResultSchema,
-    );
-    if (commandState.replay) return commandState.replay.planId;
-    const commandGuard = this.commandGuard(commandState.prepared);
-    const parsed = evaluationPlanSchema.parse(input);
-    assertPlanScorecardConsistency(parsed.rounds);
-    const blindedReviewing = parsed.rounds.some((round) => round.anonymous)
-      ? 1
-      : 0;
-    const existing = await this.env.DB.prepare(
-      `
+async function savePlanD1(
+  context: EvaluationContext,
+  viewer: EvaluationAdminActor,
+  input: unknown,
+  command?: EvaluationApiCommand,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const auditActor = evaluationAuditActor(viewer);
+  const commandState = await prepareApiCommand(
+    context,
+    viewer,
+    "evaluation.plan.save",
+    command,
+    planCommandResultSchema,
+  );
+  if (commandState.replay) return commandState.replay.planId;
+  const commandGuard = evaluationCommandGuard(commandState.prepared);
+  const parsed = evaluationPlanSchema.parse(input);
+  assertPlanScorecardConsistency(parsed.rounds);
+  const blindedReviewing = parsed.rounds.some((round) => round.anonymous)
+    ? 1
+    : 0;
+  const existing = await context.env.DB.prepare(
+    `
       SELECT plan.id, plan.revision, plan.decision_role AS decisionRole
         FROM evaluation_plans plan
         JOIN events event
@@ -58,30 +69,30 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
        WHERE plan.event_id = ? AND plan.status <> 'archived'
        ORDER BY plan.created_at DESC LIMIT 1
     `,
-    )
-      .bind(viewer.organisationId, viewer.eventId)
-      .first<{
-        id: string;
-        revision: number;
-        decisionRole: "administrator" | "committee_chair";
-      }>();
-    if (existing && existing.revision !== parsed.revision)
-      throw new EvaluationRevisionConflictError(
-        "The evaluation plan changed after it was loaded.",
-      );
-    if (
-      !("kind" in viewer) &&
-      viewer.role === "committee_chair" &&
-      parsed.decisionRole !== (existing?.decisionRole ?? "administrator")
-    ) {
-      throw new Response(
-        "Only an owner or administrator can change final decision authority.",
-        { status: 403 },
-      );
-    }
-    const readReplacementBlockingActivity = (planId: string) =>
-      this.env.DB.prepare(
-        `
+  )
+    .bind(viewer.organisationId, viewer.eventId)
+    .first<{
+      id: string;
+      revision: number;
+      decisionRole: "administrator" | "committee_chair";
+    }>();
+  if (existing && existing.revision !== parsed.revision)
+    throw new EvaluationRevisionConflictError(
+      "The evaluation plan changed after it was loaded.",
+    );
+  if (
+    !("kind" in viewer) &&
+    viewer.role === "committee_chair" &&
+    parsed.decisionRole !== (existing?.decisionRole ?? "administrator")
+  ) {
+    throw new Response(
+      "Only an owner or administrator can change final decision authority.",
+      { status: 403 },
+    );
+  }
+  const readReplacementBlockingActivity = (planId: string) =>
+    context.env.DB.prepare(
+      `
         SELECT
           EXISTS (
             SELECT 1
@@ -122,41 +133,41 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
             ON event.id = plan.event_id AND event.organisation_id = ?
          WHERE plan.id = ? AND plan.event_id = ?
       `,
-      )
-        .bind(viewer.organisationId, planId, viewer.eventId)
-        .first<{
-          hasAssignments: number;
-          hasAiAssessments: number;
-          hasRunningAiAssessments: number;
-        }>();
-    if (existing) {
-      const activity = await readReplacementBlockingActivity(existing.id);
-      if (activity?.hasAssignments)
-        throw new EvaluationStateError(
-          "A plan with assignments cannot have its rounds or rubric replaced. Create the next round instead.",
-        );
-      if (activity?.hasAiAssessments)
-        throw new EvaluationStateError(
-          "A plan with AI assessments cannot have its rounds or rubric replaced. Create the next round instead.",
-        );
-      if (activity?.hasRunningAiAssessments)
-        throw new EvaluationStateError(
-          "Wait for every running AI review assessment in this plan to finish before replacing its rounds or rubric.",
-        );
-    }
-    if (existing) {
-      await assertPersistedScorecardConsistency(
-        this.env.DB,
-        viewer.organisationId,
-        viewer.eventId,
-        existing.id,
-        parsed.rounds,
+    )
+      .bind(viewer.organisationId, planId, viewer.eventId)
+      .first<{
+        hasAssignments: number;
+        hasAiAssessments: number;
+        hasRunningAiAssessments: number;
+      }>();
+  if (existing) {
+    const activity = await readReplacementBlockingActivity(existing.id);
+    if (activity?.hasAssignments)
+      throw new EvaluationStateError(
+        "A plan with assignments cannot have its rounds or rubric replaced. Create the next round instead.",
       );
-    }
-    const existingReviewerRows = existing
-      ? (
-          await this.env.DB.prepare(
-            `
+    if (activity?.hasAiAssessments)
+      throw new EvaluationStateError(
+        "A plan with AI assessments cannot have its rounds or rubric replaced. Create the next round instead.",
+      );
+    if (activity?.hasRunningAiAssessments)
+      throw new EvaluationStateError(
+        "Wait for every running AI review assessment in this plan to finish before replacing its rounds or rubric.",
+      );
+  }
+  if (existing) {
+    await assertPersistedScorecardConsistency(
+      context.env.DB,
+      viewer.organisationId,
+      viewer.eventId,
+      existing.id,
+      parsed.rounds,
+    );
+  }
+  const existingReviewerRows = existing
+    ? (
+        await context.env.DB.prepare(
+          `
             SELECT pool.id, pool.round_id AS roundId, pool.person_id AS personId,
                    pool.added_by_person_id AS addedByPersonId,
                    pool.revision, pool.created_at AS createdAt
@@ -167,21 +178,21 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
                 ON event.id = pool.event_id AND event.organisation_id = ?
              WHERE pool.event_id = ? AND round.plan_id = ?
           `,
-          )
-            .bind(viewer.organisationId, viewer.eventId, existing.id)
-            .all<{
-              id: string;
-              roundId: string;
-              personId: string;
-              addedByPersonId: string | null;
-              revision: number;
-              createdAt: number;
-            }>()
-        ).results
-      : [];
-    const planId = existing?.id ?? crypto.randomUUID();
-    const operationId = crypto.randomUUID();
-    const planHasNoReplacementBlockingActivity = `
+        )
+          .bind(viewer.organisationId, viewer.eventId, existing.id)
+          .all<{
+            id: string;
+            roundId: string;
+            personId: string;
+            addedByPersonId: string | null;
+            revision: number;
+            createdAt: number;
+          }>()
+      ).results
+    : [];
+  const planId = existing?.id ?? crypto.randomUUID();
+  const operationId = crypto.randomUUID();
+  const planHasNoReplacementBlockingActivity = `
       NOT EXISTS (
         SELECT 1
           FROM evaluator_assignments assignment
@@ -217,15 +228,16 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
            AND operation_round.plan_id = ?
       )
     `;
-    const commandStatements = this.commandClaimStatements(
-      commandState.prepared,
-    );
-    const domainStatementIndex = commandStatements.length;
-    const statements: D1PreparedStatement[] = [
-      ...commandStatements,
-      existing
-        ? this.env.DB.prepare(
-            `
+  const commandStatements = commandClaimStatements(
+    context,
+    commandState.prepared,
+  );
+  const domainStatementIndex = commandStatements.length;
+  const statements: D1PreparedStatement[] = [
+    ...commandStatements,
+    existing
+      ? context.env.DB.prepare(
+          `
             UPDATE events
                SET last_operation_id = ?, updated_at = unixepoch()
              WHERE id = ? AND organisation_id = ?
@@ -236,23 +248,23 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
                )
                ${commandGuard.sql}
           `,
-          ).bind(
-            operationId,
-            viewer.eventId,
-            viewer.organisationId,
-            planId,
-            parsed.revision,
-            planId,
-            viewer.eventId,
-            planId,
-            viewer.eventId,
-            viewer.eventId,
-            viewer.organisationId,
-            planId,
-            ...commandGuard.bindings,
-          )
-        : this.env.DB.prepare(
-            `
+        ).bind(
+          operationId,
+          viewer.eventId,
+          viewer.organisationId,
+          planId,
+          parsed.revision,
+          planId,
+          viewer.eventId,
+          planId,
+          viewer.eventId,
+          viewer.eventId,
+          viewer.organisationId,
+          planId,
+          ...commandGuard.bindings,
+        )
+      : context.env.DB.prepare(
+          `
             UPDATE events
                SET last_operation_id = ?, updated_at = unixepoch()
              WHERE id = ? AND organisation_id = ?
@@ -262,16 +274,16 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
                )
                ${commandGuard.sql}
           `,
-          ).bind(
-            operationId,
-            viewer.eventId,
-            viewer.organisationId,
-            ...commandGuard.bindings,
-          ),
-      ...(existing
-        ? [
-            this.env.DB.prepare(
-              `
+        ).bind(
+          operationId,
+          viewer.eventId,
+          viewer.organisationId,
+          ...commandGuard.bindings,
+        ),
+    ...(existing
+      ? [
+          context.env.DB.prepare(
+            `
         UPDATE evaluation_plans SET name = ?, status = ?, blinded_reviewing = ?, decision_role = ?, revision = revision + 1,
                updated_at = unixepoch()
          WHERE id = ? AND event_id = ? AND revision = ?
@@ -281,27 +293,27 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-            ).bind(
-              parsed.name,
-              parsed.status,
-              blindedReviewing,
-              parsed.decisionRole,
-              planId,
-              viewer.eventId,
-              parsed.revision,
-              planId,
-              viewer.eventId,
-              planId,
-              viewer.eventId,
-              viewer.eventId,
-              viewer.organisationId,
-              planId,
-              viewer.eventId,
-              viewer.organisationId,
-              operationId,
-            ),
-            this.env.DB.prepare(
-              `
+          ).bind(
+            parsed.name,
+            parsed.status,
+            blindedReviewing,
+            parsed.decisionRole,
+            planId,
+            viewer.eventId,
+            parsed.revision,
+            planId,
+            viewer.eventId,
+            planId,
+            viewer.eventId,
+            viewer.eventId,
+            viewer.organisationId,
+            planId,
+            viewer.eventId,
+            viewer.organisationId,
+            operationId,
+          ),
+          context.env.DB.prepare(
+            `
         DELETE FROM evaluation_rounds
          WHERE plan_id = ? AND event_id = ?
            AND ${planHasNoReplacementBlockingActivity}
@@ -314,34 +326,34 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-            ).bind(
-              // DELETE target.
-              planId,
-              viewer.eventId,
-              // No assignment activity in this plan.
-              planId,
-              viewer.eventId,
-              // No persisted AI assessment activity in this plan.
-              planId,
-              viewer.eventId,
-              // No running AI generation targeting this plan.
-              viewer.eventId,
-              viewer.organisationId,
-              planId,
-              // The preceding plan update must still be authoritative.
-              planId,
-              viewer.eventId,
-              parsed.revision + 1,
-              parsed.name,
-              parsed.status,
-              viewer.eventId,
-              viewer.organisationId,
-              operationId,
-            ),
-          ]
-        : [
-            this.env.DB.prepare(
-              `
+          ).bind(
+            // DELETE target.
+            planId,
+            viewer.eventId,
+            // No assignment activity in this plan.
+            planId,
+            viewer.eventId,
+            // No persisted AI assessment activity in this plan.
+            planId,
+            viewer.eventId,
+            // No running AI generation targeting this plan.
+            viewer.eventId,
+            viewer.organisationId,
+            planId,
+            // The preceding plan update must still be authoritative.
+            planId,
+            viewer.eventId,
+            parsed.revision + 1,
+            parsed.name,
+            parsed.status,
+            viewer.eventId,
+            viewer.organisationId,
+            operationId,
+          ),
+        ]
+      : [
+          context.env.DB.prepare(
+            `
         INSERT INTO evaluation_plans (
           id, event_id, name, status, blinded_reviewing, decision_role, revision,
           created_by_person_id, created_at, updated_at
@@ -353,25 +365,25 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
               WHERE current_plan.event_id = e.id AND current_plan.status <> 'archived'
            )
       `,
-            ).bind(
-              planId,
-              parsed.name,
-              parsed.status,
-              blindedReviewing,
-              parsed.decisionRole,
-              auditActor.personId,
-              viewer.eventId,
-              viewer.organisationId,
-              operationId,
-            ),
-          ]),
-    ];
-    for (const [roundIndex, round] of parsed.rounds.entries()) {
-      const closesAt =
-        round.closesAt !== undefined ? round.closesAt : (round.dueAt ?? null);
-      statements.push(
-        this.env.DB.prepare(
-          `
+          ).bind(
+            planId,
+            parsed.name,
+            parsed.status,
+            blindedReviewing,
+            parsed.decisionRole,
+            auditActor.personId,
+            viewer.eventId,
+            viewer.organisationId,
+            operationId,
+          ),
+        ]),
+  ];
+  for (const [roundIndex, round] of parsed.rounds.entries()) {
+    const closesAt =
+      round.closesAt !== undefined ? round.closesAt : (round.dueAt ?? null);
+    statements.push(
+      context.env.DB.prepare(
+        `
         INSERT INTO evaluation_rounds (
           id, event_id, plan_id, round_number, name, status, opens_at, closes_at,
           blinded_reviewing, scorecard_id, scorecard_version,
@@ -387,31 +399,31 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-        ).bind(
-          round.id,
-          roundIndex + 1,
-          round.name,
-          parsed.status === "active" && roundIndex === 0 ? "active" : "draft",
-          round.opensAt ? Math.floor(Date.parse(round.opensAt) / 1_000) : null,
-          closesAt ? Math.floor(Date.parse(closesAt) / 1_000) : null,
-          round.anonymous ? 1 : 0,
-          round.scorecardId ?? round.id,
-          round.scorecardVersion,
-          JSON.stringify(round.recommendationChoices),
-          planId,
-          viewer.eventId,
-          parsed.revision + 1,
-          parsed.name,
-          parsed.status,
-          viewer.eventId,
-          viewer.organisationId,
-          operationId,
-        ),
-      );
-      for (const criterion of round.criteria) {
-        statements.push(
-          this.env.DB.prepare(
-            `
+      ).bind(
+        round.id,
+        roundIndex + 1,
+        round.name,
+        parsed.status === "active" && roundIndex === 0 ? "active" : "draft",
+        round.opensAt ? Math.floor(Date.parse(round.opensAt) / 1_000) : null,
+        closesAt ? Math.floor(Date.parse(closesAt) / 1_000) : null,
+        round.anonymous ? 1 : 0,
+        round.scorecardId ?? round.id,
+        round.scorecardVersion,
+        JSON.stringify(round.recommendationChoices),
+        planId,
+        viewer.eventId,
+        parsed.revision + 1,
+        parsed.name,
+        parsed.status,
+        viewer.eventId,
+        viewer.organisationId,
+        operationId,
+      ),
+    );
+    for (const criterion of round.criteria) {
+      statements.push(
+        context.env.DB.prepare(
+          `
           INSERT INTO evaluation_criteria (
             id, event_id, round_id, name, description, input_type, options_json,
             weight_percent, required, position
@@ -425,33 +437,33 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
                 WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
              )
         `,
-          ).bind(
-            criterion.id,
-            criterion.name,
-            criterion.description || null,
-            criterion.inputType,
-            JSON.stringify(criterion.options),
-            criterion.weightPercent,
-            criterion.required ? 1 : 0,
-            criterion.position,
-            round.id,
-            viewer.eventId,
-            planId,
-            parsed.revision + 1,
-            parsed.name,
-            parsed.status,
-            viewer.eventId,
-            viewer.organisationId,
-            operationId,
-          ),
-        );
-      }
-      for (const reviewer of existingReviewerRows.filter(
-        (candidate) => candidate.roundId === round.id,
-      )) {
-        statements.push(
-          this.env.DB.prepare(
-            `
+        ).bind(
+          criterion.id,
+          criterion.name,
+          criterion.description || null,
+          criterion.inputType,
+          JSON.stringify(criterion.options),
+          criterion.weightPercent,
+          criterion.required ? 1 : 0,
+          criterion.position,
+          round.id,
+          viewer.eventId,
+          planId,
+          parsed.revision + 1,
+          parsed.name,
+          parsed.status,
+          viewer.eventId,
+          viewer.organisationId,
+          operationId,
+        ),
+      );
+    }
+    for (const reviewer of existingReviewerRows.filter(
+      (candidate) => candidate.roundId === round.id,
+    )) {
+      statements.push(
+        context.env.DB.prepare(
+          `
             INSERT INTO evaluation_round_reviewers (
               id, event_id, round_id, person_id, added_by_person_id,
               revision, created_at, updated_at
@@ -461,23 +473,23 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
               JOIN events e ON e.id = r.event_id AND e.organisation_id = ?
              WHERE r.id = ? AND r.event_id = ? AND r.plan_id = ?
           `,
-          ).bind(
-            reviewer.id,
-            reviewer.personId,
-            reviewer.addedByPersonId,
-            reviewer.revision,
-            reviewer.createdAt,
-            viewer.organisationId,
-            round.id,
-            viewer.eventId,
-            planId,
-          ),
-        );
-      }
+        ).bind(
+          reviewer.id,
+          reviewer.personId,
+          reviewer.addedByPersonId,
+          reviewer.revision,
+          reviewer.createdAt,
+          viewer.organisationId,
+          round.id,
+          viewer.eventId,
+          planId,
+        ),
+      );
     }
-    statements.push(
-      this.env.DB.prepare(
-        `
+  }
+  statements.push(
+    context.env.DB.prepare(
+      `
       INSERT INTO audit_events (
         id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, actor_id, action, entity_type, entity_id, metadata_json, created_at
       )
@@ -491,33 +503,33 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
           WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
        )
     `,
-      ).bind(
-        operationId,
-        auditActor.actorKind,
-        auditActor.origin,
-        viewer.organisationId,
-        viewer.eventId,
-        auditActor.personId,
-        auditActor.actorId,
-        planId,
-        JSON.stringify({
-          rounds: parsed.rounds.length,
-          blindedReviewing: Boolean(blindedReviewing),
-        }),
-        planId,
-        viewer.eventId,
-        parsed.revision + 1,
-        parsed.name,
-        parsed.status,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-    );
-    if (commandState.prepared) {
-      statements.push(
-        this.env.DB.prepare(
-          `
+    ).bind(
+      operationId,
+      auditActor.actorKind,
+      auditActor.origin,
+      viewer.organisationId,
+      viewer.eventId,
+      auditActor.personId,
+      auditActor.actorId,
+      planId,
+      JSON.stringify({
+        rounds: parsed.rounds.length,
+        blindedReviewing: Boolean(blindedReviewing),
+      }),
+      planId,
+      viewer.eventId,
+      parsed.revision + 1,
+      parsed.name,
+      parsed.status,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+  );
+  if (commandState.prepared) {
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE idempotency_records
              SET status = 'completed', response_status = 200,
                  response_json = json_object('planId', ?),
@@ -540,57 +552,56 @@ export class EvaluationPlanSaveWorkflow extends EvaluationServiceFoundation {
                   AND committed_event.last_operation_id = ?
              )
         `,
-        ).bind(
-          planId,
-          planId,
-          commandState.prepared.recordId,
-          viewer.organisationId,
-          viewer.eventId,
-          commandState.prepared.actor.actorId,
-          commandState.prepared.input.idempotencyKey,
-          commandState.prepared.input.requestHash,
-          planId,
-          parsed.revision + 1,
-          operationId,
-        ),
-      );
-    }
-    const results = await this.env.DB.batch(statements);
-    const claimed = results[domainStatementIndex];
-    if ((claimed.meta.changes ?? 0) !== 1) {
-      const replay = await this.recoverApiCommand(commandState.prepared);
-      if (replay) return replay.planId;
-      if (existing) {
-        const activity = await readReplacementBlockingActivity(existing.id);
-        if (activity?.hasAssignments) {
-          throw new EvaluationStateError(
-            "A plan with assignments cannot have its rounds or rubric replaced. Create the next round instead.",
-          );
-        }
-        if (activity?.hasAiAssessments) {
-          throw new EvaluationStateError(
-            "A plan with AI assessments cannot have its rounds or rubric replaced. Create the next round instead.",
-          );
-        }
-        if (activity?.hasRunningAiAssessments) {
-          throw new EvaluationStateError(
-            "A running AI review assessment appeared before the plan could be replaced. Wait for it to finish and try again.",
-          );
-        }
-      }
-      throw new EvaluationRevisionConflictError(
-        "The evaluation plan changed after it was loaded.",
-      );
-    }
-    if (commandState.prepared) {
-      const replay = await this.readApiCommand(commandState.prepared);
-      if (!replay) {
-        throw new Error(
-          "The evaluation plan command did not commit an idempotency result.",
+      ).bind(
+        planId,
+        planId,
+        commandState.prepared.recordId,
+        viewer.organisationId,
+        viewer.eventId,
+        commandState.prepared.actor.actorId,
+        commandState.prepared.input.idempotencyKey,
+        commandState.prepared.input.requestHash,
+        planId,
+        parsed.revision + 1,
+        operationId,
+      ),
+    );
+  }
+  const results = await context.env.DB.batch(statements);
+  const claimed = results[domainStatementIndex];
+  if ((claimed.meta.changes ?? 0) !== 1) {
+    const replay = await recoverApiCommand(context, commandState.prepared);
+    if (replay) return replay.planId;
+    if (existing) {
+      const activity = await readReplacementBlockingActivity(existing.id);
+      if (activity?.hasAssignments) {
+        throw new EvaluationStateError(
+          "A plan with assignments cannot have its rounds or rubric replaced. Create the next round instead.",
         );
       }
-      return replay.planId;
+      if (activity?.hasAiAssessments) {
+        throw new EvaluationStateError(
+          "A plan with AI assessments cannot have its rounds or rubric replaced. Create the next round instead.",
+        );
+      }
+      if (activity?.hasRunningAiAssessments) {
+        throw new EvaluationStateError(
+          "A running AI review assessment appeared before the plan could be replaced. Wait for it to finish and try again.",
+        );
+      }
     }
-    return planId;
+    throw new EvaluationRevisionConflictError(
+      "The evaluation plan changed after it was loaded.",
+    );
   }
+  if (commandState.prepared) {
+    const replay = await readApiCommand(context, commandState.prepared);
+    if (!replay) {
+      throw new Error(
+        "The evaluation plan command did not commit an idempotency result.",
+      );
+    }
+    return replay.planId;
+  }
+  return planId;
 }

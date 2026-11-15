@@ -802,6 +802,99 @@ describe("calendar fan-out workflows", () => {
     expect(providerCalls).toBe(0);
   });
 
+  it("retries a transient calendar email failure with identical idempotent content", async () => {
+    const { testEnv, queued, scheduleVersionId } =
+      await scheduledSpeakerEnvironment();
+    const service = new CalendarService(testEnv);
+    await service.queuePublishedSchedule(viewer, scheduleVersionId);
+    const request = calendarQueueMessageSchema.parse(queued[0]);
+    const delays: number[] = [];
+    const retryEnv = {
+      ...testEnv,
+      OPERATIONS_QUEUE: {
+        send: async (message: unknown, options?: QueueSendOptions) => {
+          queued.push(message);
+          if (options?.delaySeconds) delays.push(options.delaySeconds);
+        },
+      },
+    } as unknown as CloudflareEnvironment;
+    const requests: Array<{ key: string; body: string }> = [];
+    const provider = new ResendEmailProvider(
+      "calendar-provider-key",
+      async (_input, init) => {
+        requests.push({
+          key: new Headers(init?.headers).get("idempotency-key") ?? "",
+          body: String(init?.body),
+        });
+        return requests.length === 1
+          ? Response.json({ message: "Resend is busy." }, { status: 503 })
+          : Response.json({ id: "calendar-after-transient-failure" });
+      },
+    );
+    const state = () =>
+      env.DB.prepare(
+        `SELECT o.status AS operationStatus, csa.status AS attemptStatus,
+                d.status AS deliveryStatus, oi.status AS itemStatus
+           FROM operation_jobs o
+           JOIN calendar_sync_attempts csa ON csa.id = ?
+           JOIN calendar_invitations ci ON ci.id = csa.invitation_id
+           JOIN communication_deliveries d ON d.id = ci.delivery_id
+           JOIN operation_items oi ON oi.operation_id = o.id
+          WHERE o.id = ?`,
+      )
+        .bind(request.attemptId, request.operationId)
+        .first();
+
+    await processCalendarSync(request, retryEnv, { email: provider });
+    expect(requests).toHaveLength(1);
+    expect(delays).toEqual([5]);
+    await expect(state()).resolves.toEqual({
+      operationStatus: "queued",
+      attemptStatus: "queued",
+      deliveryStatus: "queued",
+      itemStatus: "pending",
+    });
+    const retry = calendarQueueMessageSchema.parse(queued.at(-1));
+    expect(retry).toEqual(request);
+
+    // A duplicate or early message waits for the backoff: it neither calls
+    // the provider nor fails the attempt it could not claim.
+    await expect(
+      processCalendarSync(retry, retryEnv, { email: provider }),
+    ).rejects.toMatchObject({
+      name: "QueueRetryNotDueError",
+      // The remaining wait, which shrinks as clock seconds pass.
+      retryAfterSeconds: expect.toSatisfy(
+        (seconds: number) => seconds >= 1 && seconds <= 5,
+      ),
+    });
+    expect(requests).toHaveLength(1);
+    await expect(state()).resolves.toEqual({
+      operationStatus: "queued",
+      attemptStatus: "queued",
+      deliveryStatus: "queued",
+      itemStatus: "pending",
+    });
+
+    await env.DB.prepare(
+      "UPDATE operation_jobs SET next_attempt_at = unixepoch() - 1 WHERE id = ?",
+    )
+      .bind(request.operationId)
+      .run();
+    await processCalendarSync(retry, retryEnv, { email: provider });
+    expect(requests).toHaveLength(2);
+    // DTSTAMP and the email body derive from the durable delivery, so the
+    // retried request is identical under the same idempotency key.
+    expect(requests[1]?.key).toBe(requests[0]?.key);
+    expect(requests[1]?.body).toBe(requests[0]?.body);
+    await expect(state()).resolves.toEqual({
+      operationStatus: "completed",
+      attemptStatus: "succeeded",
+      deliveryStatus: "sent",
+      itemStatus: "completed",
+    });
+  });
+
   it("cancels an earlier delivered request after a later update fails", async () => {
     const { testEnv, queued, sessionId, scheduleVersionId } =
       await scheduledSpeakerEnvironment();
@@ -823,8 +916,9 @@ describe("calendar fan-out workflows", () => {
     });
     const failedUpdate = calendarQueueMessageSchema.parse(queued.at(-1));
     await processCalendarSync(failedUpdate, testEnv, {
+      // A permanent rejection; transient 429/5xx responses retry instead.
       email: new ResendEmailProvider("calendar-provider-key", async () =>
-        Response.json({ message: "provider rejected update" }, { status: 500 }),
+        Response.json({ message: "provider rejected update" }, { status: 422 }),
       ),
     });
     expect(

@@ -11,14 +11,6 @@ import {
 } from "./ai-tool-execution";
 import type { AiEvidence } from "./ai-types";
 
-export function parseJson(value: string, context: string) {
-  try {
-    return JSON.parse(value) as unknown;
-  } catch (error) {
-    throw new Error(`${context} contains invalid JSON.`, { cause: error });
-  }
-}
-
 export function parseArguments<T>(
   name: string,
   value: string,

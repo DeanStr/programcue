@@ -6,6 +6,10 @@ import {
   type SbekDemoActivationOutcome,
 } from "~/platform/demo/sbek-invitation.server";
 import {
+  EVALUATION_RECIPIENT_EXCLUSION_REASON,
+  evaluationRecipientPolicy,
+} from "~/platform/evaluation/evaluation-outbound-policy.server";
+import {
   EvaluatorEmailAliasContextError,
   resolveEvaluatorEmailAlias,
 } from "~/platform/evaluation/evaluator-email-alias.server";
@@ -19,123 +23,149 @@ import {
   committeeChairAccessSchema,
   evaluationMemberInvitationSchema,
 } from "./evaluation-schema";
-import { EvaluationServiceFoundation } from "./evaluation-service-foundation.server";
+import {
+  assertEvaluationAccessAdministrator,
+  assertEvaluationManager,
+  assertViewerEvent,
+  type EvaluationContext,
+  projectCommand,
+} from "./evaluation-service-foundation.server";
 
-export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
-  async inviteEvaluationMember(viewer: Viewer, input: unknown) {
-    return this.projectCommand(
+export async function inviteEvaluationMember(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.member.invite",
+    input,
+    undefined,
+    () => inviteEvaluationMemberD1(context, viewer, input),
+  );
+}
+
+async function inviteEvaluationMemberD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const parsed = evaluationMemberInvitationSchema.parse(input);
+  let emailResolution: Awaited<ReturnType<typeof resolveEvaluatorEmailAlias>>;
+  try {
+    emailResolution = await resolveEvaluatorEmailAlias(
+      context.env,
       viewer,
-      "evaluation.member.invite",
-      input,
-      undefined,
-      () => this.inviteEvaluationMemberD1(viewer, input),
+      parsed.email,
+    );
+  } catch (error) {
+    if (error instanceof EvaluatorEmailAliasContextError) {
+      throw new EvaluationStateError(error.message);
+    }
+    throw error;
+  }
+  const deliveryIssue = emailDeliveryIssue(
+    emailResolution.email,
+    context.env.APP_ENV,
+  );
+  if (deliveryIssue) {
+    throw new EvaluationStateError(
+      `The evaluator invitation email address is not deliverable: ${deliveryIssue.toLowerCase()}.`,
     );
   }
-
-  protected async inviteEvaluationMemberD1(viewer: Viewer, input: unknown) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const parsed = evaluationMemberInvitationSchema.parse(input);
-    let emailResolution: Awaited<ReturnType<typeof resolveEvaluatorEmailAlias>>;
-    try {
-      emailResolution = await resolveEvaluatorEmailAlias(
-        this.env,
-        viewer,
-        parsed.email,
-      );
-    } catch (error) {
-      if (error instanceof EvaluatorEmailAliasContextError) {
-        throw new EvaluationStateError(error.message);
-      }
-      throw error;
-    }
-    const deliveryIssue = emailDeliveryIssue(
-      emailResolution.email,
-      this.env.APP_ENV,
+  const evaluationRecipients = await evaluationRecipientPolicy(
+    context.env,
+    viewer.organisationId,
+  );
+  if (
+    evaluationRecipients &&
+    !evaluationRecipients.allows(emailResolution.email)
+  ) {
+    throw new EvaluationStateError(
+      `The evaluator invitation email address is not deliverable: ${EVALUATION_RECIPIENT_EXCLUSION_REASON.toLowerCase()}. The evaluation operator can add a controlled address to EVALUATION_CONTROLLED_RECIPIENTS.`,
     );
-    if (deliveryIssue) {
-      throw new EvaluationStateError(
-        `The evaluator invitation email address is not deliverable: ${deliveryIssue.toLowerCase()}.`,
-      );
-    }
-    if (parsed.role === "committee_chair") {
-      this.assertEvaluationAccessAdministrator(viewer);
-    }
-    const roleLabel =
-      parsed.role === "committee_chair" ? "committee chair" : "evaluator";
-    const proposedPersonId = emailResolution.personId ?? crypto.randomUUID();
-    await this.env.DB.prepare(
-      `
+  }
+  if (parsed.role === "committee_chair") {
+    assertEvaluationAccessAdministrator(viewer);
+  }
+  const roleLabel =
+    parsed.role === "committee_chair" ? "committee chair" : "evaluator";
+  const proposedPersonId = emailResolution.personId ?? crypto.randomUUID();
+  await context.env.DB.prepare(
+    `
       INSERT INTO people (
         id, email, display_name, email_verified, profile_status,
         created_at, updated_at
       ) VALUES (?, ?, ?, 0, 'draft', unixepoch(), unixepoch())
       ON CONFLICT(email) DO NOTHING
     `,
-    )
-      .bind(proposedPersonId, emailResolution.email, parsed.name)
-      .run();
-    const person = await this.env.DB.prepare(
-      `
+  )
+    .bind(proposedPersonId, emailResolution.email, parsed.name)
+    .run();
+  const person = await context.env.DB.prepare(
+    `
       SELECT p.id
         FROM people p
         JOIN events e ON e.id = ? AND e.organisation_id = ?
        WHERE p.email = ? COLLATE NOCASE
          AND (? IS NULL OR p.id = ?)
     `,
+  )
+    .bind(
+      viewer.eventId,
+      viewer.organisationId,
+      emailResolution.email,
+      emailResolution.personId,
+      emailResolution.personId,
     )
-      .bind(
-        viewer.eventId,
-        viewer.organisationId,
-        emailResolution.email,
-        emailResolution.personId,
-        emailResolution.personId,
-      )
-      .first<{ id: string }>();
-    if (!person) {
-      throw new EvaluationStateError(
-        "The participant could not be added to the authorised event.",
-      );
-    }
-    const existing = await this.env.DB.prepare(
-      `
+    .first<{ id: string }>();
+  if (!person) {
+    throw new EvaluationStateError(
+      "The participant could not be added to the authorised event.",
+    );
+  }
+  const existing = await context.env.DB.prepare(
+    `
       SELECT id, accepted_at AS acceptedAt, revoked_at AS revokedAt
         FROM memberships
        WHERE organisation_id = ? AND event_id = ? AND person_id = ?
          AND role = ?
     `,
-    )
-      .bind(viewer.organisationId, viewer.eventId, person.id, parsed.role)
-      .first<{
-        id: string;
-        acceptedAt: number | null;
-        revokedAt: number | null;
-      }>();
-    if (existing?.acceptedAt && !existing.revokedAt) {
-      throw new EvaluationStateError(
-        `This person already has active ${roleLabel} access for the event.`,
-      );
-    }
-    if (parsed.teamId) {
-      const team = await this.env.DB.prepare(
-        `
+  )
+    .bind(viewer.organisationId, viewer.eventId, person.id, parsed.role)
+    .first<{
+      id: string;
+      acceptedAt: number | null;
+      revokedAt: number | null;
+    }>();
+  if (existing?.acceptedAt && !existing.revokedAt) {
+    throw new EvaluationStateError(
+      `This person already has active ${roleLabel} access for the event.`,
+    );
+  }
+  if (parsed.teamId) {
+    const team = await context.env.DB.prepare(
+      `
         SELECT id FROM evaluation_teams
          WHERE id = ? AND event_id = ? AND status = 'active'
       `,
-      )
-        .bind(parsed.teamId, viewer.eventId)
-        .first();
-      if (!team) {
-        throw new EvaluationStateError(
-          "The selected evaluation team is not active in this event.",
-        );
-      }
+    )
+      .bind(parsed.teamId, viewer.eventId)
+      .first();
+    if (!team) {
+      throw new EvaluationStateError(
+        "The selected evaluation team is not active in this event.",
+      );
     }
-    const membershipId = existing?.id ?? crypto.randomUUID();
-    const operationId = crypto.randomUUID();
-    const membershipMutation = existing
-      ? this.env.DB.prepare(
-          `
+  }
+  const membershipId = existing?.id ?? crypto.randomUUID();
+  const operationId = crypto.randomUUID();
+  const membershipMutation = existing
+    ? context.env.DB.prepare(
+        `
           UPDATE memberships
              SET invited_at = unixepoch(),
                  invitation_expires_at = unixepoch() + 604800,
@@ -149,18 +179,18 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                   AND last_operation_id = ?
              )
         `,
-        ).bind(
-          membershipId,
-          viewer.organisationId,
-          viewer.eventId,
-          person.id,
-          parsed.role,
-          viewer.eventId,
-          viewer.organisationId,
-          operationId,
-        )
-      : this.env.DB.prepare(
-          `
+      ).bind(
+        membershipId,
+        viewer.organisationId,
+        viewer.eventId,
+        person.id,
+        parsed.role,
+        viewer.eventId,
+        viewer.organisationId,
+        operationId,
+      )
+    : context.env.DB.prepare(
+        `
           INSERT INTO memberships (
             id, organisation_id, event_id, person_id, role, invited_at,
             invitation_expires_at, accepted_at, created_at
@@ -178,23 +208,23 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                   AND role = ?
              )
         `,
-        ).bind(
-          membershipId,
-          viewer.organisationId,
-          viewer.eventId,
-          person.id,
-          parsed.role,
-          viewer.eventId,
-          viewer.organisationId,
-          operationId,
-          viewer.organisationId,
-          viewer.eventId,
-          person.id,
-          parsed.role,
-        );
-    const statements: D1PreparedStatement[] = [
-      this.env.DB.prepare(
-        `
+      ).bind(
+        membershipId,
+        viewer.organisationId,
+        viewer.eventId,
+        person.id,
+        parsed.role,
+        viewer.eventId,
+        viewer.organisationId,
+        operationId,
+        viewer.organisationId,
+        viewer.eventId,
+        person.id,
+        parsed.role,
+      );
+  const statements: D1PreparedStatement[] = [
+    context.env.DB.prepare(
+      `
         UPDATE events SET last_operation_id = ?, updated_at = unixepoch()
          WHERE id = ? AND organisation_id = ?
            AND NOT EXISTS (
@@ -214,21 +244,21 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
              )
            )
       `,
-      ).bind(
-        operationId,
-        viewer.eventId,
-        viewer.organisationId,
-        person.id,
-        parsed.role,
-        parsed.teamId,
-        parsed.teamId,
-      ),
-      membershipMutation,
-    ];
-    if (parsed.teamId) {
-      statements.push(
-        this.env.DB.prepare(
-          `
+    ).bind(
+      operationId,
+      viewer.eventId,
+      viewer.organisationId,
+      person.id,
+      parsed.role,
+      parsed.teamId,
+      parsed.teamId,
+    ),
+    membershipMutation,
+  ];
+  if (parsed.teamId) {
+    statements.push(
+      context.env.DB.prepare(
+        `
           INSERT INTO evaluation_team_members (
             team_id, event_id, person_id, role, joined_at, removed_at
           )
@@ -246,20 +276,20 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
           ON CONFLICT(team_id, person_id) DO UPDATE SET
             role = 'evaluator', joined_at = unixepoch(), removed_at = NULL
         `,
-        ).bind(
-          parsed.teamId,
-          viewer.eventId,
-          person.id,
-          membershipId,
-          viewer.organisationId,
-          viewer.eventId,
-          person.id,
-        ),
-      );
-    }
-    statements.push(
-      this.env.DB.prepare(
-        `
+      ).bind(
+        parsed.teamId,
+        viewer.eventId,
+        person.id,
+        membershipId,
+        viewer.organisationId,
+        viewer.eventId,
+        person.id,
+      ),
+    );
+  }
+  statements.push(
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
           entity_type, entity_id, metadata_json, created_at
@@ -280,148 +310,151 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                 AND last_operation_id = ?
            )
       `,
-      ).bind(
-        crypto.randomUUID(),
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        `membership.${parsed.role}.invited`,
-        JSON.stringify({
-          enteredEmail: emailResolution.routing?.enteredEmail ?? parsed.email,
-          email: emailResolution.email,
-          teamId: parsed.teamId,
-          evaluatorEmailRouting: emailResolution.routing,
-        }),
-        membershipId,
-        viewer.organisationId,
-        viewer.eventId,
-        person.id,
-        parsed.role,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
+    ).bind(
+      crypto.randomUUID(),
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      `membership.${parsed.role}.invited`,
+      JSON.stringify({
+        enteredEmail: emailResolution.routing?.enteredEmail ?? parsed.email,
+        email: emailResolution.email,
+        teamId: parsed.teamId,
+        evaluatorEmailRouting: emailResolution.routing,
+      }),
+      membershipId,
+      viewer.organisationId,
+      viewer.eventId,
+      person.id,
+      parsed.role,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+  );
+  const results = await context.env.DB.batch(statements);
+  if (
+    (results[0]?.meta.changes ?? 0) !== 1 ||
+    (results[1]?.meta.changes ?? 0) !== 1 ||
+    (results.at(-1)?.meta.changes ?? 0) !== 1
+  ) {
+    throw new EvaluationRevisionConflictError(
+      "Evaluation access or team membership changed before the invitation could be saved.",
     );
-    const results = await this.env.DB.batch(statements);
-    if (
-      (results[0]?.meta.changes ?? 0) !== 1 ||
-      (results[1]?.meta.changes ?? 0) !== 1 ||
-      (results.at(-1)?.meta.changes ?? 0) !== 1
-    ) {
-      throw new EvaluationRevisionConflictError(
-        "Evaluation access or team membership changed before the invitation could be saved.",
-      );
-    }
-    if (String(this.env.DEMO_MODE) === "true") {
-      let demoAccessActivation: SbekDemoActivationOutcome = "not_fixture";
-      if (parsed.role === "evaluator") {
-        try {
-          demoAccessActivation = await activateSbekDemoInvitation(this.env, {
-            membershipId,
-            organisationId: viewer.organisationId,
-            eventId: viewer.eventId,
-            actorPersonId: viewer.personId,
-            role: "evaluator",
-          });
-        } catch (error) {
-          throw new EvaluationDemoActivationError(membershipId, error);
-        }
+  }
+  if (String(context.env.DEMO_MODE) === "true") {
+    let demoAccessActivation: SbekDemoActivationOutcome = "not_fixture";
+    if (parsed.role === "evaluator") {
+      try {
+        demoAccessActivation = await activateSbekDemoInvitation(context.env, {
+          membershipId,
+          organisationId: viewer.organisationId,
+          eventId: viewer.eventId,
+          actorPersonId: viewer.personId,
+          role: "evaluator",
+        });
+      } catch (error) {
+        throw new EvaluationDemoActivationError(membershipId, error);
       }
-      return {
-        membershipId,
-        delivery: "demo_not_sent" as const,
-        demoAccessActivation,
-        ...(emailResolution.routing
-          ? { routing: emailResolution.routing }
-          : {}),
-      };
-    }
-    try {
-      await createAuth(this.env).api.signInMagicLink({
-        body: {
-          email: emailResolution.email,
-          callbackURL:
-            parsed.role === "committee_chair"
-              ? "/admin/review"
-              : "/review/workbench",
-        },
-        headers: new Headers({ origin: this.env.BETTER_AUTH_URL }),
-      });
-    } catch (error) {
-      throw new EvaluationInvitationDeliveryError(
-        membershipId,
-        roleLabel,
-        error,
-      );
     }
     return {
       membershipId,
-      delivery: "sent" as const,
+      delivery: "demo_not_sent" as const,
+      demoAccessActivation,
       ...(emailResolution.routing ? { routing: emailResolution.routing } : {}),
     };
   }
-
-  async changeCommitteeChairAccess(viewer: Viewer, input: unknown) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.committee_chair.access",
-      input,
-      undefined,
-      () => this.changeCommitteeChairAccessD1(viewer, input),
-    );
+  try {
+    await createAuth(context.env).api.signInMagicLink({
+      body: {
+        email: emailResolution.email,
+        callbackURL:
+          parsed.role === "committee_chair"
+            ? "/admin/review"
+            : "/review/workbench",
+      },
+      headers: new Headers({ origin: context.env.BETTER_AUTH_URL }),
+    });
+  } catch (error) {
+    throw new EvaluationInvitationDeliveryError(membershipId, roleLabel, error);
   }
+  return {
+    membershipId,
+    delivery: "sent" as const,
+    ...(emailResolution.routing ? { routing: emailResolution.routing } : {}),
+  };
+}
 
-  protected async changeCommitteeChairAccessD1(viewer: Viewer, input: unknown) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationAccessAdministrator(viewer);
-    const parsed = committeeChairAccessSchema.parse(input);
-    const current = await this.env.DB.prepare(
-      `
+export async function changeCommitteeChairAccess(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.committee_chair.access",
+    input,
+    undefined,
+    () => changeCommitteeChairAccessD1(context, viewer, input),
+  );
+}
+
+async function changeCommitteeChairAccessD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationAccessAdministrator(viewer);
+  const parsed = committeeChairAccessSchema.parse(input);
+  const current = await context.env.DB.prepare(
+    `
       SELECT id, accepted_at AS acceptedAt, revoked_at AS revokedAt
         FROM memberships
        WHERE organisation_id = ? AND event_id = ? AND person_id = ?
          AND role = 'committee_chair'
     `,
-    )
-      .bind(viewer.organisationId, viewer.eventId, parsed.personId)
-      .first<{
-        id: string;
-        acceptedAt: number | null;
-        revokedAt: number | null;
-      }>();
-    const active = Boolean(current?.acceptedAt && !current.revokedAt);
-    if (parsed.operation === "promote") {
-      if (active) {
-        throw new EvaluationStateError(
-          "This person already has active committee-chair access.",
-        );
-      }
-      const evaluator = await this.env.DB.prepare(
-        `
+  )
+    .bind(viewer.organisationId, viewer.eventId, parsed.personId)
+    .first<{
+      id: string;
+      acceptedAt: number | null;
+      revokedAt: number | null;
+    }>();
+  const active = Boolean(current?.acceptedAt && !current.revokedAt);
+  if (parsed.operation === "promote") {
+    if (active) {
+      throw new EvaluationStateError(
+        "This person already has active committee-chair access.",
+      );
+    }
+    const evaluator = await context.env.DB.prepare(
+      `
         SELECT 1 FROM memberships
          WHERE organisation_id = ? AND event_id = ? AND person_id = ?
            AND role = 'evaluator' AND accepted_at IS NOT NULL
            AND revoked_at IS NULL
       `,
-      )
-        .bind(viewer.organisationId, viewer.eventId, parsed.personId)
-        .first();
-      if (!evaluator) {
-        throw new EvaluationStateError(
-          "Only an active evaluator can be promoted directly. Invite a new committee chair instead.",
-        );
-      }
-    } else if (!active || !current) {
+    )
+      .bind(viewer.organisationId, viewer.eventId, parsed.personId)
+      .first();
+    if (!evaluator) {
       throw new EvaluationStateError(
-        "Active committee-chair access was not found.",
+        "Only an active evaluator can be promoted directly. Invite a new committee chair instead.",
       );
     }
+  } else if (!active || !current) {
+    throw new EvaluationStateError(
+      "Active committee-chair access was not found.",
+    );
+  }
 
-    const membershipId = current?.id ?? crypto.randomUUID();
-    const operationId = crypto.randomUUID();
-    const expectedAccessSql =
-      parsed.operation === "promote"
-        ? `NOT EXISTS (
+  const membershipId = current?.id ?? crypto.randomUUID();
+  const operationId = crypto.randomUUID();
+  const expectedAccessSql =
+    parsed.operation === "promote"
+      ? `NOT EXISTS (
              SELECT 1 FROM memberships active_chair
               WHERE active_chair.event_id = events.id
                 AND active_chair.person_id = ?
@@ -437,7 +470,7 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                 AND active_evaluator.accepted_at IS NOT NULL
                 AND active_evaluator.revoked_at IS NULL
            )`
-        : `EXISTS (
+      : `EXISTS (
              SELECT 1 FROM memberships active_chair
               WHERE active_chair.id = ?
                 AND active_chair.event_id = events.id
@@ -446,15 +479,15 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                 AND active_chair.accepted_at IS NOT NULL
                 AND active_chair.revoked_at IS NULL
            )`;
-    const expectedAccessBindings =
-      parsed.operation === "promote"
-        ? [parsed.personId, parsed.personId]
-        : [membershipId, parsed.personId];
-    const accessMutation =
-      parsed.operation === "promote"
-        ? current
-          ? this.env.DB.prepare(
-              `
+  const expectedAccessBindings =
+    parsed.operation === "promote"
+      ? [parsed.personId, parsed.personId]
+      : [membershipId, parsed.personId];
+  const accessMutation =
+    parsed.operation === "promote"
+      ? current
+        ? context.env.DB.prepare(
+            `
               UPDATE memberships
                  SET invited_at = COALESCE(invited_at, unixepoch()),
                      invitation_expires_at = NULL, accepted_at = unixepoch(),
@@ -467,17 +500,17 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                       AND last_operation_id = ?
                  )
             `,
-            ).bind(
-              membershipId,
-              viewer.organisationId,
-              viewer.eventId,
-              parsed.personId,
-              viewer.eventId,
-              viewer.organisationId,
-              operationId,
-            )
-          : this.env.DB.prepare(
-              `
+          ).bind(
+            membershipId,
+            viewer.organisationId,
+            viewer.eventId,
+            parsed.personId,
+            viewer.eventId,
+            viewer.organisationId,
+            operationId,
+          )
+        : context.env.DB.prepare(
+            `
               INSERT INTO memberships (
                 id, organisation_id, event_id, person_id, role, invited_at,
                 invitation_expires_at, accepted_at, created_at
@@ -490,17 +523,17 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                     AND last_operation_id = ?
                )
             `,
-            ).bind(
-              membershipId,
-              viewer.organisationId,
-              viewer.eventId,
-              parsed.personId,
-              viewer.eventId,
-              viewer.organisationId,
-              operationId,
-            )
-        : this.env.DB.prepare(
-            `
+          ).bind(
+            membershipId,
+            viewer.organisationId,
+            viewer.eventId,
+            parsed.personId,
+            viewer.eventId,
+            viewer.organisationId,
+            operationId,
+          )
+      : context.env.DB.prepare(
+          `
             UPDATE memberships SET revoked_at = unixepoch()
              WHERE id = ? AND organisation_id = ? AND event_id = ?
                AND person_id = ? AND role = 'committee_chair'
@@ -511,33 +544,33 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                     AND last_operation_id = ?
                )
           `,
-          ).bind(
-            membershipId,
-            viewer.organisationId,
-            viewer.eventId,
-            parsed.personId,
-            viewer.eventId,
-            viewer.organisationId,
-            operationId,
-          );
-    const statements: D1PreparedStatement[] = [
-      this.env.DB.prepare(
-        `
+        ).bind(
+          membershipId,
+          viewer.organisationId,
+          viewer.eventId,
+          parsed.personId,
+          viewer.eventId,
+          viewer.organisationId,
+          operationId,
+        );
+  const statements: D1PreparedStatement[] = [
+    context.env.DB.prepare(
+      `
         UPDATE events SET last_operation_id = ?, updated_at = unixepoch()
          WHERE id = ? AND organisation_id = ? AND ${expectedAccessSql}
       `,
-      ).bind(
-        operationId,
-        viewer.eventId,
-        viewer.organisationId,
-        ...expectedAccessBindings,
-      ),
-      accessMutation,
-    ];
-    if (parsed.operation === "revoke") {
-      statements.push(
-        this.env.DB.prepare(
-          `
+    ).bind(
+      operationId,
+      viewer.eventId,
+      viewer.organisationId,
+      ...expectedAccessBindings,
+    ),
+    accessMutation,
+  ];
+  if (parsed.operation === "revoke") {
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE evaluation_teams
              SET chair_person_id = NULL, updated_at = unixepoch()
            WHERE event_id = ? AND chair_person_id = ?
@@ -547,15 +580,15 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                   AND last_operation_id = ?
              )
         `,
-        ).bind(
-          viewer.eventId,
-          parsed.personId,
-          viewer.eventId,
-          viewer.organisationId,
-          operationId,
-        ),
-        this.env.DB.prepare(
-          `
+      ).bind(
+        viewer.eventId,
+        parsed.personId,
+        viewer.eventId,
+        viewer.organisationId,
+        operationId,
+      ),
+      context.env.DB.prepare(
+        `
           UPDATE evaluation_team_members SET role = 'evaluator'
            WHERE event_id = ? AND person_id = ? AND removed_at IS NULL
              AND role = 'chair'
@@ -565,18 +598,18 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                   AND last_operation_id = ?
              )
         `,
-        ).bind(
-          viewer.eventId,
-          parsed.personId,
-          viewer.eventId,
-          viewer.organisationId,
-          operationId,
-        ),
-      );
-    }
-    statements.push(
-      this.env.DB.prepare(
-        `
+      ).bind(
+        viewer.eventId,
+        parsed.personId,
+        viewer.eventId,
+        viewer.organisationId,
+        operationId,
+      ),
+    );
+  }
+  statements.push(
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
           entity_type, entity_id, metadata_json, created_at
@@ -599,36 +632,35 @@ export class EvaluationAccessWorkflows extends EvaluationServiceFoundation {
                 )
            )
       `,
-      ).bind(
-        crypto.randomUUID(),
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        `membership.committee_chair.${
-          parsed.operation === "promote" ? "promoted" : "revoked"
-        }`,
-        membershipId,
-        JSON.stringify({ personId: parsed.personId }),
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-        membershipId,
-        viewer.eventId,
-        parsed.personId,
-        parsed.operation,
-        parsed.operation,
-      ),
+    ).bind(
+      crypto.randomUUID(),
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      `membership.committee_chair.${
+        parsed.operation === "promote" ? "promoted" : "revoked"
+      }`,
+      membershipId,
+      JSON.stringify({ personId: parsed.personId }),
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+      membershipId,
+      viewer.eventId,
+      parsed.personId,
+      parsed.operation,
+      parsed.operation,
+    ),
+  );
+  const results = await context.env.DB.batch(statements);
+  if (
+    (results[0]?.meta.changes ?? 0) !== 1 ||
+    (results[1]?.meta.changes ?? 0) !== 1 ||
+    (results.at(-1)?.meta.changes ?? 0) !== 1
+  ) {
+    throw new EvaluationRevisionConflictError(
+      "Committee-chair access changed before this operation could be committed.",
     );
-    const results = await this.env.DB.batch(statements);
-    if (
-      (results[0]?.meta.changes ?? 0) !== 1 ||
-      (results[1]?.meta.changes ?? 0) !== 1 ||
-      (results.at(-1)?.meta.changes ?? 0) !== 1
-    ) {
-      throw new EvaluationRevisionConflictError(
-        "Committee-chair access changed before this operation could be committed.",
-      );
-    }
-    return { membershipId, operation: parsed.operation };
   }
+  return { membershipId, operation: parsed.operation };
 }

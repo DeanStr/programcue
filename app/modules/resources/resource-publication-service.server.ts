@@ -1,14 +1,14 @@
-import {
-  AirtableProviderBoundary,
-  airtableCommandKey,
-} from "~/modules/airtable/airtable-provider-boundary.server";
+import { airtableCommandKey } from "~/modules/airtable/airtable-provider-boundary.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import {
   parseResourceDocument,
   validateResourceDocumentEmbeds,
 } from "./resource-content";
 import { resourceEmbedConfiguration } from "./resource-embed-policy";
-import { ResourceServiceBase } from "./resource-service-base.server";
+import {
+  assertEvent,
+  type ResourceContext,
+} from "./resource-service-base.server";
 import {
   participantAudienceSql,
   ResourceAudienceError,
@@ -135,21 +135,14 @@ const publicationAudienceGuardSql = `
   )
 `;
 
-export class ResourcePublicationService extends ResourceServiceBase {
-  private readonly airtable: AirtableProviderBoundary;
-
-  constructor(
-    env: CloudflareEnvironment,
-    airtable: AirtableProviderBoundary = new AirtableProviderBoundary(env),
-  ) {
-    super(env);
-    this.airtable = airtable;
-  }
-
-  async hasInvalidAudience(eventId: string, personIds: string[]) {
-    if (!personIds.length) return false;
-    const row = await this.env.DB.prepare(
-      `SELECT 1 FROM json_each(?) requested
+export async function hasInvalidAudience(
+  context: ResourceContext,
+  eventId: string,
+  personIds: string[],
+) {
+  if (!personIds.length) return false;
+  const row = await context.env.DB.prepare(
+    `SELECT 1 FROM json_each(?) requested
         WHERE NOT EXISTS (
           SELECT 1 FROM memberships membership
            WHERE membership.event_id = ?
@@ -163,51 +156,61 @@ export class ResourcePublicationService extends ResourceServiceBase {
              AND relationship.person_id = CAST(requested.value AS TEXT)
         )
         LIMIT 1`,
-    )
-      .bind(JSON.stringify(personIds), eventId, eventId)
-      .first();
-    return Boolean(row);
-  }
+  )
+    .bind(JSON.stringify(personIds), eventId, eventId)
+    .first();
+  return Boolean(row);
+}
 
-  async hasSlugConflict(eventId: string, slug: string, pageId: string) {
-    return Boolean(
-      await this.env.DB.prepare(
-        `SELECT 1 FROM resource_pages
+export async function hasSlugConflict(
+  context: ResourceContext,
+  eventId: string,
+  slug: string,
+  pageId: string,
+) {
+  return Boolean(
+    await context.env.DB.prepare(
+      `SELECT 1 FROM resource_pages
           WHERE event_id = ? AND slug = ? AND id <> ? LIMIT 1`,
-      )
-        .bind(eventId, slug, pageId)
-        .first(),
-    );
-  }
+    )
+      .bind(eventId, slug, pageId)
+      .first(),
+  );
+}
 
-  async customAudiencePersonIds(eventId: string, versionId: string) {
-    const audience = await this.env.DB.prepare(
-      `SELECT target_id AS id FROM resource_audiences
+export async function customAudiencePersonIds(
+  context: ResourceContext,
+  eventId: string,
+  versionId: string,
+) {
+  const audience = await context.env.DB.prepare(
+    `SELECT target_id AS id FROM resource_audiences
         WHERE event_id = ? AND resource_page_version_id = ?
           AND target_type = 'person'
         ORDER BY target_id`,
-    )
-      .bind(eventId, versionId)
-      .all<{ id: string }>();
-    return audience.results.map((target) => target.id);
-  }
+  )
+    .bind(eventId, versionId)
+    .all<{ id: string }>();
+  return audience.results.map((target) => target.id);
+}
 
-  private async acknowledgementTaskStatements(
-    viewer: Viewer,
-    page: {
-      id: string;
-      title: string;
-      versionId: string;
-      acknowledgementRequired: number;
-    },
-    operationId: string,
-    eligibleIds: string[],
-  ) {
-    const templateId = `resource-ack:${page.id}`;
-    if (!page.acknowledgementRequired) {
-      return [
-        this.env.DB.prepare(
-          `
+async function acknowledgementTaskStatements(
+  context: ResourceContext,
+  viewer: Viewer,
+  page: {
+    id: string;
+    title: string;
+    versionId: string;
+    acknowledgementRequired: number;
+  },
+  operationId: string,
+  eligibleIds: string[],
+) {
+  const templateId = `resource-ack:${page.id}`;
+  if (!page.acknowledgementRequired) {
+    return [
+      context.env.DB.prepare(
+        `
           UPDATE task_instances
              SET status = 'waived', readiness_state = 'on_track', readiness_percent = 100,
                  evidence_json = ?, completed_at = unixepoch(), completed_by_person_id = ?,
@@ -215,35 +218,35 @@ export class ResourcePublicationService extends ResourceServiceBase {
            WHERE event_id = ? AND template_id = ? AND status NOT IN ('completed','waived')
              AND ${successfulResourcePublishAttemptSql}
         `,
-        ).bind(
-          JSON.stringify({
-            reason: "Published resource no longer requires acknowledgement",
-          }),
-          viewer.personId,
-          viewer.eventId,
-          templateId,
-          page.versionId,
-          operationId,
-        ),
-        this.env.DB.prepare(
-          `
+      ).bind(
+        JSON.stringify({
+          reason: "Published resource no longer requires acknowledgement",
+        }),
+        viewer.personId,
+        viewer.eventId,
+        templateId,
+        page.versionId,
+        operationId,
+      ),
+      context.env.DB.prepare(
+        `
           DELETE FROM task_template_dependencies
            WHERE depends_on_template_id = ?
              AND ${successfulResourcePublishAttemptSql}
         `,
-        ).bind(templateId, page.versionId, operationId),
-        this.env.DB.prepare(
-          `
+      ).bind(templateId, page.versionId, operationId),
+      context.env.DB.prepare(
+        `
           UPDATE task_templates SET status = 'archived', updated_at = unixepoch()
            WHERE id = ? AND event_id = ?
              AND ${successfulResourcePublishAttemptSql}
         `,
-        ).bind(templateId, viewer.eventId, page.versionId, operationId),
-      ];
-    }
-    const statements = [
-      this.env.DB.prepare(
-        `
+      ).bind(templateId, viewer.eventId, page.versionId, operationId),
+    ];
+  }
+  const statements = [
+    context.env.DB.prepare(
+      `
         INSERT INTO task_templates (
           id, event_id, name, description, target_type, task_type, impact, evidence_mode,
           due_anchor, auto_assign_on_acceptance, configuration_json, status, created_at, updated_at
@@ -253,21 +256,21 @@ export class ResourcePublicationService extends ResourceServiceBase {
           configuration_json = excluded.configuration_json, status = 'active', updated_at = unixepoch()
         WHERE task_templates.event_id = excluded.event_id
       `,
-      ).bind(
-        templateId,
-        viewer.eventId,
-        `Read ${page.title}`,
-        "Read and acknowledge the current published version.",
-        JSON.stringify({ resourcePageId: page.id }),
-        page.versionId,
-        operationId,
-      ),
-    ];
-    if (eligibleIds.length) {
-      const eligibleIdsJson = JSON.stringify(eligibleIds);
-      statements.push(
-        this.env.DB.prepare(
-          `
+    ).bind(
+      templateId,
+      viewer.eventId,
+      `Read ${page.title}`,
+      "Read and acknowledge the current published version.",
+      JSON.stringify({ resourcePageId: page.id }),
+      page.versionId,
+      operationId,
+    ),
+  ];
+  if (eligibleIds.length) {
+    const eligibleIdsJson = JSON.stringify(eligibleIds);
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE task_instances
              SET title = ?, description = ?, status = 'not_started', readiness_state = 'on_track',
                  readiness_percent = 0, evidence_json = NULL, completed_at = NULL,
@@ -276,17 +279,17 @@ export class ResourcePublicationService extends ResourceServiceBase {
              AND target_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))
              AND ${successfulResourcePublishAttemptSql}
         `,
-        ).bind(
-          `Read ${page.title}`,
-          "Read and acknowledge the current published version.",
-          viewer.eventId,
-          templateId,
-          eligibleIdsJson,
-          page.versionId,
-          operationId,
-        ),
-        this.env.DB.prepare(
-          `
+      ).bind(
+        `Read ${page.title}`,
+        "Read and acknowledge the current published version.",
+        viewer.eventId,
+        templateId,
+        eligibleIdsJson,
+        page.versionId,
+        operationId,
+      ),
+      context.env.DB.prepare(
+        `
           UPDATE task_instances
              SET status = 'waived', readiness_state = 'on_track', readiness_percent = 100,
                  evidence_json = ?, completed_at = unixepoch(), completed_by_person_id = ?,
@@ -296,20 +299,20 @@ export class ResourcePublicationService extends ResourceServiceBase {
              AND status <> 'waived'
              AND ${successfulResourcePublishAttemptSql}
         `,
-        ).bind(
-          JSON.stringify({ reason: "Resource audience changed" }),
-          viewer.personId,
-          viewer.eventId,
-          templateId,
-          eligibleIdsJson,
-          page.versionId,
-          operationId,
-        ),
-      );
-    } else {
-      statements.push(
-        this.env.DB.prepare(
-          `
+      ).bind(
+        JSON.stringify({ reason: "Resource audience changed" }),
+        viewer.personId,
+        viewer.eventId,
+        templateId,
+        eligibleIdsJson,
+        page.versionId,
+        operationId,
+      ),
+    );
+  } else {
+    statements.push(
+      context.env.DB.prepare(
+        `
         UPDATE task_instances
            SET status = 'waived', readiness_state = 'on_track', readiness_percent = 100,
                evidence_json = ?, completed_at = unixepoch(), completed_by_person_id = ?,
@@ -317,20 +320,20 @@ export class ResourcePublicationService extends ResourceServiceBase {
          WHERE event_id = ? AND template_id = ? AND status <> 'waived'
            AND ${successfulResourcePublishAttemptSql}
       `,
-        ).bind(
-          JSON.stringify({ reason: "Resource audience changed" }),
-          viewer.personId,
-          viewer.eventId,
-          templateId,
-          page.versionId,
-          operationId,
-        ),
-      );
-    }
-    if (eligibleIds.length) {
-      statements.push(
-        this.env.DB.prepare(
-          `
+      ).bind(
+        JSON.stringify({ reason: "Resource audience changed" }),
+        viewer.personId,
+        viewer.eventId,
+        templateId,
+        page.versionId,
+        operationId,
+      ),
+    );
+  }
+  if (eligibleIds.length) {
+    statements.push(
+      context.env.DB.prepare(
+        `
         INSERT OR IGNORE INTO task_instances (
           id, event_id, template_id, target_type, target_id, owner_person_id, title, description,
           task_type, impact, status, readiness_state, evidence_mode,
@@ -345,30 +348,31 @@ export class ResourcePublicationService extends ResourceServiceBase {
               ON template.id = ? AND template.event_id = ?
            WHERE ${successfulResourcePublishAttemptSql}
       `,
-        ).bind(
-          `resource-ack:${page.id}:`,
-          viewer.eventId,
-          templateId,
-          `Read ${page.title}`,
-          "Read and acknowledge the current published version.",
-          JSON.stringify(eligibleIds),
-          templateId,
-          viewer.eventId,
-          page.versionId,
-          operationId,
-        ),
-      );
-    }
-    return statements;
+      ).bind(
+        `resource-ack:${page.id}:`,
+        viewer.eventId,
+        templateId,
+        `Read ${page.title}`,
+        "Read and acknowledge the current published version.",
+        JSON.stringify(eligibleIds),
+        templateId,
+        viewer.eventId,
+        page.versionId,
+        operationId,
+      ),
+    );
   }
+  return statements;
+}
 
-  private async eligibleAcknowledgementSpeakerIds(
-    viewer: Viewer,
-    pageId: string,
-    versionId: string,
-  ) {
-    const speakers = await this.env.DB.prepare(
-      `
+async function eligibleAcknowledgementSpeakerIds(
+  context: ResourceContext,
+  viewer: Viewer,
+  pageId: string,
+  versionId: string,
+) {
+  const speakers = await context.env.DB.prepare(
+    `
       WITH event_speakers(person_id) AS (
         SELECT person_id FROM memberships
          WHERE event_id = ? AND role = 'speaker' AND accepted_at IS NOT NULL AND revoked_at IS NULL
@@ -382,40 +386,42 @@ export class ResourcePublicationService extends ResourceServiceBase {
        WHERE ${participantAudienceSql("event_speakers.person_id", "rv")}
        ORDER BY event_speakers.person_id
     `,
-    )
-      .bind(viewer.eventId, viewer.eventId, pageId, viewer.eventId, versionId)
-      .all<{ id: string }>();
-    return speakers.results.map((speaker) => speaker.id);
-  }
+  )
+    .bind(viewer.eventId, viewer.eventId, pageId, viewer.eventId, versionId)
+    .all<{ id: string }>();
+  return speakers.results.map((speaker) => speaker.id);
+}
 
-  async getPublicationImpact(
-    viewer: Viewer,
-    page: {
-      id: string;
-      versionId: string;
-      acknowledgementRequired: number;
-    },
-  ) {
-    const eligibleSpeakerIds = page.acknowledgementRequired
-      ? await this.eligibleAcknowledgementSpeakerIds(
-          viewer,
-          page.id,
-          page.versionId,
-        )
-      : [];
-    const templateId = `resource-ack:${page.id}`;
-    const [existing, blockingDependents, templateDependencies] =
-      await Promise.all([
-        this.env.DB.prepare(
-          `SELECT target_id AS targetId, status
+export async function getPublicationImpact(
+  context: ResourceContext,
+  viewer: Viewer,
+  page: {
+    id: string;
+    versionId: string;
+    acknowledgementRequired: number;
+  },
+) {
+  const eligibleSpeakerIds = page.acknowledgementRequired
+    ? await eligibleAcknowledgementSpeakerIds(
+        context,
+        viewer,
+        page.id,
+        page.versionId,
+      )
+    : [];
+  const templateId = `resource-ack:${page.id}`;
+  const [existing, blockingDependents, templateDependencies] =
+    await Promise.all([
+      context.env.DB.prepare(
+        `SELECT target_id AS targetId, status
              FROM task_instances
             WHERE event_id = ? AND template_id = ?`,
-        )
-          .bind(viewer.eventId, templateId)
-          .all<{ targetId: string; status: string }>(),
-        eligibleSpeakerIds.length
-          ? this.env.DB.prepare(
-              `
+      )
+        .bind(viewer.eventId, templateId)
+        .all<{ targetId: string; status: string }>(),
+      eligibleSpeakerIds.length
+        ? context.env.DB.prepare(
+            `
               SELECT COUNT(DISTINCT dependent.id) AS count
                 FROM task_instances prerequisite
                 JOIN task_instance_dependencies dependency
@@ -427,57 +433,58 @@ export class ResourcePublicationService extends ResourceServiceBase {
                  )
                  AND dependent.status IN ('submitted','completed')
             `,
+          )
+            .bind(
+              viewer.eventId,
+              templateId,
+              JSON.stringify(eligibleSpeakerIds),
             )
-              .bind(
-                viewer.eventId,
-                templateId,
-                JSON.stringify(eligibleSpeakerIds),
-              )
-              .first<{ count: number }>()
-          : Promise.resolve({ count: 0 }),
-        this.env.DB.prepare(
-          `
+            .first<{ count: number }>()
+        : Promise.resolve({ count: 0 }),
+      context.env.DB.prepare(
+        `
           SELECT COUNT(*) AS count
             FROM task_template_dependencies dependency
             JOIN task_templates dependent ON dependent.id = dependency.template_id
            WHERE dependency.depends_on_template_id = ?
              AND dependent.event_id = ? AND dependent.status = 'active'
         `,
-        )
-          .bind(templateId, viewer.eventId)
-          .first<{ count: number }>(),
-      ]);
-    const eligible = new Set(eligibleSpeakerIds);
-    const tasksWaived = page.acknowledgementRequired
-      ? existing.results.filter(
-          (task) => !eligible.has(task.targetId) && task.status !== "waived",
-        ).length
-      : existing.results.filter(
-          (task) => !["completed", "waived"].includes(task.status),
-        ).length;
-    return {
-      eligibleSpeakerCount: eligibleSpeakerIds.length,
-      tasksCreatedOrReset: page.acknowledgementRequired
-        ? eligibleSpeakerIds.length
-        : 0,
-      tasksWaived,
-      blockingDependentTasks: page.acknowledgementRequired
-        ? (blockingDependents?.count ?? 0)
-        : 0,
-      templateDependenciesRemoved: page.acknowledgementRequired
-        ? 0
-        : (templateDependencies?.count ?? 0),
-    };
-  }
+      )
+        .bind(templateId, viewer.eventId)
+        .first<{ count: number }>(),
+    ]);
+  const eligible = new Set(eligibleSpeakerIds);
+  const tasksWaived = page.acknowledgementRequired
+    ? existing.results.filter(
+        (task) => !eligible.has(task.targetId) && task.status !== "waived",
+      ).length
+    : existing.results.filter(
+        (task) => !["completed", "waived"].includes(task.status),
+      ).length;
+  return {
+    eligibleSpeakerCount: eligibleSpeakerIds.length,
+    tasksCreatedOrReset: page.acknowledgementRequired
+      ? eligibleSpeakerIds.length
+      : 0,
+    tasksWaived,
+    blockingDependentTasks: page.acknowledgementRequired
+      ? (blockingDependents?.count ?? 0)
+      : 0,
+    templateDependenciesRemoved: page.acknowledgementRequired
+      ? 0
+      : (templateDependencies?.count ?? 0),
+  };
+}
 
-  private async hasBlockingAcknowledgementDependents(
-    eventId: string,
-    templateId: string,
-    eligibleIds: string[],
-  ) {
-    if (!eligibleIds.length) return false;
-    const row = await this.env.DB.prepare(
-      `
+async function hasBlockingAcknowledgementDependents(
+  context: ResourceContext,
+  eventId: string,
+  templateId: string,
+  eligibleIds: string[],
+) {
+  if (!eligibleIds.length) return false;
+  const row = await context.env.DB.prepare(
+    `
       SELECT 1
         FROM task_instances prerequisite
         JOIN task_instance_dependencies dependency
@@ -490,14 +497,18 @@ export class ResourcePublicationService extends ResourceServiceBase {
          AND dependent.status IN ('submitted','completed')
        LIMIT 1
     `,
-    )
-      .bind(eventId, templateId, JSON.stringify(eligibleIds))
-      .first();
-    return Boolean(row);
-  }
+  )
+    .bind(eventId, templateId, JSON.stringify(eligibleIds))
+    .first();
+  return Boolean(row);
+}
+
+/** Publication stays an instance: race tests intercept its draft read. */
+export class ResourcePublicationService {
+  constructor(private readonly context: ResourceContext) {}
 
   private async getDraftForPublish(viewer: Viewer, pageId: string) {
-    return this.env.DB.prepare(
+    return this.context.env.DB.prepare(
       `
       SELECT rp.id, rp.revision, rv.title, rv.slug, rv.category,
              rv.audience_scope AS audienceScope,
@@ -533,7 +544,7 @@ export class ResourcePublicationService extends ResourceServiceBase {
       operationId: crypto.randomUUID(),
       auditId: crypto.randomUUID(),
     };
-    return this.airtable.executeIdempotent(
+    return this.context.airtable.executeIdempotent(
       viewer,
       { idempotencyKey, operation },
       () => this.publishD1(viewer, pageId, revision, d1Command),
@@ -546,8 +557,8 @@ export class ResourcePublicationService extends ResourceServiceBase {
     revision: number,
     command: { operationId: string; auditId: string },
   ) {
-    await this.assertEvent(viewer);
-    const recovered = await this.env.DB.prepare(
+    await assertEvent(this.context, viewer);
+    const recovered = await this.context.env.DB.prepare(
       `SELECT 1 FROM resource_pages page
         WHERE page.id = ? AND page.event_id = ?
           AND page.status = 'published' AND page.last_operation_id = ?
@@ -562,18 +573,20 @@ export class ResourcePublicationService extends ResourceServiceBase {
     const document = parseResourceDocument(JSON.parse(page.documentJson));
     validateResourceDocumentEmbeds(
       document,
-      resourceEmbedConfiguration(this.env),
+      resourceEmbedConfiguration(this.context.env),
     );
     const operationId = command.operationId;
     const acknowledgementTemplateId = `resource-ack:${page.id}`;
     const eligibleIds = page.acknowledgementRequired
-      ? await this.eligibleAcknowledgementSpeakerIds(
+      ? await eligibleAcknowledgementSpeakerIds(
+          this.context,
           viewer,
           page.id,
           page.versionId,
         )
       : [];
-    const acknowledgementStatements = await this.acknowledgementTaskStatements(
+    const acknowledgementStatements = await acknowledgementTaskStatements(
+      this.context,
       viewer,
       page,
       operationId,
@@ -594,8 +607,8 @@ export class ResourcePublicationService extends ResourceServiceBase {
              AND dependent.status IN ('submitted','completed')
         )`
       : "1 = 1";
-    const [updated] = await this.env.DB.batch([
-      this.env.DB.prepare(
+    const [updated] = await this.context.env.DB.batch([
+      this.context.env.DB.prepare(
         `
         UPDATE resource_pages
            SET status = 'published', title = ?, slug = ?, category = ?, audience_scope = ?,
@@ -635,7 +648,7 @@ export class ResourcePublicationService extends ResourceServiceBase {
           ? [acknowledgementTemplateId, JSON.stringify(eligibleIds)]
           : []),
       ),
-      this.env.DB.prepare(
+      this.context.env.DB.prepare(
         `
         UPDATE resource_page_versions SET status = 'retired'
          WHERE resource_page_id = ? AND status = 'published'
@@ -645,7 +658,7 @@ export class ResourcePublicationService extends ResourceServiceBase {
            )
       `,
       ).bind(page.id, page.id, viewer.eventId, operationId),
-      this.env.DB.prepare(
+      this.context.env.DB.prepare(
         `
         UPDATE resource_page_versions SET status = 'published', published_at = unixepoch()
          WHERE id = ? AND event_id = ? AND status = 'draft'
@@ -661,7 +674,7 @@ export class ResourcePublicationService extends ResourceServiceBase {
         viewer.eventId,
         operationId,
       ),
-      this.env.DB.prepare(
+      this.context.env.DB.prepare(
         `
         INSERT OR IGNORE INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, correlation_id, metadata_json, created_at
@@ -682,7 +695,7 @@ export class ResourcePublicationService extends ResourceServiceBase {
       ...acknowledgementStatements,
     ]);
     if ((updated.meta.changes ?? 0) !== 1) {
-      const recovered = await this.env.DB.prepare(
+      const recovered = await this.context.env.DB.prepare(
         `SELECT 1 FROM resource_pages
           WHERE id = ? AND event_id = ? AND status = 'published'
             AND last_operation_id = ? AND revision = ?`,
@@ -691,20 +704,28 @@ export class ResourcePublicationService extends ResourceServiceBase {
         .first();
       if (recovered) return { pageId };
       if (
-        await this.hasBlockingAcknowledgementDependents(
+        await hasBlockingAcknowledgementDependents(
+          this.context,
           viewer.eventId,
           acknowledgementTemplateId,
           eligibleIds,
         )
       )
         throw new ResourceTaskDependencyError();
-      if (await this.hasSlugConflict(viewer.eventId, page.slug, page.id))
+      if (
+        await hasSlugConflict(this.context, viewer.eventId, page.slug, page.id)
+      )
         throw new ResourceSlugConflictError();
       if (
         page.audienceScope === "custom" &&
-        (await this.hasInvalidAudience(
+        (await hasInvalidAudience(
+          this.context,
           viewer.eventId,
-          await this.customAudiencePersonIds(viewer.eventId, page.versionId),
+          await customAudiencePersonIds(
+            this.context,
+            viewer.eventId,
+            page.versionId,
+          ),
         ))
       ) {
         throw new ResourceAudienceError();

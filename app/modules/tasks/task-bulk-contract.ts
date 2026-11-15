@@ -142,11 +142,3 @@ export const taskBulkActionLabels: Record<TaskBulkAction, string> = {
   waive: "Waive requirements",
   reopen: "Reopen requirements",
 };
-
-export function parseTaskBulkJson(value: string, context: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch (error) {
-    throw new Error(`${context} contains invalid JSON.`, { cause: error });
-  }
-}

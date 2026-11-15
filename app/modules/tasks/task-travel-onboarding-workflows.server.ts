@@ -5,12 +5,13 @@ import {
   taskTemplateInputSchema,
 } from "./task-schema";
 import {
+  type TaskContext,
   TaskStateError,
   type TemplateRow,
   TRAVEL_ONBOARDING_TEMPLATE_INTENTS,
   taskConfiguration,
 } from "./task-service-foundation.server";
-import { TaskTemplateWorkflows } from "./task-template-workflows.server";
+import { createTemplateWithResult } from "./task-template-workflows.server";
 
 const travelOnboardingCommon = {
   targetType: "speaker" as const,
@@ -191,16 +192,19 @@ export function travelOnboardingTemplatesAreReady(
   }
 }
 
-export class TaskTravelOnboardingWorkflows extends TaskTemplateWorkflows {
-  async createTravelOnboardingTemplates(viewer: Viewer, confirmed: unknown) {
-    if (confirmed !== true) {
-      throw new TaskStateError(
-        "Review and confirm the two automatically assigned travel onboarding forms before creating them.",
-      );
-    }
-    const presets = travelOnboardingPresets;
-    const existingTemplates = await this.env.DB.prepare(
-      `SELECT id, name, description, target_type AS targetType,
+export async function createTravelOnboardingTemplates(
+  context: TaskContext,
+  viewer: Viewer,
+  confirmed: unknown,
+) {
+  if (confirmed !== true) {
+    throw new TaskStateError(
+      "Review and confirm the two automatically assigned travel onboarding forms before creating them.",
+    );
+  }
+  const presets = travelOnboardingPresets;
+  const existingTemplates = await context.env.DB.prepare(
+    `SELECT id, name, description, target_type AS targetType,
               task_type AS taskType, impact, evidence_mode AS evidenceMode,
               due_anchor AS dueAnchor, due_offset_minutes AS dueOffsetMinutes,
               fixed_due_at AS fixedDueAt,
@@ -211,86 +215,86 @@ export class TaskTravelOnboardingWorkflows extends TaskTemplateWorkflows {
          FROM task_templates
         WHERE event_id = ?
           AND json_extract(configuration_json, '$.preset') IN (?, ?)`,
-    )
-      .bind(viewer.eventId, presets[0].preset, presets[1].preset)
-      .all<TemplateRow & { dependencyCount: number }>();
-    const resolved = new Map<
-      (typeof presets)[number]["preset"],
-      { id: string; created: boolean }
-    >();
-    const missingPresets: (typeof presets)[number][] = [];
-    for (const preset of presets) {
-      const matches = existingTemplates.results.filter((template) => {
-        try {
-          return (
-            taskTemplateConfigurationSchema.parse(
-              JSON.parse(template.configurationJson),
-            ).preset === preset.preset
-          );
-        } catch {
-          throw new TaskStateError(
-            "A travel onboarding preset has invalid stored configuration.",
-          );
-        }
-      });
-      if (matches.length > 1) {
-        throw new TaskStateError(
-          "This event contains duplicate travel onboarding presets. Repair the duplicate preset markers before continuing.",
-        );
-      }
-      const existing = matches[0];
-      if (!existing) {
-        missingPresets.push(preset);
-        continue;
-      }
-      if (existing.status !== "active") {
-        throw new TaskStateError(
-          "A travel onboarding preset is archived. Restore it before creating the preset forms again.",
-        );
-      }
-      let storedInput: ReturnType<typeof taskTemplateInputSchema.parse>;
+  )
+    .bind(viewer.eventId, presets[0].preset, presets[1].preset)
+    .all<TemplateRow & { dependencyCount: number }>();
+  const resolved = new Map<
+    (typeof presets)[number]["preset"],
+    { id: string; created: boolean }
+  >();
+  const missingPresets: (typeof presets)[number][] = [];
+  for (const preset of presets) {
+    const matches = existingTemplates.results.filter((template) => {
       try {
-        storedInput = storedTravelOnboardingInput(existing);
+        return (
+          taskTemplateConfigurationSchema.parse(
+            JSON.parse(template.configurationJson),
+          ).preset === preset.preset
+        );
       } catch {
         throw new TaskStateError(
           "A travel onboarding preset has invalid stored configuration.",
         );
       }
-      const expectedInput = taskTemplateInputSchema.parse(preset.input);
-      if (
-        existing.dependencyCount !== 0 ||
-        JSON.stringify(storedInput) !== JSON.stringify(expectedInput)
-      ) {
-        throw new TaskStateError(
-          "A travel onboarding preset differs from the required hotel or flight form. Restore the preset before continuing.",
-        );
-      }
-      resolved.set(preset.preset, { id: existing.id, created: false });
-    }
-    for (const preset of missingPresets) {
-      resolved.set(
-        preset.preset,
-        await this.createTemplateWithResult(
-          viewer,
-          preset.input,
-          preset.intent,
-        ),
+    });
+    if (matches.length > 1) {
+      throw new TaskStateError(
+        "This event contains duplicate travel onboarding presets. Repair the duplicate preset markers before continuing.",
       );
     }
-    const hotel = requireValue(
-      resolved.get("speaker_travel_hotel_v1"),
-      'Required resolved.get("speaker_travel_hotel_v1") is unavailable.',
-    );
-    const flight = requireValue(
-      resolved.get("speaker_travel_flight_v1"),
-      'Required resolved.get("speaker_travel_flight_v1") is unavailable.',
-    );
-    return {
-      hotelTemplateId: hotel.id,
-      flightTemplateId: flight.id,
-      createdTemplateIds: [hotel, flight]
-        .filter((template) => template.created)
-        .map((template) => template.id),
-    };
+    const existing = matches[0];
+    if (!existing) {
+      missingPresets.push(preset);
+      continue;
+    }
+    if (existing.status !== "active") {
+      throw new TaskStateError(
+        "A travel onboarding preset is archived. Restore it before creating the preset forms again.",
+      );
+    }
+    let storedInput: ReturnType<typeof taskTemplateInputSchema.parse>;
+    try {
+      storedInput = storedTravelOnboardingInput(existing);
+    } catch {
+      throw new TaskStateError(
+        "A travel onboarding preset has invalid stored configuration.",
+      );
+    }
+    const expectedInput = taskTemplateInputSchema.parse(preset.input);
+    if (
+      existing.dependencyCount !== 0 ||
+      JSON.stringify(storedInput) !== JSON.stringify(expectedInput)
+    ) {
+      throw new TaskStateError(
+        "A travel onboarding preset differs from the required hotel or flight form. Restore the preset before continuing.",
+      );
+    }
+    resolved.set(preset.preset, { id: existing.id, created: false });
   }
+  for (const preset of missingPresets) {
+    resolved.set(
+      preset.preset,
+      await createTemplateWithResult(
+        context,
+        viewer,
+        preset.input,
+        preset.intent,
+      ),
+    );
+  }
+  const hotel = requireValue(
+    resolved.get("speaker_travel_hotel_v1"),
+    'Required resolved.get("speaker_travel_hotel_v1") is unavailable.',
+  );
+  const flight = requireValue(
+    resolved.get("speaker_travel_flight_v1"),
+    'Required resolved.get("speaker_travel_flight_v1") is unavailable.',
+  );
+  return {
+    hotelTemplateId: hotel.id,
+    flightTemplateId: flight.id,
+    createdTemplateIds: [hotel, flight]
+      .filter((template) => template.created)
+      .map((template) => template.id),
+  };
 }

@@ -1,12 +1,12 @@
 import {
-  type EventFilePolicy,
-  parseEventFilePolicy,
-} from "~/modules/files/file-policy";
-import {
   eventCalendarDateEpoch,
   eventLocalExclusiveEndEpoch,
   eventLocalStartOfDayEpoch,
-} from "~/modules/schedule/schedule-time";
+} from "~/lib/schedule-time";
+import {
+  type EventFilePolicy,
+  parseEventFilePolicy,
+} from "~/modules/files/file-policy";
 import {
   type FormRouting,
   routingSchema,

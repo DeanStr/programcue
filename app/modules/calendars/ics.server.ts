@@ -1,5 +1,5 @@
 import ical, { ICalCalendarMethod, ICalEventStatus } from "ical-generator";
-
+import { sha256Hex } from "~/platform/security/sha256";
 import type {
   CalendarMethod,
   CalendarProviderName,
@@ -33,7 +33,15 @@ export function stableCalendarUid(
   return `${local}@calendar.programcue.app`;
 }
 
-export function generateInvitationIcs(payload: CalendarPayload) {
+/**
+ * `stamp` becomes DTSTAMP. Queue delivery passes the durable delivery creation
+ * time so every provider attempt for one delivery sends identical content
+ * under the same idempotency key.
+ */
+export function generateInvitationIcs(
+  payload: CalendarPayload,
+  stamp: Date = new Date(),
+) {
   if (!Number.isInteger(payload.sequence) || payload.sequence < 0)
     throw new Error("Calendar sequence must be a non-negative integer.");
   if (payload.endsAt <= payload.startsAt)
@@ -63,19 +71,9 @@ export function generateInvitationIcs(payload: CalendarPayload) {
       payload.method === "CANCEL"
         ? ICalEventStatus.CANCELLED
         : ICalEventStatus.CONFIRMED,
-    stamp: new Date(),
+    stamp,
   });
   return calendar.toString();
-}
-
-export async function hashCalendarPayload(payload: string) {
-  const hash = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(payload),
-  );
-  return [...new Uint8Array(hash)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
 }
 
 /**
@@ -87,7 +85,7 @@ export function hashCalendarLifecyclePayload(
   provider: CalendarProviderName,
   payload: CalendarQueueMessage["payload"],
 ) {
-  return hashCalendarPayload(
+  return sha256Hex(
     JSON.stringify({
       provider,
       uid: payload.uid,

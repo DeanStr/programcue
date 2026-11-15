@@ -81,7 +81,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
           "access-control-allow-origin": "*",
         }
       : {
-          ...(await publishedProgrammeCacheHeaders(request, programme)),
+          ...(await publishedProgrammeCacheHeaders(request, env, programme)),
           "access-control-allow-origin": "*",
         };
     if (

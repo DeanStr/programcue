@@ -11,6 +11,7 @@ export {
   ApplicantInputError,
 } from "./applicant-session-errors";
 
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   ApplicantConfigurationError,
   ApplicantDeliveryError,
@@ -24,7 +25,6 @@ import {
   evaluationApplicationSessionIdentifierPrefix,
   expireApplicantCookie,
   formCookieName,
-  hashApplicantToken,
   isEvaluationApplicantSession,
   issueApplicantCookies,
   leftoverApplicantCookieExpiries,
@@ -44,7 +44,6 @@ export type {
 } from "./applicant-session-support.server";
 export {
   evaluationApplicantSessionContext,
-  hashApplicantToken,
   requireApplicantPepper,
 } from "./applicant-session-support.server";
 
@@ -199,7 +198,7 @@ export class ApplicantSessionService {
     }
     await this.assertPassword(form, password);
     const rawSession = crypto.randomUUID() + crypto.randomUUID();
-    const sessionHash = await hashApplicantToken(rawSession);
+    const sessionHash = await sha256Hex(rawSession);
     const identifier = `${await anonymousSessionIdentifierPrefix(form)}${draftId}`;
     const tokenId = crypto.randomUUID();
     // Each exact retry receives a new bearer token. Existing tokens expire
@@ -268,7 +267,7 @@ export class ApplicantSessionService {
       );
     }
     const rawSession = crypto.randomUUID() + crypto.randomUUID();
-    const sessionHash = await hashApplicantToken(rawSession);
+    const sessionHash = await sha256Hex(rawSession);
     const identifier = `${await applicationSessionIdentifierPrefix(form)}${personId}`;
     const sessionId = crypto.randomUUID();
     return {
@@ -288,11 +287,23 @@ export class ApplicantSessionService {
       throw new ApplicantConfigurationError(
         "This form is missing its access password configuration",
       );
-    if (
-      (await ApplicantSessionService.hashPassword(
+    const encoder = new TextEncoder();
+    const supplied = encoder.encode(
+      await ApplicantSessionService.hashPassword(
         password,
         requireApplicantPepper(this.env),
-      )) !== form.accessPasswordHash
+      ),
+    );
+    const expected = encoder.encode(form.accessPasswordHash);
+    // The Workers runtime provides a constant-time comparison that the DOM
+    // SubtleCrypto type omits. It requires equal lengths; hash length is not
+    // secret.
+    const subtle = crypto.subtle as SubtleCrypto & {
+      timingSafeEqual(left: ArrayBufferView, right: ArrayBufferView): boolean;
+    };
+    if (
+      supplied.byteLength !== expected.byteLength ||
+      !subtle.timingSafeEqual(supplied, expected)
     ) {
       throw new ApplicantInputError("The form password is incorrect");
     }
@@ -366,7 +377,7 @@ export class ApplicantSessionService {
       form,
     );
     const evaluationGenerationHash = evaluationBound
-      ? await hashApplicantToken(evaluationBound.fixtureGeneration)
+      ? await sha256Hex(evaluationBound.fixtureGeneration)
       : null;
     const current = request ? await this.get(request, form) : null;
     const anonymousDraftId =
@@ -384,7 +395,7 @@ export class ApplicantSessionService {
       : String(
           crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000,
         ).padStart(6, "0");
-    const codeHash = await hashApplicantToken(
+    const codeHash = await sha256Hex(
       `application-code:${requireApplicantPepper(this.env)}:${form.id}:${email}:${code}`,
     );
     const personId = crypto.randomUUID();
@@ -466,11 +477,11 @@ export class ApplicantSessionService {
       request,
       form,
     );
-    const codeHash = await hashApplicantToken(
+    const codeHash = await sha256Hex(
       `application-code:${requireApplicantPepper(this.env)}:${form.id}:${email}:${codeInput.trim()}`,
     );
     const evaluationGenerationHash = evaluationBound
-      ? await hashApplicantToken(evaluationBound.fixtureGeneration)
+      ? await sha256Hex(evaluationBound.fixtureGeneration)
       : null;
     const pendingVerification = await this.env.DB.prepare(
       `SELECT evaluation_generation_hash AS evaluationGenerationHash
@@ -533,7 +544,7 @@ export class ApplicantSessionService {
       ? await readApplicantToken(request, this.env, form.id)
       : null;
     const rawSession = crypto.randomUUID() + crypto.randomUUID();
-    const sessionHash = await hashApplicantToken(rawSession);
+    const sessionHash = await sha256Hex(rawSession);
     const sessionIdentifier = `${
       evaluationBound
         ? await evaluationApplicationSessionIdentifierPrefix(
@@ -734,7 +745,7 @@ export class ApplicantSessionService {
             AND EXISTS (SELECT 1 FROM verification_tokens WHERE id = ?)`,
       ).bind(
         rawAnonymousToken
-          ? await hashApplicantToken(rawAnonymousToken)
+          ? await sha256Hex(rawAnonymousToken)
           : "no-anonymous-session",
         anonymousDraftId,
         sessionId,
@@ -789,7 +800,7 @@ export class ApplicantSessionService {
       await this.env.DB.prepare(
         "DELETE FROM verification_tokens WHERE value = ?",
       )
-        .bind(await hashApplicantToken(rawToken))
+        .bind(await sha256Hex(rawToken))
         .run();
     }
     return [
@@ -803,6 +814,6 @@ export class ApplicantSessionService {
       throw new ApplicantConfigurationError(
         "BETTER_AUTH_SECRET must be configured with at least 32 characters",
       );
-    return hashApplicantToken(`form-password:${pepper}:${value}`);
+    return sha256Hex(`form-password:${pepper}:${value}`);
   }
 }

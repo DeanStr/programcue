@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { readBoundedResponseJson } from "~/platform/http/read-response";
 import { requiresProductionSecurity } from "~/platform/runtime-environment.server";
+import { sha256Hex } from "~/platform/security/sha256";
 
 const SITEVERIFY_URL =
   "https://challenges.cloudflare.com/turnstile/v0/siteverify";
@@ -195,16 +196,6 @@ function connectingIp(request: Request) {
   return value;
 }
 
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 async function scopeKey(input: {
   action: PublicAbuseAction;
   tenantId: string;
@@ -219,7 +210,7 @@ async function scopeKey(input: {
       : input.dimension === "email"
         ? input.email
         : `${input.ip}\n${input.email}`;
-  return sha256(
+  return sha256Hex(
     `program-cue:abuse:v1:${input.pepper}:${input.action}:${input.tenantId}:${input.dimension}:${value}`,
   );
 }

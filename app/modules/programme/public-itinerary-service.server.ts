@@ -1,21 +1,14 @@
-import { eventLocalEndOfDayEpoch } from "~/modules/schedule/schedule-time";
+import { eventLocalEndOfDayEpoch } from "~/lib/schedule-time";
 import {
   atomicBatchGuardStatement,
   isAtomicBatchGuardError,
 } from "~/platform/database/atomic-batch-guard.server";
 import { DEMO_EVENT_ID } from "~/platform/demo/demo-identities";
+import { sha256Hex } from "~/platform/security/sha256";
 import { eventVisitorKeyHash } from "./public-itinerary-token.server";
 import type { PublishedProgramme } from "./public-programme-service.server";
 
-const encoder = new TextEncoder();
 const EXPIRED_ITINERARY_CLEANUP_LIMIT = 100;
-
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 export type ItineraryIdentity = {
   personId: string | null;
@@ -182,7 +175,7 @@ export class PublicItineraryService {
       throw new PublishedProgrammeItineraryNotFoundError(
         "This shared itinerary is unavailable or empty.",
       );
-    const shareHash = await sha256(shareToken);
+    const shareHash = await sha256Hex(shareToken);
     const rows = await this.env.DB.prepare(
       `
       SELECT item.session_id AS sessionId
@@ -625,7 +618,7 @@ export class PublicItineraryService {
       .first<{ id: string }>();
     if (!itinerary) throw new PublishedProgrammeItineraryNotFoundError();
     const token = `${crypto.randomUUID()}${crypto.randomUUID()}`;
-    const hash = await sha256(token);
+    const hash = await sha256Hex(token);
     const updated = await this.env.DB.prepare(
       `UPDATE public_itineraries
           SET share_token_hash = ?, updated_at = unixepoch()

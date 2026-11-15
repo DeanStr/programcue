@@ -32,29 +32,18 @@ import {
 import { closeDateFromEpoch } from "~/modules/submissions/submission-repository-shared";
 import type { SaveFormInput } from "~/modules/submissions/submission-schema";
 import { SubmissionService } from "~/modules/submissions/submission-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import type { Route } from "./+types/form-builder-preview";
 
 export const meta: Route.MetaFunction = () => [
   { title: "Form builder · Program Cue" },
 ];
 
-async function viewerFor(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  return {
-    env,
-    viewer: await requireCurrentEventRole(request, env, [
-      "owner",
-      "administrator",
-    ]),
-  };
-}
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   await ensureDemoSubmissionForm(env);
   const service = new SubmissionService(env);
   const url = new URL(request.url);
@@ -158,7 +147,10 @@ function jsonValue(formData: FormData, key: string) {
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
-  const { env, viewer } = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new SubmissionService(env);
   const formData = await request.formData();
   const intent = String(formData.get("_intent") ?? "");

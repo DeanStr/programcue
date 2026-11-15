@@ -9,7 +9,12 @@ import { PublishedPublicSiteInvariantError } from "~/modules/public-site/public-
 import { validatePublicSiteCanonicalEvent } from "~/modules/public-site/public-site-presentation";
 import { createAuth } from "~/platform/auth/auth.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import {
+  EVALUATION_RECIPIENT_EXCLUSION_REASON,
+  evaluationRecipientPolicy,
+} from "~/platform/evaluation/evaluation-outbound-policy.server";
 import { requireRuntimeMode } from "~/platform/runtime-environment.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   D1EventRepository,
   EventRevisionConflictError,
@@ -220,13 +225,7 @@ export class EventService {
     );
     let projectionToken: AirtableProjectionCommandToken | null = null;
     if (current.repositoryProvider === "airtable") {
-      const digest = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(JSON.stringify(parsed)),
-      );
-      const inputHash = Array.from(new Uint8Array(digest), (byte) =>
-        byte.toString(16).padStart(2, "0"),
-      ).join("");
+      const inputHash = await sha256Hex(JSON.stringify(parsed));
       projectionToken = await this.airtableEventData.beginCommand(viewer, {
         idempotencyKey: `event-setup:${viewer.eventId}:${viewer.personId}:${parsed.revision}:${inputHash}`,
         operation: "event_setup.save",
@@ -317,6 +316,14 @@ export class EventService {
       );
     const deliveryIssue = emailDeliveryIssue(parsed.email, this.env.APP_ENV);
     if (deliveryIssue) throw new EventInvitationAddressError(deliveryIssue);
+    const evaluationRecipients = await evaluationRecipientPolicy(
+      this.env,
+      viewer.organisationId,
+    );
+    if (evaluationRecipients && !evaluationRecipients.allows(parsed.email))
+      throw new EventInvitationAddressError(
+        EVALUATION_RECIPIENT_EXCLUSION_REASON,
+      );
     const invitation = await this.repository.inviteAdministrator(
       viewer.organisationId,
       viewer.eventId,

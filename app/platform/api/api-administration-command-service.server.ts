@@ -1,10 +1,28 @@
 import { z } from "zod";
 
 import type { Viewer } from "~/platform/auth/authorize.server";
-import type { Family } from "./api-administration-command-foundation.server";
-import { ApiAdministrationDomainCommands } from "./api-administration-domain-commands.server";
-import { ApiAdministrationIntegrationCommands } from "./api-administration-integration-commands.server";
-import { ApiAdministrationPeopleCommands } from "./api-administration-people-commands.server";
+import {
+  type ApiAdministrationCommandContext,
+  createApiAdministrationCommandContext,
+  type Family,
+} from "./api-administration-command-foundation.server";
+import {
+  executeDecisions,
+  executeResources,
+  executeSessions,
+  executeTaskAssignments,
+  executeTaskTemplates,
+} from "./api-administration-domain-commands.server";
+import {
+  executeIntegrationConnections,
+  executeIntegrationMappings,
+  executeWebhookEndpoints,
+} from "./api-administration-integration-commands.server";
+import {
+  executeForms,
+  executeMemberships,
+  executePeople,
+} from "./api-administration-people-commands.server";
 import {
   apiAdministrationCommandSchema,
   apiAdministrationFamilySchema,
@@ -13,7 +31,11 @@ import {
 const identifierSchema = z.string().trim().min(1).max(300);
 
 export class ApiAdministrationCommandService {
-  constructor(private readonly env: CloudflareEnvironment) {}
+  private readonly context: ApiAdministrationCommandContext;
+
+  constructor(env: CloudflareEnvironment) {
+    this.context = createApiAdministrationCommandContext(env);
+  }
 
   async execute(
     viewer: Viewer,
@@ -26,26 +48,21 @@ export class ApiAdministrationCommandService {
     const family = apiAdministrationFamilySchema.parse(rawFamily);
     const command = apiAdministrationCommandSchema.parse(rawCommand);
     const itemId = identifierSchema.parse(rawItemId);
-    const people = new ApiAdministrationPeopleCommands(this.env);
-    const domain = new ApiAdministrationDomainCommands(this.env);
-    const integrations = new ApiAdministrationIntegrationCommands(this.env);
     const handlers = {
-      forms: people.executeForms.bind(people),
-      people: people.executePeople.bind(people),
-      memberships: people.executeMemberships.bind(people),
-      sessions: domain.executeSessions.bind(domain),
-      decisions: domain.executeDecisions.bind(domain),
-      "task-templates": domain.executeTaskTemplates.bind(domain),
-      "task-assignments": domain.executeTaskAssignments.bind(domain),
-      resources: domain.executeResources.bind(domain),
-      "integration-connections":
-        integrations.executeIntegrationConnections.bind(integrations),
-      "integration-mappings":
-        integrations.executeIntegrationMappings.bind(integrations),
-      "webhook-endpoints":
-        integrations.executeWebhookEndpoints.bind(integrations),
-    } satisfies Record<Family, typeof people.executeForms>;
+      forms: executeForms,
+      people: executePeople,
+      memberships: executeMemberships,
+      sessions: executeSessions,
+      decisions: executeDecisions,
+      "task-templates": executeTaskTemplates,
+      "task-assignments": executeTaskAssignments,
+      resources: executeResources,
+      "integration-connections": executeIntegrationConnections,
+      "integration-mappings": executeIntegrationMappings,
+      "webhook-endpoints": executeWebhookEndpoints,
+    } satisfies Record<Family, typeof executeForms>;
     return handlers[family](
+      this.context,
       viewer,
       family,
       itemId,

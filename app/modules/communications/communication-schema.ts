@@ -174,6 +174,15 @@ export const communicationTriggerConfigurationSchema = z
     kind: z.enum(["transactional", "optional"]),
     sendHourUtc: z.number().int().min(0).max(23),
     lastRunBucket: z.string().optional(),
+    // A failed run for the UTC day `bucket`; bounds same-day retries.
+    lastFailure: z
+      .object({
+        bucket: z.string(),
+        attempts: z.number().int().positive(),
+        failedAt: z.number().int().nonnegative(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

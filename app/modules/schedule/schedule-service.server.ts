@@ -1,3 +1,4 @@
+import type { ContextArguments } from "~/lib/context-arguments";
 import {
   AirtableProviderBoundary,
   airtableCommandKey,
@@ -9,32 +10,45 @@ import {
   WebhookService,
   webhookActorForAudit,
 } from "~/platform/operations/webhook-service.server";
+import { autoPlacementRequestHash } from "./schedule-auto-placement";
 import {
-  type AutoPlacementPreview,
-  autoPlacementRequestHash,
-} from "./schedule-auto-placement";
-import { ScheduleAutoPlacementWorkflow } from "./schedule-auto-placement-workflow.server";
-import { ScheduleBreakWorkflow } from "./schedule-break-workflow.server";
-import { ScheduleContentWorkflow } from "./schedule-content-workflow.server";
-import { ScheduleDraftWorkflow } from "./schedule-draft-workflow.server";
+  confirmD1,
+  previewAutoPlacement,
+} from "./schedule-auto-placement-workflow.server";
+import { createBreakD1 } from "./schedule-break-workflow.server";
+import { createDraftD1 } from "./schedule-draft-workflow.server";
 import { ScheduleConfigurationError } from "./schedule-errors";
-import { SchedulePlacementWorkflow } from "./schedule-placement-workflow.server";
-import { SchedulePublicationWorkflow } from "./schedule-publication-workflow.server";
-import { ScheduleReviewLinkService } from "./schedule-review-link-service.server";
+import { updateScheduleNotesD1 } from "./schedule-notes-workflow.server";
+import {
+  placeD1,
+  unassignD1,
+  undoD1,
+} from "./schedule-placement-workflow.server";
+import { updatePoliciesD1 } from "./schedule-policy-workflow.server";
+import { publishD1 } from "./schedule-publication-workflow.server";
+import {
+  createReviewLink,
+  listReviewLinks,
+  revokeReviewLink,
+  summarizeReviewLinks,
+} from "./schedule-review-link-service.server";
 import type {
   ScheduleConflict,
   SchedulePolicies,
   SpeakerBlackoutWindow,
 } from "./schedule-rules";
 import {
-  type ScheduleScenario,
-  ScheduleScenarioService,
+  createScenario,
+  discardScenario,
+  listScenarios,
 } from "./schedule-scenario-service.server";
 import {
   scheduleAutoPlacementConfirmSchema,
   scheduleNotesSchema,
   scheduleSessionContentSchema,
 } from "./schedule-schema";
+import { updateSessionContentD1 } from "./schedule-session-editor-workflow.server";
+import { updateSessionResourcesD1 } from "./schedule-session-resources-workflow.server";
 import { loadScheduleWorkspaceD1 } from "./schedule-workspace.server";
 
 export type ScheduleActionOrigin = Extract<AuditOrigin, "admin_ui" | "api">;
@@ -227,240 +241,195 @@ export type SchedulePublicationResult = {
   };
 };
 
-export class ScheduleService {
-  private readonly airtable;
-  private readonly contentWorkflow: ScheduleContentWorkflow;
-  private readonly autoPlacementWorkflow: ScheduleAutoPlacementWorkflow;
-  private readonly placementWorkflow: SchedulePlacementWorkflow;
-  private readonly draftWorkflow: ScheduleDraftWorkflow;
-  private readonly breakWorkflow: ScheduleBreakWorkflow;
-  private readonly publicationWorkflow: SchedulePublicationWorkflow;
-  private readonly reviewLinkService: ScheduleReviewLinkService;
-  private readonly scenarioService: ScheduleScenarioService;
-  private projectionDepth = 0;
+type ScheduleWorkspaceOptions = {
+  includePublicationConflicts?: boolean;
+  bypassCache?: boolean;
+};
 
-  constructor(
-    private readonly env: CloudflareEnvironment,
-    dependencies: { airtable?: AirtableProviderBoundary } = {},
-  ) {
-    this.airtable =
-      dependencies.airtable ?? new AirtableProviderBoundary(this.env);
-    const workflowDependencies = {
-      getWorkspace: (
-        viewer: ScheduleEventScope,
-        options?: { bypassCache?: boolean },
-      ) => this.getWorkspace(viewer, options),
+/** Shared by schedule workflows: the environment and the service's
+ * Airtable-guarded workspace loader. */
+export type ScheduleWorkflowContext = {
+  env: CloudflareEnvironment;
+  getWorkspace: (
+    viewer: ScheduleEventScope,
+    options?: ScheduleWorkspaceOptions,
+  ) => Promise<ScheduleWorkspace>;
+};
+
+type ScheduleContext = ScheduleWorkflowContext & {
+  airtable: AirtableProviderBoundary;
+  projectionDepth: number;
+};
+
+function createScheduleContext(
+  env: CloudflareEnvironment,
+  dependencies: { airtable?: AirtableProviderBoundary },
+  getWorkspace: ScheduleWorkflowContext["getWorkspace"],
+): ScheduleContext {
+  return {
+    env,
+    airtable: dependencies.airtable ?? new AirtableProviderBoundary(env),
+    projectionDepth: 0,
+    getWorkspace,
+  };
+}
+
+async function queueSessionWebhook(
+  context: ScheduleContext,
+  viewer: Viewer,
+  origin: ScheduleActionOrigin,
+  input: {
+    eventType: "session.created" | "session.updated";
+    sessionId: string;
+    revision: number;
+    data: Record<string, unknown>;
+  },
+) {
+  try {
+    const deliveries = await new WebhookService(context.env).queueEvent(
+      webhookActorForAudit(viewer, origin),
+      {
+        eventType: input.eventType,
+        entityType: "session",
+        entityId: input.sessionId,
+        idempotencyKey: `${input.eventType}:${input.sessionId}:${input.revision}`,
+        correlationId: `${input.sessionId}:${input.revision}`,
+        data: input.data,
+      },
+    );
+    return {
+      deliveries,
+      warning: deliveries.some((delivery) => delivery.status === "queue_failed")
+        ? "One or more outbound webhook deliveries require retry."
+        : null,
     };
-    this.contentWorkflow = new ScheduleContentWorkflow(
-      this.env,
-      workflowDependencies,
+  } catch (error) {
+    const candidate = error instanceof Error ? error.name : "UnknownError";
+    const errorName = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(candidate)
+      ? candidate
+      : "UnknownError";
+    console.error(
+      JSON.stringify({
+        level: "error",
+        subsystem: "schedule-session-webhook",
+        event: "record-failed",
+        errorName,
+        message: "The schedule session webhook event could not be recorded.",
+      }),
     );
-    this.autoPlacementWorkflow = new ScheduleAutoPlacementWorkflow(
-      this.env,
-      workflowDependencies,
-    );
-    this.placementWorkflow = new SchedulePlacementWorkflow(this.env, {
-      getWorkspace: (viewer: ScheduleEventScope) =>
-        this.getWorkspace(viewer, { includePublicationConflicts: false }),
-    });
-    this.draftWorkflow = new ScheduleDraftWorkflow(
-      this.env,
-      workflowDependencies,
-    );
-    this.breakWorkflow = new ScheduleBreakWorkflow(
-      this.env,
-      workflowDependencies,
-    );
-    this.publicationWorkflow = new SchedulePublicationWorkflow(
-      this.env,
-      workflowDependencies,
-    );
-    this.reviewLinkService = new ScheduleReviewLinkService(
-      this.env,
-      workflowDependencies,
-    );
-    this.scenarioService = new ScheduleScenarioService(this.env, {
-      ...workflowDependencies,
-      previewAutoPlacement: (viewer: ScheduleEventScope) =>
-        this.autoPlacementWorkflow.preview(viewer),
-    });
+    return {
+      deliveries: [],
+      warning: "The outbound webhook event could not be recorded.",
+    };
   }
+}
 
-  private async queueSessionWebhook(
-    viewer: Viewer,
-    origin: ScheduleActionOrigin,
-    input: {
-      eventType: "session.created" | "session.updated";
-      sessionId: string;
-      revision: number;
-      data: Record<string, unknown>;
+async function projectCommand<T>(
+  context: ScheduleContext,
+  viewer: ScheduleEventScope & { personId?: string | null },
+  operation: string,
+  input: unknown,
+  execute: () => Promise<T>,
+  identity?: string | { idempotencyKey: string; requestHash: string },
+) {
+  const key =
+    typeof identity === "string"
+      ? identity
+      : (identity?.idempotencyKey ??
+        (await airtableCommandKey(operation, viewer, input)));
+  return context.airtable.executeIdempotent(
+    {
+      organisationId: viewer.organisationId,
+      eventId: viewer.eventId,
+      personId: viewer.personId ?? null,
     },
-  ) {
-    try {
-      const deliveries = await new WebhookService(this.env).queueEvent(
-        webhookActorForAudit(viewer, origin),
-        {
-          eventType: input.eventType,
-          entityType: "session",
-          entityId: input.sessionId,
-          idempotencyKey: `${input.eventType}:${input.sessionId}:${input.revision}`,
-          correlationId: `${input.sessionId}:${input.revision}`,
-          data: input.data,
-        },
-      );
-      return {
-        deliveries,
-        warning: deliveries.some(
-          (delivery) => delivery.status === "queue_failed",
-        )
-          ? "One or more outbound webhook deliveries require retry."
-          : null,
-      };
-    } catch (error) {
-      const candidate = error instanceof Error ? error.name : "UnknownError";
-      const errorName = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(candidate)
-        ? candidate
-        : "UnknownError";
-      console.error(
-        JSON.stringify({
-          level: "error",
-          subsystem: "schedule-session-webhook",
-          event: "record-failed",
-          errorName,
-          message: "The schedule session webhook event could not be recorded.",
-        }),
-      );
-      return {
-        deliveries: [],
-        warning: "The outbound webhook event could not be recorded.",
-      };
-    }
-  }
+    {
+      idempotencyKey: key,
+      operation,
+      ...(typeof identity === "object"
+        ? { requestHash: identity.requestHash }
+        : {}),
+    },
+    async () => {
+      context.projectionDepth += 1;
+      try {
+        return await execute();
+      } finally {
+        context.projectionDepth -= 1;
+      }
+    },
+  );
+}
 
-  private async projectCommand<T>(
-    viewer: ScheduleEventScope & { personId?: string | null },
-    operation: string,
-    input: unknown,
-    execute: () => Promise<T>,
-    identity?: string | { idempotencyKey: string; requestHash: string },
-  ) {
-    const key =
-      typeof identity === "string"
-        ? identity
-        : (identity?.idempotencyKey ??
-          (await airtableCommandKey(operation, viewer, input)));
-    return this.airtable.executeIdempotent(
-      {
-        organisationId: viewer.organisationId,
-        eventId: viewer.eventId,
-        personId: viewer.personId ?? null,
-      },
-      {
-        idempotencyKey: key,
-        operation,
-        ...(typeof identity === "object"
-          ? { requestHash: identity.requestHash }
-          : {}),
-      },
-      async () => {
-        this.projectionDepth += 1;
-        try {
-          return await execute();
-        } finally {
-          this.projectionDepth -= 1;
-        }
-      },
-    );
-  }
+async function projectIntentCommand<T>(
+  context: ScheduleContext,
+  viewer: ScheduleEventScope & { personId?: string | null },
+  operation: string,
+  intentId: string,
+  input: unknown,
+  execute: () => Promise<T>,
+) {
+  return context.airtable.executeIdempotent(
+    {
+      organisationId: viewer.organisationId,
+      eventId: viewer.eventId,
+      personId: viewer.personId ?? null,
+    },
+    await airtableIntentCommand(operation, viewer, intentId, input),
+    async () => {
+      context.projectionDepth += 1;
+      try {
+        return await execute();
+      } finally {
+        context.projectionDepth -= 1;
+      }
+    },
+  );
+}
 
-  private async projectIntentCommand<T>(
-    viewer: ScheduleEventScope & { personId?: string | null },
-    operation: string,
-    intentId: string,
-    input: unknown,
-    execute: () => Promise<T>,
-  ) {
-    return this.airtable.executeIdempotent(
-      {
-        organisationId: viewer.organisationId,
-        eventId: viewer.eventId,
-        personId: viewer.personId ?? null,
-      },
-      await airtableIntentCommand(operation, viewer, intentId, input),
-      async () => {
-        this.projectionDepth += 1;
-        try {
-          return await execute();
-        } finally {
-          this.projectionDepth -= 1;
-        }
-      },
-    );
-  }
-
-  async getWorkspace(
-    viewer: ScheduleEventScope,
-    options: {
-      includePublicationConflicts?: boolean;
-      bypassCache?: boolean;
-    } = {},
-  ): Promise<ScheduleWorkspace> {
-    if (this.projectionDepth === 0) {
-      await this.airtable.assertReadable(viewer, {
-        bypassCache: options.bypassCache,
-      });
-    }
-    return loadScheduleWorkspaceD1(this.env, viewer, {
-      includePublicationConflicts: options.includePublicationConflicts,
+async function getWorkspace(
+  context: ScheduleContext,
+  viewer: ScheduleEventScope,
+  options: ScheduleWorkspaceOptions = {},
+): Promise<ScheduleWorkspace> {
+  if (context.projectionDepth === 0) {
+    await context.airtable.assertReadable(viewer, {
+      bypassCache: options.bypassCache,
     });
   }
+  return loadScheduleWorkspaceD1(context.env, viewer, {
+    includePublicationConflicts: options.includePublicationConflicts,
+  });
+}
 
-  async previewAutoPlacement(
-    viewer: ScheduleEventScope,
-  ): Promise<AutoPlacementPreview> {
-    return this.autoPlacementWorkflow.preview(viewer);
-  }
+async function confirmAutoPlacement(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+): Promise<ScheduleAutoPlacementResult> {
+  const parsed = scheduleAutoPlacementConfirmSchema.parse(input);
+  const requestHash = await autoPlacementRequestHash(parsed);
+  return projectCommand(
+    context,
+    viewer,
+    "schedule.auto_place",
+    parsed,
+    () => confirmD1(context, viewer, parsed, requestHash),
+    {
+      idempotencyKey: `airtable:${viewer.eventId}:schedule.auto_place:actor:${viewer.personId}:${parsed.idempotencyKey}`,
+      requestHash,
+    },
+  );
+}
 
-  async confirmAutoPlacement(
-    viewer: Viewer,
-    input: unknown,
-  ): Promise<ScheduleAutoPlacementResult> {
-    const parsed = scheduleAutoPlacementConfirmSchema.parse(input);
-    const requestHash = await autoPlacementRequestHash(parsed);
-    return this.projectCommand(
-      viewer,
-      "schedule.auto_place",
-      parsed,
-      () => this.autoPlacementWorkflow.confirmD1(viewer, parsed, requestHash),
-      {
-        idempotencyKey: `airtable:${viewer.eventId}:schedule.auto_place:actor:${viewer.personId}:${parsed.idempotencyKey}`,
-        requestHash,
-      },
-    );
-  }
-
-  async listScenarios(
-    viewer: ScheduleEventScope,
-    workspace?: ScheduleWorkspace,
-  ): Promise<ScheduleScenario[]> {
-    return this.scenarioService.list(viewer, workspace);
-  }
-
-  async createScenario(viewer: Viewer, input: unknown) {
-    return this.scenarioService.create(viewer, input);
-  }
-
-  async discardScenario(viewer: Viewer, input: unknown) {
-    return this.scenarioService.discard(viewer, input);
-  }
-
-  async getConflictedSessionIds(
-    viewer: ScheduleEventScope,
-    scheduleVersionId: string,
-  ) {
-    await this.airtable.assertReadable(viewer);
-    const rows = await this.env.DB.prepare(
-      `SELECT DISTINCT entry.session_id AS sessionId
+async function getConflictedSessionIds(
+  context: ScheduleContext,
+  viewer: ScheduleEventScope,
+  scheduleVersionId: string,
+) {
+  await context.airtable.assertReadable(viewer);
+  const rows = await context.env.DB.prepare(
+    `SELECT DISTINCT entry.session_id AS sessionId
          FROM events event
          JOIN schedule_versions version
            ON version.event_id = event.id AND version.id = ?
@@ -475,276 +444,410 @@ export class ScheduleService {
         WHERE event.id = ? AND event.organisation_id = ?
           AND conflict.resolved_at IS NULL
         ORDER BY entry.session_id`,
-    )
-      .bind(scheduleVersionId, viewer.eventId, viewer.organisationId)
-      .all<{ sessionId: string }>();
-    return rows.results.map((row) => row.sessionId);
-  }
+  )
+    .bind(scheduleVersionId, viewer.eventId, viewer.organisationId)
+    .all<{ sessionId: string }>();
+  return rows.results.map((row) => row.sessionId);
+}
 
-  async createDraft(viewer: Viewer, intentId: string = crypto.randomUUID()) {
-    return this.projectIntentCommand(
-      viewer,
-      "schedule.draft.create",
-      intentId,
-      {},
-      () => this.draftWorkflow.createDraftD1(viewer),
-    );
-  }
+async function createDraft(
+  context: ScheduleContext,
+  viewer: Viewer,
+  intentId: string = crypto.randomUUID(),
+) {
+  return projectIntentCommand(
+    context,
+    viewer,
+    "schedule.draft.create",
+    intentId,
+    {},
+    () => createDraftD1(context, viewer),
+  );
+}
 
-  async place(
-    viewer: Viewer,
-    input: unknown,
-    command?: SchedulePlacementCommand,
-  ): Promise<SchedulePlacementResult> {
-    if (command) {
-      if (command.actorId !== `assistant:${viewer.personId}`) {
-        throw new Error(
-          "The schedule placement idempotency actor must match the authenticated person.",
-        );
-      }
-      if (
-        !command.idempotencyKey.startsWith("assistant:") ||
-        command.idempotencyKey.length <= "assistant:".length
-      ) {
-        throw new Error(
-          "Assistant schedule placement idempotency keys must identify the approved proposal.",
-        );
-      }
-      if (!/^[0-9a-f]{64}$/u.test(command.requestHash)) {
-        throw new Error(
-          "Assistant schedule placement request hashes must be lowercase SHA-256 values.",
-        );
-      }
-    }
-    const projectionIdentity = command
-      ? {
-          idempotencyKey: `airtable:${viewer.eventId}:schedule.entry.place:${command.actorId}:${command.idempotencyKey}`,
-          requestHash: command.requestHash,
-        }
-      : undefined;
-    return this.projectCommand(
-      viewer,
-      "schedule.entry.place",
-      input,
-      () => this.placementWorkflow.placeD1(viewer, input, command),
-      projectionIdentity,
-    );
-  }
-
-  async createBreak(viewer: Viewer, input: unknown) {
-    const result = await this.projectCommand(
-      viewer,
-      "schedule.break.create",
-      input,
-      () => this.breakWorkflow.createBreakD1(viewer, input),
-    );
-    const webhook = await this.queueSessionWebhook(viewer, "admin_ui", {
-      eventType: "session.created",
-      sessionId: result.sessionId,
-      revision: 1,
-      data: { format: "break", revision: 1 },
-    });
-    return {
-      ...result,
-      webhookDeliveries: webhook.deliveries,
-      webhookWarning: webhook.warning,
-    };
-  }
-
-  async updateSessionResources(viewer: Viewer, input: unknown) {
-    const result = await this.projectCommand(
-      viewer,
-      "schedule.session_resources.update",
-      input,
-      () => this.contentWorkflow.updateSessionResourcesD1(viewer, input),
-    );
-    const webhook = await this.queueSessionWebhook(viewer, "admin_ui", {
-      eventType: "session.updated",
-      sessionId: result.sessionId,
-      revision: result.revision,
-      data: {
-        revision: result.revision,
-        changedFields: ["requiredResources"],
-      },
-    });
-    return {
-      ...result,
-      webhookDeliveries: webhook.deliveries,
-      webhookWarning: webhook.warning,
-    };
-  }
-
-  private async commitSessionContent(
-    viewer: Viewer,
-    input: unknown,
-    origin: ScheduleActionOrigin,
-    history: {
-      changeKind: "edit" | "restore";
-      restoredFromRevisionId: string | null;
-    },
-  ) {
-    const parsed = scheduleSessionContentSchema.parse(input);
-    const requestHash = await airtableCommandKey(
-      "schedule.session_content.save.request",
-      viewer,
-      {
-        ...parsed,
-        idempotencyKey: undefined,
-      },
-    );
-    const projectionKey = `airtable:${viewer.eventId}:schedule.session_content.save:actor:${viewer.personId}:${parsed.idempotencyKey}`;
-    const result = await this.projectCommand(
-      viewer,
-      "schedule.session_content.save",
-      parsed,
-      () =>
-        this.contentWorkflow.updateSessionContentD1(
-          viewer,
-          parsed,
-          requestHash,
-          history,
-          origin,
-        ),
-      { idempotencyKey: projectionKey, requestHash },
-    );
-    const webhook = await this.queueSessionWebhook(viewer, origin, {
-      eventType: "session.updated",
-      sessionId: result.sessionId,
-      revision: result.revision,
-      data: {
-        revision: result.revision,
-        changedFields: [
-          "title",
-          "description",
-          "format",
-          "durationMinutes",
-          "trackId",
-          "visibility",
-          "requiredResources",
-        ],
-      },
-    });
-    return {
-      ...result,
-      webhookDeliveries: webhook.deliveries,
-      webhookWarning: webhook.warning,
-    };
-  }
-
-  async updateSessionContent(
-    viewer: Viewer,
-    input: unknown,
-    origin: ScheduleActionOrigin,
-  ) {
-    return this.commitSessionContent(viewer, input, origin, {
-      changeKind: "edit",
-      restoredFromRevisionId: null,
-    });
-  }
-
-  async restoreSessionContent(
-    viewer: Viewer,
-    input: unknown,
-    restoredFromRevisionId: string,
-    origin: ScheduleActionOrigin,
-  ) {
-    if (!restoredFromRevisionId.trim()) {
-      throw new ScheduleConfigurationError(
-        "A content revision is required for restoration.",
+async function place(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+  command?: SchedulePlacementCommand,
+): Promise<SchedulePlacementResult> {
+  if (command) {
+    if (command.actorId !== `assistant:${viewer.personId}`) {
+      throw new Error(
+        "The schedule placement idempotency actor must match the authenticated person.",
       );
     }
-    return this.commitSessionContent(viewer, input, origin, {
-      changeKind: "restore",
-      restoredFromRevisionId,
-    });
+    if (
+      !command.idempotencyKey.startsWith("assistant:") ||
+      command.idempotencyKey.length <= "assistant:".length
+    ) {
+      throw new Error(
+        "Assistant schedule placement idempotency keys must identify the approved proposal.",
+      );
+    }
+    if (!/^[0-9a-f]{64}$/u.test(command.requestHash)) {
+      throw new Error(
+        "Assistant schedule placement request hashes must be lowercase SHA-256 values.",
+      );
+    }
   }
+  const projectionIdentity = command
+    ? {
+        idempotencyKey: `airtable:${viewer.eventId}:schedule.entry.place:${command.actorId}:${command.idempotencyKey}`,
+        requestHash: command.requestHash,
+      }
+    : undefined;
+  return projectCommand(
+    context,
+    viewer,
+    "schedule.entry.place",
+    input,
+    () => placeD1(context, viewer, input, command),
+    projectionIdentity,
+  );
+}
 
-  async updateScheduleNotes(viewer: Viewer, input: unknown) {
-    const parsed = scheduleNotesSchema.parse(input);
-    const requestHash = await airtableCommandKey(
-      "schedule.notes.save.request",
-      viewer,
-      { ...parsed, idempotencyKey: undefined },
-    );
-    return this.projectCommand(
-      viewer,
-      "schedule.notes.save",
-      parsed,
-      () =>
-        this.contentWorkflow.updateScheduleNotesD1(viewer, parsed, requestHash),
-      {
-        idempotencyKey: `airtable:${viewer.eventId}:schedule.notes.save:actor:${viewer.personId}:${parsed.idempotencyKey}`,
+async function createBreak(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  const result = await projectCommand(
+    context,
+    viewer,
+    "schedule.break.create",
+    input,
+    () => createBreakD1(context, viewer, input),
+  );
+  const webhook = await queueSessionWebhook(context, viewer, "admin_ui", {
+    eventType: "session.created",
+    sessionId: result.sessionId,
+    revision: 1,
+    data: { format: "break", revision: 1 },
+  });
+  return {
+    ...result,
+    webhookDeliveries: webhook.deliveries,
+    webhookWarning: webhook.warning,
+  };
+}
+
+async function updateSessionResources(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  const result = await projectCommand(
+    context,
+    viewer,
+    "schedule.session_resources.update",
+    input,
+    () => updateSessionResourcesD1(context, viewer, input),
+  );
+  const webhook = await queueSessionWebhook(context, viewer, "admin_ui", {
+    eventType: "session.updated",
+    sessionId: result.sessionId,
+    revision: result.revision,
+    data: {
+      revision: result.revision,
+      changedFields: ["requiredResources"],
+    },
+  });
+  return {
+    ...result,
+    webhookDeliveries: webhook.deliveries,
+    webhookWarning: webhook.warning,
+  };
+}
+
+async function commitSessionContent(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ScheduleActionOrigin,
+  history: {
+    changeKind: "edit" | "restore";
+    restoredFromRevisionId: string | null;
+  },
+) {
+  const parsed = scheduleSessionContentSchema.parse(input);
+  const requestHash = await airtableCommandKey(
+    "schedule.session_content.save.request",
+    viewer,
+    {
+      ...parsed,
+      idempotencyKey: undefined,
+    },
+  );
+  const projectionKey = `airtable:${viewer.eventId}:schedule.session_content.save:actor:${viewer.personId}:${parsed.idempotencyKey}`;
+  const result = await projectCommand(
+    context,
+    viewer,
+    "schedule.session_content.save",
+    parsed,
+    () =>
+      updateSessionContentD1(
+        context,
+        viewer,
+        parsed,
         requestHash,
-      },
+        history,
+        origin,
+      ),
+    { idempotencyKey: projectionKey, requestHash },
+  );
+  const webhook = await queueSessionWebhook(context, viewer, origin, {
+    eventType: "session.updated",
+    sessionId: result.sessionId,
+    revision: result.revision,
+    data: {
+      revision: result.revision,
+      changedFields: [
+        "title",
+        "description",
+        "format",
+        "durationMinutes",
+        "trackId",
+        "visibility",
+        "requiredResources",
+      ],
+    },
+  });
+  return {
+    ...result,
+    webhookDeliveries: webhook.deliveries,
+    webhookWarning: webhook.warning,
+  };
+}
+
+async function updateSessionContent(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ScheduleActionOrigin,
+) {
+  return commitSessionContent(context, viewer, input, origin, {
+    changeKind: "edit",
+    restoredFromRevisionId: null,
+  });
+}
+
+async function restoreSessionContent(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+  restoredFromRevisionId: string,
+  origin: ScheduleActionOrigin,
+) {
+  if (!restoredFromRevisionId.trim()) {
+    throw new ScheduleConfigurationError(
+      "A content revision is required for restoration.",
+    );
+  }
+  return commitSessionContent(context, viewer, input, origin, {
+    changeKind: "restore",
+    restoredFromRevisionId,
+  });
+}
+
+async function updateScheduleNotes(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  const parsed = scheduleNotesSchema.parse(input);
+  const requestHash = await airtableCommandKey(
+    "schedule.notes.save.request",
+    viewer,
+    { ...parsed, idempotencyKey: undefined },
+  );
+  return projectCommand(
+    context,
+    viewer,
+    "schedule.notes.save",
+    parsed,
+    () => updateScheduleNotesD1(context, viewer, parsed, requestHash),
+    {
+      idempotencyKey: `airtable:${viewer.eventId}:schedule.notes.save:actor:${viewer.personId}:${parsed.idempotencyKey}`,
+      requestHash,
+    },
+  );
+}
+
+async function updatePolicies(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "schedule.policies.update",
+    input,
+    () => updatePoliciesD1(context, viewer, input),
+  );
+}
+
+async function unassign(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+): Promise<ScheduleUnassignmentResult> {
+  return projectCommand(context, viewer, "schedule.entry.unassign", input, () =>
+    unassignD1(context, viewer, input),
+  );
+}
+
+async function undo(
+  context: ScheduleContext,
+  viewer: Viewer,
+  input: unknown,
+): Promise<ScheduleUndoResult> {
+  return projectCommand(context, viewer, "schedule.entry.undo", input, () =>
+    undoD1(context, viewer, input),
+  );
+}
+
+async function publish(
+  context: ScheduleContext,
+  viewer: ScheduleEventScope & Partial<Pick<Viewer, "personId">>,
+  input: unknown,
+  auditActor?: ScheduleAuditActor,
+  command?: SchedulePublicationCommand,
+) {
+  const projectionKey = command
+    ? {
+        idempotencyKey: `airtable:${viewer.eventId}:schedule.publish:api:${command.actorId}:${command.idempotencyKey}`,
+        requestHash: command.requestHash,
+      }
+    : undefined;
+  return projectCommand(
+    context,
+    viewer,
+    "schedule.publish",
+    input,
+    () => publishD1(context, viewer, input, auditActor, command),
+    projectionKey,
+  );
+}
+
+export class ScheduleService {
+  private readonly context: ScheduleContext;
+
+  constructor(
+    env: CloudflareEnvironment,
+    dependencies: { airtable?: AirtableProviderBoundary } = {},
+  ) {
+    // Workflows load through the instance method so subclasses that override
+    // getWorkspace (as the race tests do) still intercept every load.
+    this.context = createScheduleContext(env, dependencies, (viewer, options) =>
+      this.getWorkspace(viewer, options),
     );
   }
 
-  async updatePolicies(viewer: Viewer, input: unknown) {
-    return this.projectCommand(viewer, "schedule.policies.update", input, () =>
-      this.contentWorkflow.updatePoliciesD1(viewer, input),
-    );
+  getWorkspace(...args: ContextArguments<typeof getWorkspace>) {
+    return getWorkspace(this.context, ...args);
   }
 
-  async unassign(
-    viewer: Viewer,
-    input: unknown,
-  ): Promise<ScheduleUnassignmentResult> {
-    return this.projectCommand(viewer, "schedule.entry.unassign", input, () =>
-      this.placementWorkflow.unassignD1(viewer, input),
-    );
+  previewAutoPlacement(...args: ContextArguments<typeof previewAutoPlacement>) {
+    return previewAutoPlacement(this.context, ...args);
   }
 
-  async undo(viewer: Viewer, input: unknown): Promise<ScheduleUndoResult> {
-    return this.projectCommand(viewer, "schedule.entry.undo", input, () =>
-      this.placementWorkflow.undoD1(viewer, input),
-    );
+  confirmAutoPlacement(...args: ContextArguments<typeof confirmAutoPlacement>) {
+    return confirmAutoPlacement(this.context, ...args);
   }
 
-  summarizeReviewLinks(viewer: Viewer, workspace?: ScheduleWorkspace) {
-    return this.reviewLinkService.summarize(viewer, workspace);
+  listScenarios(...args: ContextArguments<typeof listScenarios>) {
+    return listScenarios(this.context, ...args);
   }
 
-  listReviewLinks(viewer: Viewer) {
-    return this.reviewLinkService.list(viewer);
+  createScenario(...args: ContextArguments<typeof createScenario>) {
+    return createScenario(this.context, ...args);
   }
 
-  createReviewLink(viewer: Viewer, input: unknown) {
-    return this.reviewLinkService.create(viewer, input);
+  discardScenario(...args: ContextArguments<typeof discardScenario>) {
+    return discardScenario(this.context, ...args);
   }
 
-  revokeReviewLink(viewer: Viewer, input: unknown) {
-    return this.reviewLinkService.revoke(viewer, input);
+  getConflictedSessionIds(
+    ...args: ContextArguments<typeof getConflictedSessionIds>
+  ) {
+    return getConflictedSessionIds(this.context, ...args);
   }
 
-  async publish(
-    viewer: Viewer,
-    input: unknown,
-  ): Promise<SchedulePublicationResult>;
-  async publish(
+  createDraft(...args: ContextArguments<typeof createDraft>) {
+    return createDraft(this.context, ...args);
+  }
+
+  place(...args: ContextArguments<typeof place>) {
+    return place(this.context, ...args);
+  }
+
+  createBreak(...args: ContextArguments<typeof createBreak>) {
+    return createBreak(this.context, ...args);
+  }
+
+  updateSessionResources(
+    ...args: ContextArguments<typeof updateSessionResources>
+  ) {
+    return updateSessionResources(this.context, ...args);
+  }
+
+  updateSessionContent(...args: ContextArguments<typeof updateSessionContent>) {
+    return updateSessionContent(this.context, ...args);
+  }
+
+  restoreSessionContent(
+    ...args: ContextArguments<typeof restoreSessionContent>
+  ) {
+    return restoreSessionContent(this.context, ...args);
+  }
+
+  updateScheduleNotes(...args: ContextArguments<typeof updateScheduleNotes>) {
+    return updateScheduleNotes(this.context, ...args);
+  }
+
+  updatePolicies(...args: ContextArguments<typeof updatePolicies>) {
+    return updatePolicies(this.context, ...args);
+  }
+
+  unassign(...args: ContextArguments<typeof unassign>) {
+    return unassign(this.context, ...args);
+  }
+
+  undo(...args: ContextArguments<typeof undo>) {
+    return undo(this.context, ...args);
+  }
+
+  summarizeReviewLinks(...args: ContextArguments<typeof summarizeReviewLinks>) {
+    return summarizeReviewLinks(this.context, ...args);
+  }
+
+  listReviewLinks(...args: ContextArguments<typeof listReviewLinks>) {
+    return listReviewLinks(this.context, ...args);
+  }
+
+  createReviewLink(...args: ContextArguments<typeof createReviewLink>) {
+    return createReviewLink(this.context, ...args);
+  }
+
+  revokeReviewLink(...args: ContextArguments<typeof revokeReviewLink>) {
+    return revokeReviewLink(this.context, ...args);
+  }
+
+  publish(viewer: Viewer, input: unknown): Promise<SchedulePublicationResult>;
+  publish(
     viewer: ScheduleEventScope,
     input: unknown,
     auditActor: ScheduleAuditActor,
     command?: SchedulePublicationCommand,
   ): Promise<SchedulePublicationResult>;
-  async publish(
+  publish(
     viewer: ScheduleEventScope & Partial<Pick<Viewer, "personId">>,
     input: unknown,
     auditActor?: ScheduleAuditActor,
     command?: SchedulePublicationCommand,
   ) {
-    const projectionKey = command
-      ? {
-          idempotencyKey: `airtable:${viewer.eventId}:schedule.publish:api:${command.actorId}:${command.idempotencyKey}`,
-          requestHash: command.requestHash,
-        }
-      : undefined;
-    return this.projectCommand(
-      viewer,
-      "schedule.publish",
-      input,
-      () =>
-        this.publicationWorkflow.publishD1(viewer, input, auditActor, command),
-      projectionKey,
-    );
+    return publish(this.context, viewer, input, auditActor, command);
   }
 }

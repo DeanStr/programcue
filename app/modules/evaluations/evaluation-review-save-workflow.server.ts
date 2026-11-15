@@ -9,34 +9,64 @@ import { EvaluationRevisionConflictError } from "./evaluation-errors";
 import { resolveEvaluationReviewAiProvenance } from "./evaluation-review-ai-provenance.server";
 import { loadEvaluationReviewSaveContext } from "./evaluation-review-save-context.server";
 import { reviewDraftSchema } from "./evaluation-schema";
-import { EvaluationServiceFoundation } from "./evaluation-service-foundation.server";
+import {
+  assertViewerEvent,
+  type EvaluationContext,
+  projectCommand,
+} from "./evaluation-service-foundation.server";
 import { reviewableSubmissionSql } from "./evaluation-submission-review-eligibility.server";
 
 type ReviewerActionOrigin = Extract<AuditOrigin, "participant_ui" | "api">;
 
-export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
-  async saveReview(
-    viewer: Viewer,
-    input: unknown,
-    origin: ReviewerActionOrigin,
-  ) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.review.save",
-      input,
-      undefined,
-      () => this.saveReviewD1(viewer, input, origin),
-    );
-  }
+export async function saveReview(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ReviewerActionOrigin,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.review.save",
+    input,
+    undefined,
+    () => saveReviewD1(context, viewer, input, origin),
+  );
+}
 
-  protected async saveReviewD1(
-    viewer: Viewer,
-    input: unknown,
-    origin: ReviewerActionOrigin,
-  ) {
-    await this.assertViewerEvent(viewer);
-    const parsed = reviewDraftSchema.parse(input);
-    const {
+async function saveReviewD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ReviewerActionOrigin,
+) {
+  await assertViewerEvent(context, viewer);
+  const parsed = reviewDraftSchema.parse(input);
+  const {
+    assignment,
+    recommendationChoicesSnapshotJson,
+    sourceSnapshotHash,
+    criteriaSnapshotJson,
+    responses,
+    weightedScore,
+    criterionInputTypeById,
+    existing,
+    reviewId,
+  } = await loadEvaluationReviewSaveContext({
+    env: context.env,
+    viewer,
+    parsed,
+  });
+  const {
+    suggestion,
+    suggestionId,
+    importedCriterionIds,
+    confirmedAiCriterionIds,
+  } = await resolveEvaluationReviewAiProvenance({
+    env: context.env,
+    viewer,
+    parsed,
+    context: {
       assignment,
       recommendationChoicesSnapshotJson,
       sourceSnapshotHash,
@@ -46,60 +76,36 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
       criterionInputTypeById,
       existing,
       reviewId,
-    } = await loadEvaluationReviewSaveContext({
-      env: this.env,
-      viewer,
-      parsed,
-    });
-    const {
-      suggestion,
-      suggestionId,
-      importedCriterionIds,
-      confirmedAiCriterionIds,
-    } = await resolveEvaluationReviewAiProvenance({
-      env: this.env,
-      viewer,
-      parsed,
-      context: {
-        assignment,
-        recommendationChoicesSnapshotJson,
-        sourceSnapshotHash,
-        criteriaSnapshotJson,
-        responses,
-        weightedScore,
-        criterionInputTypeById,
-        existing,
-        reviewId,
-      },
-    });
-    const nextRevision = parsed.revision + 1;
-    const operationId = crypto.randomUUID();
-    const status = parsed.intent === "submit" ? "submitted" : "draft";
-    const auditEventId = crypto.randomUUID();
-    const reviewRevisionId = crypto.randomUUID();
-    const webhookService = new WebhookService(this.env);
-    const preparedWebhook =
-      parsed.intent === "submit"
-        ? await webhookService.prepareEventForAudit(
-            viewer,
-            {
-              eventType: "review.submitted",
-              entityType: "review",
-              entityId: reviewId,
-              idempotencyKey: `review.submitted:${reviewId}:${nextRevision}`,
-              correlationId: operationId,
-              data: {
-                assignmentId: assignment.id,
-                revision: nextRevision,
-                weightedScore,
-              },
+    },
+  });
+  const nextRevision = parsed.revision + 1;
+  const operationId = crypto.randomUUID();
+  const status = parsed.intent === "submit" ? "submitted" : "draft";
+  const auditEventId = crypto.randomUUID();
+  const reviewRevisionId = crypto.randomUUID();
+  const webhookService = new WebhookService(context.env);
+  const preparedWebhook =
+    parsed.intent === "submit"
+      ? await webhookService.prepareEventForAudit(
+          viewer,
+          {
+            eventType: "review.submitted",
+            entityType: "review",
+            entityId: reviewId,
+            idempotencyKey: `review.submitted:${reviewId}:${nextRevision}`,
+            correlationId: operationId,
+            data: {
+              assignmentId: assignment.id,
+              revision: nextRevision,
+              weightedScore,
             },
-            auditEventId,
-          )
-        : null;
-    const reviewMutation = existing
-      ? this.env.DB.prepare(
-          `
+          },
+          auditEventId,
+        )
+      : null;
+  const reviewMutation = existing
+    ? context.env.DB.prepare(
+        `
       UPDATE reviews SET status = ?, scores_json = ?, weighted_score = ?, recommendation = ?, confidence = ?,
              submitter_feedback = ?, private_notes = ?,
              ai_suggestion_id = ?, imported_criterion_ids_json = ?,
@@ -184,40 +190,40 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
               )
          )
     `,
-        ).bind(
-          status,
-          JSON.stringify(responses),
-          weightedScore,
-          parsed.recommendation,
-          parsed.confidence,
-          parsed.submitterFeedback || null,
-          parsed.privateNotes || null,
-          suggestionId,
-          JSON.stringify(importedCriterionIds),
-          JSON.stringify(confirmedAiCriterionIds),
-          parsed.conflictAffirmed ? 1 : 0,
-          operationId,
-          status,
-          status,
-          reviewId,
-          viewer.eventId,
-          viewer.organisationId,
-          suggestionId,
-          suggestionId,
-          viewer.eventId,
-          assignment.id,
-          viewer.personId,
-          parsed.revision,
-          assignment.id,
-          viewer.eventId,
-          viewer.personId,
-          assignment.revision,
-          assignment.sourceSnapshotJson,
-          assignment.scorecardId,
-          assignment.scorecardVersion,
-        )
-      : this.env.DB.prepare(
-          `
+      ).bind(
+        status,
+        JSON.stringify(responses),
+        weightedScore,
+        parsed.recommendation,
+        parsed.confidence,
+        parsed.submitterFeedback || null,
+        parsed.privateNotes || null,
+        suggestionId,
+        JSON.stringify(importedCriterionIds),
+        JSON.stringify(confirmedAiCriterionIds),
+        parsed.conflictAffirmed ? 1 : 0,
+        operationId,
+        status,
+        status,
+        reviewId,
+        viewer.eventId,
+        viewer.organisationId,
+        suggestionId,
+        suggestionId,
+        viewer.eventId,
+        assignment.id,
+        viewer.personId,
+        parsed.revision,
+        assignment.id,
+        viewer.eventId,
+        viewer.personId,
+        assignment.revision,
+        assignment.sourceSnapshotJson,
+        assignment.scorecardId,
+        assignment.scorecardVersion,
+      )
+    : context.env.DB.prepare(
+        `
       INSERT INTO reviews (id, event_id, assignment_id, status, scores_json, weighted_score, recommendation, recommendation_choices_snapshot_json, confidence, submitter_feedback, private_notes, ai_suggestion_id, imported_criterion_ids_json, confirmed_ai_criterion_ids_json, conflict_affirmed_at, revision, last_operation_id, created_at, updated_at, submitted_at, locked_at)
       SELECT ?, ?, assignment.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
              CASE WHEN ? = 1 THEN unixepoch() END,
@@ -285,41 +291,41 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
             AND active_session.status NOT IN ('cancelled','archived'))
          )
     `,
-        ).bind(
-          reviewId,
-          viewer.eventId,
-          status,
-          JSON.stringify(responses),
-          weightedScore,
-          parsed.recommendation,
-          recommendationChoicesSnapshotJson,
-          parsed.confidence,
-          parsed.submitterFeedback || null,
-          parsed.privateNotes || null,
-          suggestionId,
-          JSON.stringify(importedCriterionIds),
-          JSON.stringify(confirmedAiCriterionIds),
-          parsed.conflictAffirmed ? 1 : 0,
-          operationId,
-          status,
-          status,
-          assignment.id,
-          viewer.eventId,
-          viewer.organisationId,
-          suggestionId,
-          suggestionId,
-          viewer.eventId,
-          viewer.personId,
-          viewer.personId,
-          assignment.revision,
-          assignment.sourceSnapshotJson,
-          assignment.scorecardId,
-          assignment.scorecardVersion,
-        );
-    const suggestionImportStatement =
-      suggestion?.status === "offered"
-        ? this.env.DB.prepare(
-            `UPDATE reviewer_ai_suggestions AS suggestion
+      ).bind(
+        reviewId,
+        viewer.eventId,
+        status,
+        JSON.stringify(responses),
+        weightedScore,
+        parsed.recommendation,
+        recommendationChoicesSnapshotJson,
+        parsed.confidence,
+        parsed.submitterFeedback || null,
+        parsed.privateNotes || null,
+        suggestionId,
+        JSON.stringify(importedCriterionIds),
+        JSON.stringify(confirmedAiCriterionIds),
+        parsed.conflictAffirmed ? 1 : 0,
+        operationId,
+        status,
+        status,
+        assignment.id,
+        viewer.eventId,
+        viewer.organisationId,
+        suggestionId,
+        suggestionId,
+        viewer.eventId,
+        viewer.personId,
+        viewer.personId,
+        assignment.revision,
+        assignment.sourceSnapshotJson,
+        assignment.scorecardId,
+        assignment.scorecardVersion,
+      );
+  const suggestionImportStatement =
+    suggestion?.status === "offered"
+      ? context.env.DB.prepare(
+          `UPDATE reviewer_ai_suggestions AS suggestion
                 SET status = 'imported', imported_at = unixepoch(),
                     lifecycle_operation_id = ?
               WHERE suggestion.id = ? AND suggestion.event_id = ?
@@ -337,22 +343,22 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
                    WHERE review.id = ? AND review.event_id = suggestion.event_id
                      AND review.last_operation_id = ?
                 )`,
-          ).bind(
-            operationId,
-            suggestionId,
-            viewer.eventId,
-            assignment.id,
-            viewer.personId,
-            viewer.organisationId,
-            reviewId,
-            operationId,
-          )
-        : null;
-    const batchResults = await this.env.DB.batch([
-      reviewMutation,
-      ...(suggestionImportStatement ? [suggestionImportStatement] : []),
-      this.env.DB.prepare(
-        `
+        ).bind(
+          operationId,
+          suggestionId,
+          viewer.eventId,
+          assignment.id,
+          viewer.personId,
+          viewer.organisationId,
+          reviewId,
+          operationId,
+        )
+      : null;
+  const batchResults = await context.env.DB.batch([
+    reviewMutation,
+    ...(suggestionImportStatement ? [suggestionImportStatement] : []),
+    context.env.DB.prepare(
+      `
         UPDATE evaluator_assignments
            SET status = ?, revision = revision + 1, last_operation_id = ?,
                cancellation_reason = NULL,
@@ -399,20 +405,20 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
            )
            AND EXISTS (SELECT 1 FROM reviews WHERE id = ? AND last_operation_id = ?)
       `,
-      ).bind(
-        parsed.intent === "submit" ? "submitted" : "in_progress",
-        operationId,
-        status,
-        assignment.id,
-        viewer.eventId,
-        viewer.organisationId,
-        viewer.personId,
-        assignment.revision,
-        reviewId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      parsed.intent === "submit" ? "submitted" : "in_progress",
+      operationId,
+      status,
+      assignment.id,
+      viewer.eventId,
+      viewer.organisationId,
+      viewer.personId,
+      assignment.revision,
+      reviewId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO review_revisions (
           id, event_id, review_id, revision_number, scores_json, content_json,
           save_kind, saved_by_person_id, idempotency_key, scorecard_id,
@@ -429,36 +435,36 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
          )
            AND EXISTS (SELECT 1 FROM evaluator_assignments WHERE id = ? AND last_operation_id = ?)
       `,
-      ).bind(
-        reviewRevisionId,
-        viewer.eventId,
-        reviewId,
-        nextRevision,
-        JSON.stringify(responses),
-        JSON.stringify({
-          recommendation: parsed.recommendation,
-          confidence: parsed.confidence,
-          submitterFeedback: parsed.submitterFeedback,
-          privateNotes: parsed.privateNotes,
-        }),
-        parsed.intent === "submit" ? "submitted" : "manual",
-        viewer.personId,
-        operationId,
-        assignment.scorecardId,
-        assignment.scorecardVersion,
-        criteriaSnapshotJson,
-        suggestionId,
-        JSON.stringify(importedCriterionIds),
-        JSON.stringify(confirmedAiCriterionIds),
-        recommendationChoicesSnapshotJson,
-        viewer.organisationId,
-        reviewId,
-        operationId,
-        assignment.id,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `UPDATE submissions SET status = 'in_review', revision = revision + 1, updated_at = unixepoch()
+    ).bind(
+      reviewRevisionId,
+      viewer.eventId,
+      reviewId,
+      nextRevision,
+      JSON.stringify(responses),
+      JSON.stringify({
+        recommendation: parsed.recommendation,
+        confidence: parsed.confidence,
+        submitterFeedback: parsed.submitterFeedback,
+        privateNotes: parsed.privateNotes,
+      }),
+      parsed.intent === "submit" ? "submitted" : "manual",
+      viewer.personId,
+      operationId,
+      assignment.scorecardId,
+      assignment.scorecardVersion,
+      criteriaSnapshotJson,
+      suggestionId,
+      JSON.stringify(importedCriterionIds),
+      JSON.stringify(confirmedAiCriterionIds),
+      recommendationChoicesSnapshotJson,
+      viewer.organisationId,
+      reviewId,
+      operationId,
+      assignment.id,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `UPDATE submissions SET status = 'in_review', revision = revision + 1, updated_at = unixepoch()
           WHERE id = ? AND event_id = ?
             AND EXISTS (
               SELECT 1 FROM events submission_event
@@ -468,17 +474,17 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
             AND status IN ('assigned','submitted')
             AND EXISTS (SELECT 1 FROM reviews WHERE id = ? AND last_operation_id = ?)
             AND EXISTS (SELECT 1 FROM evaluator_assignments WHERE id = ? AND last_operation_id = ?)`,
-      ).bind(
-        assignment.submissionId,
-        viewer.eventId,
-        viewer.organisationId,
-        reviewId,
-        operationId,
-        assignment.id,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, correlation_id, metadata_json, created_at)
+    ).bind(
+      assignment.submissionId,
+      viewer.eventId,
+      viewer.organisationId,
+      reviewId,
+      operationId,
+      assignment.id,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, correlation_id, metadata_json, created_at)
          SELECT ?, 'person', ?, 1, ?, ?, ?, ?, 'review', ?, ?, ?, unixepoch()
           WHERE EXISTS (
             SELECT 1 FROM reviews review
@@ -487,31 +493,31 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
             WHERE review.id = ? AND review.last_operation_id = ?
           )
             AND EXISTS (SELECT 1 FROM evaluator_assignments WHERE id = ? AND last_operation_id = ?)`,
-      ).bind(
-        auditEventId,
-        origin,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        parsed.intent === "submit" ? "review.submitted" : "review.saved",
-        reviewId,
-        operationId,
-        JSON.stringify({
-          revision: nextRevision,
-          aiSuggestionId: suggestionId,
-          importedCriterionIds,
-          confirmedAiCriterionIds,
-        }),
-        viewer.organisationId,
-        reviewId,
-        operationId,
-        assignment.id,
-        operationId,
-      ),
-      ...(preparedWebhook?.statements ?? []),
-      atomicBatchGuardStatement(
-        this.env,
-        `(EXISTS (
+    ).bind(
+      auditEventId,
+      origin,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      parsed.intent === "submit" ? "review.submitted" : "review.saved",
+      reviewId,
+      operationId,
+      JSON.stringify({
+        revision: nextRevision,
+        aiSuggestionId: suggestionId,
+        importedCriterionIds,
+        confirmedAiCriterionIds,
+      }),
+      viewer.organisationId,
+      reviewId,
+      operationId,
+      assignment.id,
+      operationId,
+    ),
+    ...(preparedWebhook?.statements ?? []),
+    atomicBatchGuardStatement(
+      context.env,
+      `(EXISTS (
             SELECT 1 FROM reviews review
              WHERE review.id = ? AND review.event_id = ?
                AND review.last_operation_id = ?
@@ -563,85 +569,83 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
               )
             )
           )`,
-        [
-          reviewId,
-          viewer.eventId,
-          operationId,
-          assignment.id,
-          viewer.eventId,
-          operationId,
-          reviewRevisionId,
-          auditEventId,
-          reviewId,
-          viewer.eventId,
-          status,
-          nextRevision,
-          operationId,
-          assignment.id,
-          viewer.eventId,
-          parsed.intent === "submit" ? "submitted" : "in_progress",
-          assignment.revision + 1,
-          operationId,
-          reviewRevisionId,
-          viewer.eventId,
-          reviewId,
-          nextRevision,
-          operationId,
-          parsed.intent === "submit" ? "submitted" : "manual",
-          auditEventId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          origin,
-          parsed.intent === "submit" ? "review.submitted" : "review.saved",
-          reviewId,
-          operationId,
-          suggestionId,
-          suggestionId,
-          viewer.eventId,
-          assignment.id,
-          viewer.personId,
-          suggestionImportStatement ? 1 : 0,
-          operationId,
-          assignment.submissionId,
-          assignment.submissionId,
-          viewer.eventId,
-        ],
-      ),
-    ]).catch((error: unknown) => {
-      if (isAtomicBatchGuardError(error)) {
-        throw new Error(
-          "The review could not record its complete revision, audit, and delivery evidence.",
-          { cause: error },
-        );
-      }
-      throw error;
-    });
-    const saved = batchResults[0];
-    const suggestionImported = suggestionImportStatement
-      ? batchResults[1]
-      : null;
-    const assignmentUpdated = batchResults[suggestionImportStatement ? 2 : 1];
-    if (
-      suggestionImportStatement &&
-      (suggestionImported?.meta.changes ?? 0) !== 1
-    ) {
-      throw new EvaluationRevisionConflictError(
-        "The AI suggestion changed before it could be imported. Refresh the review.",
+      [
+        reviewId,
+        viewer.eventId,
+        operationId,
+        assignment.id,
+        viewer.eventId,
+        operationId,
+        reviewRevisionId,
+        auditEventId,
+        reviewId,
+        viewer.eventId,
+        status,
+        nextRevision,
+        operationId,
+        assignment.id,
+        viewer.eventId,
+        parsed.intent === "submit" ? "submitted" : "in_progress",
+        assignment.revision + 1,
+        operationId,
+        reviewRevisionId,
+        viewer.eventId,
+        reviewId,
+        nextRevision,
+        operationId,
+        parsed.intent === "submit" ? "submitted" : "manual",
+        auditEventId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        origin,
+        parsed.intent === "submit" ? "review.submitted" : "review.saved",
+        reviewId,
+        operationId,
+        suggestionId,
+        suggestionId,
+        viewer.eventId,
+        assignment.id,
+        viewer.personId,
+        suggestionImportStatement ? 1 : 0,
+        operationId,
+        assignment.submissionId,
+        assignment.submissionId,
+        viewer.eventId,
+      ],
+    ),
+  ]).catch((error: unknown) => {
+    if (isAtomicBatchGuardError(error)) {
+      throw new Error(
+        "The review could not record its complete revision, audit, and delivery evidence.",
+        { cause: error },
       );
     }
-    if (
-      (saved.meta.changes ?? 0) !== 1 ||
-      (assignmentUpdated.meta.changes ?? 0) !== 1
-    )
-      throw new EvaluationRevisionConflictError();
-    const webhookDeliveries = preparedWebhook
-      ? await webhookService.dispatchPreparedEvent(preparedWebhook)
-      : [];
-    const nextAssignment =
-      parsed.intent === "submit"
-        ? await this.env.DB.prepare(
-            `
+    throw error;
+  });
+  const saved = batchResults[0];
+  const suggestionImported = suggestionImportStatement ? batchResults[1] : null;
+  const assignmentUpdated = batchResults[suggestionImportStatement ? 2 : 1];
+  if (
+    suggestionImportStatement &&
+    (suggestionImported?.meta.changes ?? 0) !== 1
+  ) {
+    throw new EvaluationRevisionConflictError(
+      "The AI suggestion changed before it could be imported. Refresh the review.",
+    );
+  }
+  if (
+    (saved.meta.changes ?? 0) !== 1 ||
+    (assignmentUpdated.meta.changes ?? 0) !== 1
+  )
+    throw new EvaluationRevisionConflictError();
+  const webhookDeliveries = preparedWebhook
+    ? await webhookService.dispatchPreparedEvent(preparedWebhook)
+    : [];
+  const nextAssignment =
+    parsed.intent === "submit"
+      ? await context.env.DB.prepare(
+          `
             SELECT a.id
               FROM evaluator_assignments a
               JOIN evaluation_rounds r
@@ -676,21 +680,20 @@ export class EvaluationReviewSaveWorkflow extends EvaluationServiceFoundation {
                       a.due_at, a.assigned_at
              LIMIT 1
           `,
+        )
+          .bind(
+            viewer.organisationId,
+            viewer.eventId,
+            viewer.personId,
+            assignment.id,
           )
-            .bind(
-              viewer.organisationId,
-              viewer.eventId,
-              viewer.personId,
-              assignment.id,
-            )
-            .first<{ id: string }>()
-        : null;
-    return {
-      reviewId,
-      revision: nextRevision,
-      weightedScore,
-      nextAssignmentId: nextAssignment?.id ?? null,
-      webhookDeliveries,
-    };
-  }
+          .first<{ id: string }>()
+      : null;
+  return {
+    reviewId,
+    revision: nextRevision,
+    weightedScore,
+    nextAssignmentId: nextAssignment?.id ?? null,
+    webhookDeliveries,
+  };
 }

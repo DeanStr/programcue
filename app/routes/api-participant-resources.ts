@@ -7,6 +7,7 @@ import {
   correlationId,
   readJson,
   requireIdempotencyKey,
+  requireSameOrigin,
 } from "~/platform/api/api.server";
 import {
   ApiParticipantService,
@@ -17,16 +18,6 @@ import {
 import { requireEventRole } from "~/platform/auth/authorize.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
 import type { Route } from "./+types/api-participant-resources";
-
-function requireSameOrigin(request: Request) {
-  if (request.headers.get("origin") !== new URL(request.url).origin) {
-    throw new ApiError(
-      403,
-      "SAME_ORIGIN_REQUIRED",
-      "Participant mutations require an exact same-origin request",
-    );
-  }
-}
 
 function participantApiError(error: unknown) {
   if (error instanceof ZodError) {
@@ -109,7 +100,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
         "Participant profiles are updated with PATCH",
       );
     }
-    requireSameOrigin(request);
+    requireSameOrigin(
+      request,
+      "Participant mutations require an exact same-origin request",
+    );
     if (!params.eventId) {
       throw new ApiError(404, "EVENT_NOT_FOUND", "Event not found");
     }

@@ -1,6 +1,20 @@
 import { ZodError } from "zod";
+import type { ContextArguments } from "~/lib/context-arguments";
 import { CommunicationAutomationService } from "./communication-automation-service.server";
-import { CommunicationDeliveryService } from "./communication-delivery-service.server";
+import {
+  cancel,
+  confirm,
+  schedule,
+  testSend,
+} from "./communication-delivery-actions.server";
+import {
+  type CommunicationDeliveryContext,
+  createCommunicationDeliveryContext,
+} from "./communication-delivery-foundation.server";
+import {
+  preview,
+  previewCandidate,
+} from "./communication-delivery-preview.server";
 import { CommunicationDraftService } from "./communication-draft-service.server";
 import { CommunicationTemplateService } from "./communication-template-service.server";
 import { ResendReconciliationService } from "./resend-reconciliation-service.server";
@@ -20,7 +34,7 @@ export {
 /** Stable facade over template, delivery, and provider-reconciliation workflows. */
 export class CommunicationService {
   private readonly templates: CommunicationTemplateService;
-  private readonly delivery: CommunicationDeliveryService;
+  private readonly delivery: CommunicationDeliveryContext;
   private readonly reconciliation: ResendReconciliationService;
   private readonly senders: SenderProfileService;
   private readonly automation: CommunicationAutomationService;
@@ -29,7 +43,7 @@ export class CommunicationService {
 
   constructor(env: CloudflareEnvironment) {
     this.templates = new CommunicationTemplateService(env);
-    this.delivery = new CommunicationDeliveryService(env);
+    this.delivery = createCommunicationDeliveryContext(env);
     this.reconciliation = new ResendReconciliationService(env);
     this.senders = new SenderProfileService(env);
     this.automation = new CommunicationAutomationService(env);
@@ -58,22 +72,20 @@ export class CommunicationService {
     return this.templates.publishTemplate(...args);
   }
 
-  preview(...args: Parameters<CommunicationDeliveryService["preview"]>) {
-    return this.delivery.preview(...args);
+  preview(...args: ContextArguments<typeof preview>) {
+    return preview(this.delivery, ...args);
   }
 
-  previewCandidate(
-    ...args: Parameters<CommunicationDeliveryService["previewCandidate"]>
-  ) {
-    return this.delivery.previewCandidate(...args);
+  previewCandidate(...args: ContextArguments<typeof previewCandidate>) {
+    return previewCandidate(this.delivery, ...args);
   }
 
-  confirm(...args: Parameters<CommunicationDeliveryService["confirm"]>) {
-    return this.delivery.confirm(...args);
+  confirm(...args: ContextArguments<typeof confirm>) {
+    return confirm(this.delivery, ...args);
   }
 
-  schedule(...args: Parameters<CommunicationDeliveryService["schedule"]>) {
-    return this.delivery.schedule(...args);
+  schedule(...args: ContextArguments<typeof schedule>) {
+    return schedule(this.delivery, ...args);
   }
 
   createDraft(...args: Parameters<CommunicationDraftService["create"]>) {
@@ -100,12 +112,12 @@ export class CommunicationService {
     return this.drafts.discard(...args);
   }
 
-  testSend(...args: Parameters<CommunicationDeliveryService["testSend"]>) {
-    return this.delivery.testSend(...args);
+  testSend(...args: ContextArguments<typeof testSend>) {
+    return testSend(this.delivery, ...args);
   }
 
-  cancel(...args: Parameters<CommunicationDeliveryService["cancel"]>) {
-    return this.delivery.cancel(...args);
+  cancel(...args: ContextArguments<typeof cancel>) {
+    return cancel(this.delivery, ...args);
   }
 
   reconcileResendEvent(

@@ -4,7 +4,7 @@ import { Form, Link } from "react-router";
 import { DraftRecoveryStatus } from "~/components/draft-recovery-feedback";
 import { Button, ButtonLink } from "~/components/ui/button";
 import { EmptyState } from "~/components/ui/states";
-import { statusPresentation } from "~/components/ui/status-presentation";
+import { statusPresentation } from "~/lib/status-presentation";
 import {
   fillKnownMergeFields,
   type MergeValues,

@@ -3,7 +3,7 @@ import { useEvaluationAdminModel } from "~/components/evaluation-admin-model";
 import { Button } from "~/components/ui/button";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { EmptyState } from "~/components/ui/states";
-import { statusPresentation } from "~/components/ui/status-presentation";
+import { statusPresentation } from "~/lib/status-presentation";
 import { availableEvaluationAssignmentTargets } from "~/modules/evaluations/evaluation-assignment-availability";
 
 export function EvaluationSessionQueue() {

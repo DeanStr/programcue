@@ -9,6 +9,7 @@ import {
   REQUIRED_PRODUCTION_SECRET_NAMES,
   requiredProductionSecretNames,
 } from "./deploy-contract.mjs";
+import { migrateArgs, PRODUCTION_DATABASE_NAME } from "./deploy-production.mjs";
 import {
   readDeploymentConfigs,
   validateDeploymentConfigs,
@@ -97,19 +98,14 @@ test("local itinerary secrets cannot be checked into Wrangler profiles", () => {
 test("production operator commands target the configured WNAM database", async () => {
   const configs = readDeploymentConfigs();
   const databaseName = configs.production.d1_databases[0].database_name;
-  const packageJson = JSON.parse(
-    await readFile(resolve(repositoryRoot, "package.json"), "utf8"),
-  );
   const exportSource = await readFile(
     resolve(repositoryRoot, "scripts/export-d1-backup.mjs"),
     "utf8",
   );
 
   assert.equal(databaseName, "program-cue-db-wnam");
-  assert.match(
-    packageJson.scripts["db:migrate:remote"],
-    /program-cue-db-wnam/u,
-  );
+  assert.equal(PRODUCTION_DATABASE_NAME, databaseName);
+  assert.equal(migrateArgs[3], databaseName);
   assert.match(exportSource, /"program-cue-db-wnam"/u);
   assert.doesNotMatch(exportSource, /"program-cue-db"/u);
 });

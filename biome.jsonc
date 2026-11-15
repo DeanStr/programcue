@@ -69,6 +69,43 @@
       },
     },
     {
+      // Domain, platform and helper code sits below the UI layers.
+      "includes": [
+        "app/lib/**",
+        "app/modules/**",
+        "app/platform/**",
+        "!app/**/*.test.ts",
+        "!app/**/*.test.tsx",
+        "!app/**/*.test-support.ts",
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "~/components",
+                      "~/components/**",
+                      "~/routes",
+                      "~/routes/**",
+                      "../**/components",
+                      "../**/components/**",
+                      "../**/routes",
+                      "../**/routes/**",
+                    ],
+                    "message": "app/modules, app/platform and app/lib must not import components or routes. Move the shared symbol to the module that owns it or to app/lib.",
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+    {
       "includes": ["**/*.jsonc"],
       "json": {
         "formatter": {

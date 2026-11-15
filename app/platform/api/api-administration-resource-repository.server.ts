@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parsePersistedJson } from "~/lib/json";
 import type {
   AdminApiResource,
   AdminQuery,
@@ -16,15 +17,6 @@ const submissionTracksSchema = z.array(
   }),
 );
 const submissionRoutedTeamIdsSchema = z.array(z.string().min(1));
-
-function jsonValue(value: unknown, label: string) {
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    throw new Error(`${label} contains invalid persisted JSON.`);
-  }
-}
 
 function containsFilter(column: string, value: string | undefined) {
   return value
@@ -549,7 +541,10 @@ export class ApiAdministrationResourceRepository {
       result.emailVerified = Boolean(result.emailVerified);
     if (resource === "submissions") {
       const tracks = submissionTracksSchema.parse(
-        jsonValue(result.tracksJson, `Submission ${String(result.id)} tracks`),
+        parsePersistedJson(
+          result.tracksJson,
+          `Submission ${String(result.id)} tracks`,
+        ),
       );
       if (result.status !== "draft" && tracks.length === 0) {
         throw new Error(
@@ -559,7 +554,7 @@ export class ApiAdministrationResourceRepository {
       result.tracks = tracks;
       delete result.tracksJson;
       result.routedTeamIds = submissionRoutedTeamIdsSchema.parse(
-        jsonValue(
+        parsePersistedJson(
           result.routedTeamIdsJson,
           `Submission ${String(result.id)} routed team IDs`,
         ),
@@ -567,7 +562,7 @@ export class ApiAdministrationResourceRepository {
       delete result.routedTeamIdsJson;
     }
     if (resource === "sessions") {
-      result.requiredResources = jsonValue(
+      result.requiredResources = parsePersistedJson(
         result.requiredResourcesJson,
         `Session ${String(result.id)} required resources`,
       );
@@ -578,7 +573,7 @@ export class ApiAdministrationResourceRepository {
           : [];
     }
     if (resource === "decisions") {
-      result.effectPreview = jsonValue(
+      result.effectPreview = parsePersistedJson(
         result.effectPreviewJson,
         `Decision ${String(result.id)} effect preview`,
       );

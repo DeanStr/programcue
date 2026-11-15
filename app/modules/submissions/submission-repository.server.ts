@@ -1,7 +1,39 @@
-import { SubmissionAdminRepository } from "./submission-admin-repository.server";
-import { SubmissionApplicantRepository } from "./submission-applicant-repository.server";
-import { SubmissionDraftDiscardRepository } from "./submission-draft-discard-repository.server";
-import { SubmissionFormRepository } from "./submission-form-repository.server";
+import type { ContextArguments } from "~/lib/context-arguments";
+import {
+  getAdminSubmission,
+  listAdminSubmissionPage,
+  listAdminSubmissions,
+} from "./submission-admin-repository.server";
+import {
+  createDraft,
+  findDraftCreationReplay,
+  getApplicantDraftForm,
+  getApplicantDrafts,
+  reviseSubmitted,
+  saveDraft,
+  submitDraft,
+  withdrawSubmission,
+} from "./submission-applicant-repository.server";
+import {
+  claimCoSpeaker,
+  getCoSpeakerInvitations,
+} from "./submission-co-speaker-repository.server";
+import {
+  beginDraftDiscard,
+  completeDraftDiscard,
+  findDraftDiscardReplay,
+  getDraftFileAssets,
+} from "./submission-draft-discard-repository.server";
+import {
+  createForm,
+  getAdminWorkspace,
+  getCoSpeakerClaimForm,
+  getDraftDiscardApplicationForm,
+  getPublicForm,
+  getSubmittedApplicationForm,
+  publishForm,
+  saveForm,
+} from "./submission-form-repository.server";
 import { closeDateFromEpoch } from "./submission-repository-shared";
 
 export type {
@@ -23,174 +55,128 @@ export {
 } from "./submission-repository-shared";
 
 /**
- * Stable repository facade used by routes and services. The concrete
- * repositories keep form administration, applicant drafts, draft discard and
+ * Stable repository facade used by routes and services. The repository
+ * modules keep form administration, applicant drafts, draft discard and
  * administrator read models independently navigable.
  */
 export class D1SubmissionRepository {
   static closeDateFromEpoch = closeDateFromEpoch;
 
-  private readonly forms: SubmissionFormRepository;
-  private readonly applicants: SubmissionApplicantRepository;
-  private readonly discards: SubmissionDraftDiscardRepository;
-  private readonly administration: SubmissionAdminRepository;
+  constructor(private readonly env: CloudflareEnvironment) {}
 
-  constructor(env: CloudflareEnvironment) {
-    this.forms = new SubmissionFormRepository(env);
-    this.applicants = new SubmissionApplicantRepository(env);
-    this.discards = new SubmissionDraftDiscardRepository(env);
-    this.administration = new SubmissionAdminRepository(env);
+  getAdminWorkspace(...args: ContextArguments<typeof getAdminWorkspace>) {
+    return getAdminWorkspace(this.env, ...args);
   }
 
-  getAdminWorkspace(
-    ...args: Parameters<SubmissionFormRepository["getAdminWorkspace"]>
-  ) {
-    return this.forms.getAdminWorkspace(...args);
+  createForm(...args: ContextArguments<typeof createForm>) {
+    return createForm(this.env, ...args);
   }
 
-  createForm(...args: Parameters<SubmissionFormRepository["createForm"]>) {
-    return this.forms.createForm(...args);
+  saveForm(...args: ContextArguments<typeof saveForm>) {
+    return saveForm(this.env, ...args);
   }
 
-  saveForm(...args: Parameters<SubmissionFormRepository["saveForm"]>) {
-    return this.forms.saveForm(...args);
+  publishForm(...args: ContextArguments<typeof publishForm>) {
+    return publishForm(this.env, ...args);
   }
 
-  publishForm(...args: Parameters<SubmissionFormRepository["publishForm"]>) {
-    return this.forms.publishForm(...args);
-  }
-
-  getPublicForm(
-    ...args: Parameters<SubmissionFormRepository["getPublicForm"]>
-  ) {
-    return this.forms.getPublicForm(...args);
+  getPublicForm(...args: ContextArguments<typeof getPublicForm>) {
+    return getPublicForm(this.env, ...args);
   }
 
   getSubmittedApplicationForm(
-    ...args: Parameters<SubmissionFormRepository["getSubmittedApplicationForm"]>
+    ...args: ContextArguments<typeof getSubmittedApplicationForm>
   ) {
-    return this.forms.getSubmittedApplicationForm(...args);
+    return getSubmittedApplicationForm(this.env, ...args);
   }
 
   getDraftDiscardApplicationForm(
-    ...args: Parameters<
-      SubmissionFormRepository["getDraftDiscardApplicationForm"]
-    >
+    ...args: ContextArguments<typeof getDraftDiscardApplicationForm>
   ) {
-    return this.forms.getDraftDiscardApplicationForm(...args);
+    return getDraftDiscardApplicationForm(this.env, ...args);
   }
 
   getCoSpeakerClaimForm(
-    ...args: Parameters<SubmissionFormRepository["getCoSpeakerClaimForm"]>
+    ...args: ContextArguments<typeof getCoSpeakerClaimForm>
   ) {
-    return this.forms.getCoSpeakerClaimForm(...args);
+    return getCoSpeakerClaimForm(this.env, ...args);
   }
 
-  getApplicantDrafts(
-    ...args: Parameters<SubmissionApplicantRepository["getApplicantDrafts"]>
-  ) {
-    return this.applicants.getApplicantDrafts(...args);
+  getApplicantDrafts(...args: ContextArguments<typeof getApplicantDrafts>) {
+    return getApplicantDrafts(this.env, ...args);
   }
 
   getCoSpeakerInvitations(
-    ...args: Parameters<
-      SubmissionApplicantRepository["getCoSpeakerInvitations"]
-    >
+    ...args: ContextArguments<typeof getCoSpeakerInvitations>
   ) {
-    return this.applicants.getCoSpeakerInvitations(...args);
+    return getCoSpeakerInvitations(this.env, ...args);
   }
 
-  claimCoSpeaker(
-    ...args: Parameters<SubmissionApplicantRepository["claimCoSpeaker"]>
-  ) {
-    return this.applicants.claimCoSpeaker(...args);
+  claimCoSpeaker(...args: ContextArguments<typeof claimCoSpeaker>) {
+    return claimCoSpeaker(this.env, ...args);
   }
 
   getApplicantDraftForm(
-    ...args: Parameters<SubmissionApplicantRepository["getApplicantDraftForm"]>
+    ...args: ContextArguments<typeof getApplicantDraftForm>
   ) {
-    return this.applicants.getApplicantDraftForm(...args);
+    return getApplicantDraftForm(this.env, ...args);
   }
 
   findDraftCreationReplay(
-    ...args: Parameters<
-      SubmissionApplicantRepository["findDraftCreationReplay"]
-    >
+    ...args: ContextArguments<typeof findDraftCreationReplay>
   ) {
-    return this.applicants.findDraftCreationReplay(...args);
+    return findDraftCreationReplay(this.env, ...args);
   }
 
-  createDraft(
-    ...args: Parameters<SubmissionApplicantRepository["createDraft"]>
-  ) {
-    return this.applicants.createDraft(...args);
+  createDraft(...args: ContextArguments<typeof createDraft>) {
+    return createDraft(this.env, ...args);
   }
 
-  saveDraft(...args: Parameters<SubmissionApplicantRepository["saveDraft"]>) {
-    return this.applicants.saveDraft(...args);
+  saveDraft(...args: ContextArguments<typeof saveDraft>) {
+    return saveDraft(this.env, ...args);
   }
 
-  beginDraftDiscard(
-    ...args: Parameters<SubmissionDraftDiscardRepository["beginDraftDiscard"]>
-  ) {
-    return this.discards.beginDraftDiscard(...args);
+  beginDraftDiscard(...args: ContextArguments<typeof beginDraftDiscard>) {
+    return beginDraftDiscard(this.env, ...args);
   }
 
   findDraftDiscardReplay(
-    ...args: Parameters<
-      SubmissionDraftDiscardRepository["findDraftDiscardReplay"]
-    >
+    ...args: ContextArguments<typeof findDraftDiscardReplay>
   ) {
-    return this.discards.findDraftDiscardReplay(...args);
+    return findDraftDiscardReplay(this.env, ...args);
   }
 
-  getDraftFileAssets(
-    ...args: Parameters<SubmissionDraftDiscardRepository["getDraftFileAssets"]>
-  ) {
-    return this.discards.getDraftFileAssets(...args);
+  getDraftFileAssets(...args: ContextArguments<typeof getDraftFileAssets>) {
+    return getDraftFileAssets(this.env, ...args);
   }
 
-  completeDraftDiscard(
-    ...args: Parameters<
-      SubmissionDraftDiscardRepository["completeDraftDiscard"]
-    >
-  ) {
-    return this.discards.completeDraftDiscard(...args);
+  completeDraftDiscard(...args: ContextArguments<typeof completeDraftDiscard>) {
+    return completeDraftDiscard(this.env, ...args);
   }
 
-  withdrawSubmission(
-    ...args: Parameters<SubmissionApplicantRepository["withdrawSubmission"]>
-  ) {
-    return this.applicants.withdrawSubmission(...args);
+  withdrawSubmission(...args: ContextArguments<typeof withdrawSubmission>) {
+    return withdrawSubmission(this.env, ...args);
   }
 
-  submitDraft(
-    ...args: Parameters<SubmissionApplicantRepository["submitDraft"]>
-  ) {
-    return this.applicants.submitDraft(...args);
+  submitDraft(...args: ContextArguments<typeof submitDraft>) {
+    return submitDraft(this.env, ...args);
   }
 
-  reviseSubmitted(
-    ...args: Parameters<SubmissionApplicantRepository["reviseSubmitted"]>
-  ) {
-    return this.applicants.reviseSubmitted(...args);
+  reviseSubmitted(...args: ContextArguments<typeof reviseSubmitted>) {
+    return reviseSubmitted(this.env, ...args);
   }
 
-  listAdminSubmissions(
-    ...args: Parameters<SubmissionAdminRepository["listAdminSubmissions"]>
-  ) {
-    return this.administration.listAdminSubmissions(...args);
+  listAdminSubmissions(...args: ContextArguments<typeof listAdminSubmissions>) {
+    return listAdminSubmissions(this.env, ...args);
   }
 
   listAdminSubmissionPage(
-    ...args: Parameters<SubmissionAdminRepository["listAdminSubmissionPage"]>
+    ...args: ContextArguments<typeof listAdminSubmissionPage>
   ) {
-    return this.administration.listAdminSubmissionPage(...args);
+    return listAdminSubmissionPage(this.env, ...args);
   }
 
-  getAdminSubmission(
-    ...args: Parameters<SubmissionAdminRepository["getAdminSubmission"]>
-  ) {
-    return this.administration.getAdminSubmission(...args);
+  getAdminSubmission(...args: ContextArguments<typeof getAdminSubmission>) {
+    return getAdminSubmission(this.env, ...args);
   }
 }

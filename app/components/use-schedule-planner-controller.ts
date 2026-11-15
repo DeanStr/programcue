@@ -7,15 +7,15 @@ import {
 } from "@dnd-kit/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFetcher, useNavigation, useRevalidator } from "react-router";
-import { scheduleEditLock } from "~/modules/schedule/schedule-edit-lock";
-import type { ScheduleWorkspace } from "~/modules/schedule/schedule-service.server";
 import {
   eventBoundaryCalendarDate,
   eventCalendarDayBoundaries,
   eventDayUsableScheduleSlots,
   eventLocalCalendarDate,
   eventLocalTimeEpoch,
-} from "~/modules/schedule/schedule-time";
+} from "~/lib/schedule-time";
+import { scheduleEditLock } from "~/modules/schedule/schedule-edit-lock";
+import type { ScheduleWorkspace } from "~/modules/schedule/schedule-service.server";
 import type { action } from "~/routes/schedule-planner.server";
 import {
   applyOptimisticSchedulePlacement,

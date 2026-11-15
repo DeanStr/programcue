@@ -105,16 +105,6 @@ export function serializeScheduleReviewProjection(
   return serialized;
 }
 
-export async function hashScheduleReviewProjection(serialized: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(serialized),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 export function parseScheduleReviewProjection(value: string) {
   let decoded: unknown;
   try {

@@ -5,33 +5,38 @@ import {
 } from "./evaluation-errors";
 import { reviewCycleStartSchema } from "./evaluation-schema";
 import {
+  assertEvaluationAccessAdministrator,
+  assertViewerEvent,
+  type EvaluationContext,
   type EvaluationReviewCycleResult,
-  EvaluationServiceFoundation,
+  projectCommand,
 } from "./evaluation-service-foundation.server";
 
-export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundation {
-  async startReviewCycle(
-    viewer: Viewer,
-    input: unknown,
-  ): Promise<EvaluationReviewCycleResult> {
-    return this.projectCommand(
-      viewer,
-      "evaluation.review_cycle.start",
-      input,
-      undefined,
-      () => this.startReviewCycleD1(viewer, input),
-    );
-  }
+export async function startReviewCycle(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+): Promise<EvaluationReviewCycleResult> {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.review_cycle.start",
+    input,
+    undefined,
+    () => startReviewCycleD1(context, viewer, input),
+  );
+}
 
-  protected async startReviewCycleD1(
-    viewer: Viewer,
-    input: unknown,
-  ): Promise<EvaluationReviewCycleResult> {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationAccessAdministrator(viewer);
-    const parsed = reviewCycleStartSchema.parse(input);
-    const current = await this.env.DB.prepare(
-      `SELECT plan.id, plan.revision, plan.status,
+async function startReviewCycleD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+): Promise<EvaluationReviewCycleResult> {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationAccessAdministrator(viewer);
+  const parsed = reviewCycleStartSchema.parse(input);
+  const current = await context.env.DB.prepare(
+    `SELECT plan.id, plan.revision, plan.status,
               plan.decision_role AS decisionRole,
               (SELECT COUNT(*)
                  FROM evaluation_plans current_plan
@@ -87,72 +92,72 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
            ON event.id = plan.event_id AND event.organisation_id = ?
         WHERE plan.id = ? AND plan.event_id = ?
           AND plan.status <> 'archived'`,
-    )
-      .bind(viewer.organisationId, parsed.currentPlanId, viewer.eventId)
-      .first<{
-        id: string;
-        revision: number;
-        status: "draft" | "active" | "closed";
-        decisionRole: "administrator" | "committee_chair";
-        currentPlanCount: number;
-        roundCount: number;
-        unarchivedRoundCount: number;
-        unfinishedAssignmentCount: number;
-        unfinishedReviewCount: number;
-        runningAssessmentOperationCount: number;
-      }>();
-    if (!current || Number(current.currentPlanCount) !== 1) {
-      throw new EvaluationStateError(
-        "Start a new review cycle only from the event's single current evaluation plan.",
-      );
-    }
-    if (current.status === "draft") {
-      throw new EvaluationStateError(
-        "Activate the current evaluation plan before starting a later review cycle.",
-      );
-    }
-    if (
-      Number(current.roundCount) === 0 ||
-      Number(current.unarchivedRoundCount) === 0
-    ) {
-      throw new EvaluationStateError(
-        "The current evaluation plan has no review round to archive.",
-      );
-    }
-    if (Number(current.runningAssessmentOperationCount) !== 0) {
-      throw new EvaluationStateError(
-        "Wait for every running AI review assessment in the current cycle to finish before starting a new review cycle.",
-      );
-    }
-    if (
-      current.revision !== parsed.currentPlanRevision ||
-      Number(current.runningAssessmentOperationCount) !==
-        parsed.expectedRunningAssessmentOperationCount ||
-      Number(current.unfinishedAssignmentCount) !==
-        parsed.expectedUnfinishedAssignmentCount ||
-      Number(current.unfinishedReviewCount) !==
-        parsed.expectedUnfinishedReviewCount
-    ) {
-      throw new EvaluationRevisionConflictError(
-        "The current review cycle changed after the confirmation was prepared. Refresh and review the latest unfinished counts.",
-      );
-    }
+  )
+    .bind(viewer.organisationId, parsed.currentPlanId, viewer.eventId)
+    .first<{
+      id: string;
+      revision: number;
+      status: "draft" | "active" | "closed";
+      decisionRole: "administrator" | "committee_chair";
+      currentPlanCount: number;
+      roundCount: number;
+      unarchivedRoundCount: number;
+      unfinishedAssignmentCount: number;
+      unfinishedReviewCount: number;
+      runningAssessmentOperationCount: number;
+    }>();
+  if (!current || Number(current.currentPlanCount) !== 1) {
+    throw new EvaluationStateError(
+      "Start a new review cycle only from the event's single current evaluation plan.",
+    );
+  }
+  if (current.status === "draft") {
+    throw new EvaluationStateError(
+      "Activate the current evaluation plan before starting a later review cycle.",
+    );
+  }
+  if (
+    Number(current.roundCount) === 0 ||
+    Number(current.unarchivedRoundCount) === 0
+  ) {
+    throw new EvaluationStateError(
+      "The current evaluation plan has no review round to archive.",
+    );
+  }
+  if (Number(current.runningAssessmentOperationCount) !== 0) {
+    throw new EvaluationStateError(
+      "Wait for every running AI review assessment in the current cycle to finish before starting a new review cycle.",
+    );
+  }
+  if (
+    current.revision !== parsed.currentPlanRevision ||
+    Number(current.runningAssessmentOperationCount) !==
+      parsed.expectedRunningAssessmentOperationCount ||
+    Number(current.unfinishedAssignmentCount) !==
+      parsed.expectedUnfinishedAssignmentCount ||
+    Number(current.unfinishedReviewCount) !==
+      parsed.expectedUnfinishedReviewCount
+  ) {
+    throw new EvaluationRevisionConflictError(
+      "The current review cycle changed after the confirmation was prepared. Refresh and review the latest unfinished counts.",
+    );
+  }
 
-    const operationId = crypto.randomUUID();
-    const planId = crypto.randomUUID();
-    const roundId = crypto.randomUUID();
-    const criteria = parsed.round.criteria.map((criterion, position) => ({
-      ...criterion,
-      id: crypto.randomUUID(),
-      position,
-    }));
-    const opensAt = parsed.round.opensAt
-      ? Math.floor(Date.parse(parsed.round.opensAt) / 1_000)
-      : null;
-    const closesAt = parsed.round.closesAt
-      ? Math.floor(Date.parse(parsed.round.closesAt) / 1_000)
-      : null;
-    const unfinishedAssignmentCountSql = `(
+  const operationId = crypto.randomUUID();
+  const planId = crypto.randomUUID();
+  const roundId = crypto.randomUUID();
+  const criteria = parsed.round.criteria.map((criterion, position) => ({
+    ...criterion,
+    id: crypto.randomUUID(),
+    position,
+  }));
+  const opensAt = parsed.round.opensAt
+    ? Math.floor(Date.parse(parsed.round.opensAt) / 1_000)
+    : null;
+  const closesAt = parsed.round.closesAt
+    ? Math.floor(Date.parse(parsed.round.closesAt) / 1_000)
+    : null;
+  const unfinishedAssignmentCountSql = `(
       SELECT COUNT(*)
         FROM evaluator_assignments assignment
         JOIN evaluation_rounds round
@@ -162,7 +167,7 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
          AND round.plan_id = ?
          AND assignment.status IN ('assigned','in_progress','reopened')
     )`;
-    const unfinishedReviewCountSql = `(
+  const unfinishedReviewCountSql = `(
       SELECT COUNT(*)
         FROM reviews review
         JOIN evaluator_assignments assignment
@@ -176,9 +181,9 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
          AND review.status IN ('draft','reopened')
          AND assignment.status IN ('assigned','in_progress','reopened')
     )`;
-    const statements: D1PreparedStatement[] = [
-      this.env.DB.prepare(
-        `UPDATE events
+  const statements: D1PreparedStatement[] = [
+    context.env.DB.prepare(
+      `UPDATE events
             SET last_operation_id = ?, updated_at = unixepoch()
           WHERE id = ? AND organisation_id = ?
             AND (SELECT COUNT(*) FROM evaluation_plans current_plan
@@ -214,22 +219,22 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
                  AND operation.status = 'running'
                  AND operation_round.plan_id = ?
             )`,
-      ).bind(
-        operationId,
-        viewer.eventId,
-        viewer.organisationId,
-        parsed.currentPlanId,
-        parsed.currentPlanRevision,
-        Number(current.unarchivedRoundCount),
-        parsed.currentPlanId,
-        parsed.expectedUnfinishedAssignmentCount,
-        parsed.currentPlanId,
-        parsed.expectedUnfinishedReviewCount,
-        parsed.currentPlanId,
-        parsed.currentPlanId,
-      ),
-      this.env.DB.prepare(
-        `UPDATE evaluation_plans
+    ).bind(
+      operationId,
+      viewer.eventId,
+      viewer.organisationId,
+      parsed.currentPlanId,
+      parsed.currentPlanRevision,
+      Number(current.unarchivedRoundCount),
+      parsed.currentPlanId,
+      parsed.expectedUnfinishedAssignmentCount,
+      parsed.currentPlanId,
+      parsed.expectedUnfinishedReviewCount,
+      parsed.currentPlanId,
+      parsed.currentPlanId,
+    ),
+    context.env.DB.prepare(
+      `UPDATE evaluation_plans
             SET status = 'archived', revision = revision + 1,
                 updated_at = unixepoch()
           WHERE id = ? AND event_id = ? AND revision = ?
@@ -240,15 +245,15 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
                  AND event.organisation_id = ?
                  AND event.last_operation_id = ?
             )`,
-      ).bind(
-        parsed.currentPlanId,
-        viewer.eventId,
-        parsed.currentPlanRevision,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `UPDATE evaluation_rounds
+    ).bind(
+      parsed.currentPlanId,
+      viewer.eventId,
+      parsed.currentPlanRevision,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `UPDATE evaluation_rounds
             SET status = 'archived', revision = revision + 1,
                 last_operation_id = ?, updated_at = unixepoch()
           WHERE event_id = ? AND plan_id = ? AND status <> 'archived'
@@ -265,16 +270,16 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
                  AND event.organisation_id = ?
                  AND event.last_operation_id = ?
             )`,
-      ).bind(
-        operationId,
-        viewer.eventId,
-        parsed.currentPlanId,
-        parsed.currentPlanRevision + 1,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `INSERT INTO evaluation_plans (
+    ).bind(
+      operationId,
+      viewer.eventId,
+      parsed.currentPlanId,
+      parsed.currentPlanRevision + 1,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `INSERT INTO evaluation_plans (
            id, event_id, name, status, blinded_reviewing, decision_role,
            revision, created_by_person_id, created_at, updated_at
          )
@@ -294,20 +299,20 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
                WHERE current_plan.event_id = event.id
                  AND current_plan.status <> 'archived'
             )`,
-      ).bind(
-        planId,
-        parsed.planName,
-        parsed.round.anonymous ? 1 : 0,
-        current.decisionRole,
-        viewer.personId,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-        parsed.currentPlanId,
-        parsed.currentPlanRevision + 1,
-      ),
-      this.env.DB.prepare(
-        `INSERT INTO evaluation_rounds (
+    ).bind(
+      planId,
+      parsed.planName,
+      parsed.round.anonymous ? 1 : 0,
+      current.decisionRole,
+      viewer.personId,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+      parsed.currentPlanId,
+      parsed.currentPlanRevision + 1,
+    ),
+    context.env.DB.prepare(
+      `INSERT INTO evaluation_rounds (
            id, event_id, plan_id, round_number, name, status,
            opens_at, closes_at, blinded_reviewing, scorecard_id,
            scorecard_version, recommendation_choices_json,
@@ -321,24 +326,24 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
              ON event.id = plan.event_id AND event.organisation_id = ?
           WHERE plan.id = ? AND plan.event_id = ? AND plan.status = 'active'
             AND plan.revision = 1 AND event.last_operation_id = ?`,
-      ).bind(
-        roundId,
-        parsed.round.name,
-        opensAt,
-        closesAt,
-        parsed.round.anonymous ? 1 : 0,
-        roundId,
-        JSON.stringify(parsed.round.recommendationChoices),
-        viewer.organisationId,
-        planId,
-        viewer.eventId,
-        operationId,
-      ),
-    ];
-    for (const criterion of criteria) {
-      statements.push(
-        this.env.DB.prepare(
-          `INSERT INTO evaluation_criteria (
+    ).bind(
+      roundId,
+      parsed.round.name,
+      opensAt,
+      closesAt,
+      parsed.round.anonymous ? 1 : 0,
+      roundId,
+      JSON.stringify(parsed.round.recommendationChoices),
+      viewer.organisationId,
+      planId,
+      viewer.eventId,
+      operationId,
+    ),
+  ];
+  for (const criterion of criteria) {
+    statements.push(
+      context.env.DB.prepare(
+        `INSERT INTO evaluation_criteria (
              id, event_id, round_id, name, description, input_type,
              options_json, weight_percent, required, position
            )
@@ -352,27 +357,27 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
               AND round.status = 'active' AND round.revision = 1
               AND plan.id = ? AND plan.status = 'active'
               AND event.last_operation_id = ?`,
-        ).bind(
-          criterion.id,
-          criterion.name,
-          criterion.description || null,
-          criterion.inputType,
-          JSON.stringify(criterion.options),
-          criterion.weightPercent,
-          criterion.required ? 1 : 0,
-          criterion.position,
-          viewer.organisationId,
-          roundId,
-          viewer.eventId,
-          planId,
-          operationId,
-        ),
-      );
-    }
-    const auditIndex = statements.length;
-    statements.push(
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (
+      ).bind(
+        criterion.id,
+        criterion.name,
+        criterion.description || null,
+        criterion.inputType,
+        JSON.stringify(criterion.options),
+        criterion.weightPercent,
+        criterion.required ? 1 : 0,
+        criterion.position,
+        viewer.organisationId,
+        roundId,
+        viewer.eventId,
+        planId,
+        operationId,
+      ),
+    );
+  }
+  const auditIndex = statements.length;
+  statements.push(
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (
            id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
            entity_type, entity_id, metadata_json, created_at
          )
@@ -406,50 +411,50 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
                WHERE event.id = ? AND event.organisation_id = ?
                  AND event.last_operation_id = ?
             )`,
-      ).bind(
-        operationId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
+    ).bind(
+      operationId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      planId,
+      JSON.stringify({
+        archivedPlanId: parsed.currentPlanId,
         planId,
-        JSON.stringify({
-          archivedPlanId: parsed.currentPlanId,
-          planId,
-          roundId,
-          unfinishedAssignmentCount: parsed.expectedUnfinishedAssignmentCount,
-          unfinishedReviewCount: parsed.expectedUnfinishedReviewCount,
-        }),
-        parsed.currentPlanId,
-        viewer.eventId,
-        viewer.eventId,
-        parsed.currentPlanId,
-        planId,
-        viewer.eventId,
         roundId,
-        viewer.eventId,
-        planId,
-        criteria.length,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `SELECT CASE WHEN EXISTS (
+        unfinishedAssignmentCount: parsed.expectedUnfinishedAssignmentCount,
+        unfinishedReviewCount: parsed.expectedUnfinishedReviewCount,
+      }),
+      parsed.currentPlanId,
+      viewer.eventId,
+      viewer.eventId,
+      parsed.currentPlanId,
+      planId,
+      viewer.eventId,
+      roundId,
+      viewer.eventId,
+      planId,
+      criteria.length,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `SELECT CASE WHEN EXISTS (
            SELECT 1 FROM audit_events audit
             WHERE audit.id = ? AND audit.organisation_id = ?
               AND audit.event_id = ?
               AND audit.action = 'evaluation.review_cycle.started'
          ) THEN 1 ELSE json_extract('review-cycle-commit-failed', '$') END
            AS valid`,
-      ).bind(operationId, viewer.organisationId, viewer.eventId),
-    );
+    ).bind(operationId, viewer.organisationId, viewer.eventId),
+  );
 
-    let results: D1Result[];
-    try {
-      results = await this.env.DB.batch(statements);
-    } catch (error) {
-      const refreshed = await this.env.DB.prepare(
-        `SELECT plan.id, plan.revision,
+  let results: D1Result[];
+  try {
+    results = await context.env.DB.batch(statements);
+  } catch (error) {
+    const refreshed = await context.env.DB.prepare(
+      `SELECT plan.id, plan.revision,
                 (SELECT COUNT(*)
                    FROM evaluation_rounds round
                   WHERE round.event_id = plan.event_id
@@ -496,62 +501,61 @@ export class EvaluationReviewCycleStartWorkflow extends EvaluationServiceFoundat
              ON event.id = plan.event_id AND event.organisation_id = ?
           WHERE plan.event_id = ? AND plan.status <> 'archived'
           ORDER BY plan.created_at DESC LIMIT 1`,
-      )
-        .bind(viewer.organisationId, viewer.eventId)
-        .first<{
-          id: string;
-          revision: number;
-          unarchivedRoundCount: number;
-          unfinishedAssignmentCount: number;
-          unfinishedReviewCount: number;
-          runningAssessmentOperationCount: number;
-        }>();
-      if (Number(refreshed?.runningAssessmentOperationCount ?? 0) !== 0) {
-        throw new EvaluationStateError(
-          "A running AI review assessment appeared before the new review cycle could start. Wait for it to finish and try again.",
-        );
-      }
-      if (
-        !refreshed ||
-        refreshed.id !== parsed.currentPlanId ||
-        refreshed.revision !== parsed.currentPlanRevision ||
-        Number(refreshed.unarchivedRoundCount) !==
-          Number(current.unarchivedRoundCount) ||
-        Number(refreshed.unfinishedAssignmentCount) !==
-          parsed.expectedUnfinishedAssignmentCount ||
-        Number(refreshed.unfinishedReviewCount) !==
-          parsed.expectedUnfinishedReviewCount
-      ) {
-        throw new EvaluationRevisionConflictError(
-          "The current review cycle changed before the new cycle could start. Refresh and try again.",
-        );
-      }
-      throw error;
-    }
-    const expectedChanges = [
-      [results[0], 1],
-      [results[1], 1],
-      [results[2], Number(current.unarchivedRoundCount)],
-      [results[3], 1],
-      [results[4], 1],
-      ...criteria.map((_, index) => [results[5 + index], 1] as const),
-      [results[auditIndex], 1],
-    ] as const;
-    if (
-      expectedChanges.some(
-        ([result, expected]) => (result?.meta.changes ?? 0) !== expected,
-      )
-    ) {
-      throw new Error(
-        "The new review cycle committed without its complete historical archive and fresh rubric.",
+    )
+      .bind(viewer.organisationId, viewer.eventId)
+      .first<{
+        id: string;
+        revision: number;
+        unarchivedRoundCount: number;
+        unfinishedAssignmentCount: number;
+        unfinishedReviewCount: number;
+        runningAssessmentOperationCount: number;
+      }>();
+    if (Number(refreshed?.runningAssessmentOperationCount ?? 0) !== 0) {
+      throw new EvaluationStateError(
+        "A running AI review assessment appeared before the new review cycle could start. Wait for it to finish and try again.",
       );
     }
-    return {
-      archivedPlanId: parsed.currentPlanId,
-      planId,
-      roundId,
-      unfinishedAssignmentCount: parsed.expectedUnfinishedAssignmentCount,
-      unfinishedReviewCount: parsed.expectedUnfinishedReviewCount,
-    };
+    if (
+      !refreshed ||
+      refreshed.id !== parsed.currentPlanId ||
+      refreshed.revision !== parsed.currentPlanRevision ||
+      Number(refreshed.unarchivedRoundCount) !==
+        Number(current.unarchivedRoundCount) ||
+      Number(refreshed.unfinishedAssignmentCount) !==
+        parsed.expectedUnfinishedAssignmentCount ||
+      Number(refreshed.unfinishedReviewCount) !==
+        parsed.expectedUnfinishedReviewCount
+    ) {
+      throw new EvaluationRevisionConflictError(
+        "The current review cycle changed before the new cycle could start. Refresh and try again.",
+      );
+    }
+    throw error;
   }
+  const expectedChanges = [
+    [results[0], 1],
+    [results[1], 1],
+    [results[2], Number(current.unarchivedRoundCount)],
+    [results[3], 1],
+    [results[4], 1],
+    ...criteria.map((_, index) => [results[5 + index], 1] as const),
+    [results[auditIndex], 1],
+  ] as const;
+  if (
+    expectedChanges.some(
+      ([result, expected]) => (result?.meta.changes ?? 0) !== expected,
+    )
+  ) {
+    throw new Error(
+      "The new review cycle committed without its complete historical archive and fresh rubric.",
+    );
+  }
+  return {
+    archivedPlanId: parsed.currentPlanId,
+    planId,
+    roundId,
+    unfinishedAssignmentCount: parsed.expectedUnfinishedAssignmentCount,
+    unfinishedReviewCount: parsed.expectedUnfinishedReviewCount,
+  };
 }

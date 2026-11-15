@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import type { Viewer } from "~/platform/auth/authorize.server";
-
-const encoder = new TextEncoder();
+import { assertNotEvaluationCredentialActor } from "~/platform/evaluation/evaluation-outbound-policy.server";
+import { bytesToBase64Url } from "~/platform/security/bytes";
+import { sha256Hex } from "~/platform/security/sha256";
 
 export const API_KEY_SCOPES = [
   "events:read",
@@ -44,20 +45,8 @@ const createApiKeySchema = z.object({
     .default(null),
 });
 
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 function randomToken() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  const encoded = btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-  return `pc_live_${encoded}`;
+  return `pc_live_${bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)))}`;
 }
 
 export type ApiKeyListItem = {
@@ -126,12 +115,13 @@ export class ApiKeyService {
   }
 
   async create(viewer: Viewer, rawInput: unknown) {
+    assertNotEvaluationCredentialActor(viewer);
     await this.assertEvent(viewer);
     const input = createApiKeySchema.parse(rawInput);
     const token = randomToken();
     const id = crypto.randomUUID();
     const prefix = token.slice(0, 15);
-    const keyHash = await sha256(token);
+    const keyHash = await sha256Hex(token);
     const expiresAt =
       input.expiresInDays === null
         ? null

@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
-
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { AirtableRepositoryConfigurationError } from "~/modules/airtable/airtable-room-repository.server";
 import { ScheduleService } from "~/modules/schedule/schedule-service.server";
-import { eventLocalTimeEpoch } from "~/modules/schedule/schedule-time";
 import {
   publishedForm,
   validAnswers,

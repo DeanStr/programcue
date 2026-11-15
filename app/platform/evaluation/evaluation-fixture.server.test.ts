@@ -2362,6 +2362,56 @@ describe("production evaluation fixture", () => {
     }
   });
 
+  it("removes API keys and webhook endpoints created in the fixture before a reset", async () => {
+    const environment = productionEnvironment();
+    await resetProductionEvaluationFixture(
+      environment,
+      "Future of Events 2027",
+      verifiedDomains,
+    );
+    // Evaluation personas can no longer create these; this covers
+    // credentials issued before that bound or by a non-evaluation account.
+    await environment.DB.batch([
+      environment.DB.prepare(
+        `INSERT INTO api_keys (
+           id, organisation_id, event_id, name, key_prefix, key_hash,
+           scopes_json, expires_at, created_by_person_id, created_at
+         ) VALUES ('evaluation-prior-api-key', ?, ?, 'Prior evaluator key',
+                   'pc_live_prior', 'prior-evaluator-key-hash',
+                   '["events:read"]', NULL, ?, unixepoch())`,
+      ).bind(
+        DEMO_ORGANISATION_ID,
+        DEMO_EVENT_ID,
+        SBEK_FIXTURE_PEOPLE.organizer.personId,
+      ),
+      environment.DB.prepare(
+        `INSERT INTO webhook_endpoints (
+           id, organisation_id, event_id, name, url, secret_ciphertext,
+           event_types_json, status, created_by_person_id
+         ) VALUES ('evaluation-prior-webhook', ?, ?, 'Prior evaluator hook',
+                   'https://hooks.outside-recipient.dev/program-cue',
+                   'ciphertext', '["session.updated"]', 'active', ?)`,
+      ).bind(
+        DEMO_ORGANISATION_ID,
+        DEMO_EVENT_ID,
+        SBEK_FIXTURE_PEOPLE.organizer.personId,
+      ),
+    ]);
+
+    await resetProductionEvaluationFixture(
+      environment,
+      "Future of Events 2027",
+      verifiedDomains,
+    );
+
+    await expect(
+      environment.DB.prepare(
+        `SELECT (SELECT COUNT(*) FROM api_keys WHERE id = 'evaluation-prior-api-key') +
+                (SELECT COUNT(*) FROM webhook_endpoints WHERE id = 'evaluation-prior-webhook') AS count`,
+      ).first(),
+    ).resolves.toEqual({ count: 0 });
+  });
+
   it("removes fixture calendar credentials and rejects cross-tenant connections", async () => {
     const environment = productionEnvironment();
     await resetProductionEvaluationFixture(

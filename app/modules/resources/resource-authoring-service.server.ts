@@ -1,5 +1,6 @@
+import type { ContextArguments } from "~/lib/context-arguments";
 import { requireValue } from "~/lib/required-value";
-import { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
+import type { AirtableProviderBoundary } from "~/modules/airtable/airtable-provider-boundary.server";
 import { parseEventFilePolicy } from "~/modules/files/file-policy";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { ResourceAttachmentAuthoringService } from "./resource-attachment-authoring-service.server";
@@ -10,8 +11,18 @@ import {
   validateResourceDocumentEmbedStructure,
 } from "./resource-content";
 import { resourceEmbedConfiguration } from "./resource-embed-policy";
-import { ResourcePublicationService } from "./resource-publication-service.server";
-import { ResourceServiceBase } from "./resource-service-base.server";
+import {
+  getPublicationImpact,
+  hasInvalidAudience,
+  hasSlugConflict,
+  ResourcePublicationService,
+} from "./resource-publication-service.server";
+import {
+  assertEvent,
+  createResourceContext,
+  pageSelect,
+  type ResourceContext,
+} from "./resource-service-base.server";
 import {
   type PageRow,
   ResourceAudienceError,
@@ -21,67 +32,55 @@ import {
   resourceInputSchema,
 } from "./resource-service-shared";
 
-export class ResourceAuthoringService extends ResourceServiceBase {
-  private readonly airtable: AirtableProviderBoundary;
-  private readonly publication: ResourcePublicationService;
-  private readonly attachments: ResourceAttachmentAuthoringService;
-
-  constructor(
-    env: CloudflareEnvironment,
-    dependencies: { airtable?: AirtableProviderBoundary } = {},
-  ) {
-    super(env);
-    this.airtable =
-      dependencies.airtable ?? new AirtableProviderBoundary(this.env);
-    this.publication = new ResourcePublicationService(this.env, this.airtable);
-    this.attachments = new ResourceAttachmentAuthoringService(this.env);
-  }
-
-  async getAdminWorkspace(viewer: Viewer, selectedId?: string | null) {
-    await this.airtable.assertReadable(viewer);
-    const embedConfiguration = resourceEmbedConfiguration(this.env);
-    const previewEvent = await this.env.DB.prepare(
-      `SELECT name, brand_accent AS brandAccent,
+export async function getAdminWorkspace(
+  context: ResourceContext,
+  viewer: Viewer,
+  selectedId?: string | null,
+) {
+  await context.airtable.assertReadable(viewer);
+  const embedConfiguration = resourceEmbedConfiguration(context.env);
+  const previewEvent = await context.env.DB.prepare(
+    `SELECT name, brand_accent AS brandAccent,
               file_policy_json AS filePolicyJson
          FROM events
         WHERE id = ? AND organisation_id = ?`,
-    )
-      .bind(viewer.eventId, viewer.organisationId)
-      .first<{ name: string; brandAccent: string; filePolicyJson: string }>();
-    if (!previewEvent)
-      throw new Response("This event could not be found.", { status: 404 });
-    const { filePolicyJson, ...previewEventSummary } = previewEvent;
-    const pages = await this.env.DB.prepare(
-      `${this.pageSelect()} WHERE rp.event_id = ? ORDER BY rp.status = 'archived', rv.category, rv.title`,
-    )
-      .bind(viewer.eventId)
-      .all<PageRow>();
-    const requestedPage = selectedId !== null && selectedId !== undefined;
-    const selected = requestedPage
-      ? (pages.results.find((page) => page.id === selectedId) ?? null)
-      : (pages.results[0] ?? null);
-    if (requestedPage && !selected) {
-      throw new Response("Resource page not found", { status: 404 });
+  )
+    .bind(viewer.eventId, viewer.organisationId)
+    .first<{ name: string; brandAccent: string; filePolicyJson: string }>();
+  if (!previewEvent)
+    throw new Response("This event could not be found.", { status: 404 });
+  const { filePolicyJson, ...previewEventSummary } = previewEvent;
+  const pages = await context.env.DB.prepare(
+    `${pageSelect()} WHERE rp.event_id = ? ORDER BY rp.status = 'archived', rv.category, rv.title`,
+  )
+    .bind(viewer.eventId)
+    .all<PageRow>();
+  const requestedPage = selectedId !== null && selectedId !== undefined;
+  const selected = requestedPage
+    ? (pages.results.find((page) => page.id === selectedId) ?? null)
+    : (pages.results[0] ?? null);
+  if (requestedPage && !selected) {
+    throw new Response("Resource page not found", { status: 404 });
+  }
+  for (const page of pages.results) {
+    if (
+      !page.versionId ||
+      page.versionNumber === null ||
+      !page.versionStatus ||
+      typeof page.title !== "string" ||
+      typeof page.slug !== "string" ||
+      !page.audienceScope ||
+      typeof page.acknowledgementRequired !== "number" ||
+      !page.documentJson
+    ) {
+      throw new ResourceInvariantError(
+        page.id,
+        "a current version with complete metadata and content is required",
+      );
     }
-    for (const page of pages.results) {
-      if (
-        !page.versionId ||
-        page.versionNumber === null ||
-        !page.versionStatus ||
-        typeof page.title !== "string" ||
-        typeof page.slug !== "string" ||
-        !page.audienceScope ||
-        typeof page.acknowledgementRequired !== "number" ||
-        !page.documentJson
-      ) {
-        throw new ResourceInvariantError(
-          page.id,
-          "a current version with complete metadata and content is required",
-        );
-      }
-    }
-    const audienceCandidates = await this.env.DB.prepare(
-      `WITH event_speakers(person_id) AS (
+  }
+  const audienceCandidates = await context.env.DB.prepare(
+    `WITH event_speakers(person_id) AS (
          SELECT person_id FROM memberships
           WHERE event_id = ? AND role = 'speaker'
             AND accepted_at IS NOT NULL AND revoked_at IS NULL
@@ -92,21 +91,21 @@ export class ResourceAuthoringService extends ResourceServiceBase {
          FROM event_speakers
          JOIN people person ON person.id = event_speakers.person_id
         ORDER BY person.display_name, person.email`,
-    )
-      .bind(viewer.eventId, viewer.eventId)
-      .all<{ id: string; displayName: string; email: string }>();
-    let attachments: Array<{
-      id: string;
-      filename: string;
-      sizeBytes: number;
-      scanStatus: string;
-      uploadStatus: string;
-    }> = [];
-    let audiencePersonIds: string[] = [];
-    if (selected?.versionId) {
-      const [attachmentRows, audienceRows] = await Promise.all([
-        this.env.DB.prepare(
-          `
+  )
+    .bind(viewer.eventId, viewer.eventId)
+    .all<{ id: string; displayName: string; email: string }>();
+  let attachments: Array<{
+    id: string;
+    filename: string;
+    sizeBytes: number;
+    scanStatus: string;
+    uploadStatus: string;
+  }> = [];
+  let audiencePersonIds: string[] = [];
+  if (selected?.versionId) {
+    const [attachmentRows, audienceRows] = await Promise.all([
+      context.env.DB.prepare(
+        `
           SELECT fa.id, fv.original_filename AS filename, fv.size_bytes AS sizeBytes,
                  fv.scan_status AS scanStatus, fv.upload_status AS uploadStatus
             FROM resource_attachments ra
@@ -116,110 +115,109 @@ export class ResourceAuthoringService extends ResourceServiceBase {
             )
            WHERE ra.resource_page_version_id = ? ORDER BY ra.position
         `,
-        )
-          .bind(selected.versionId)
-          .all<{
-            id: string;
-            filename: string;
-            sizeBytes: number;
-            scanStatus: string;
-            uploadStatus: string;
-          }>(),
-        this.env.DB.prepare(
-          `SELECT target_id AS personId
+      )
+        .bind(selected.versionId)
+        .all<{
+          id: string;
+          filename: string;
+          sizeBytes: number;
+          scanStatus: string;
+          uploadStatus: string;
+        }>(),
+      context.env.DB.prepare(
+        `SELECT target_id AS personId
              FROM resource_audiences
             WHERE resource_page_version_id = ? AND event_id = ?
               AND target_type = 'person'
             ORDER BY target_id`,
-        )
-          .bind(selected.versionId, viewer.eventId)
-          .all<{ personId: string }>(),
-      ]);
-      attachments = attachmentRows.results;
-      audiencePersonIds = audienceRows.results.map((row) => row.personId);
-    }
-    const publicationImpact =
-      selected?.versionId && selected.versionStatus === "draft"
-        ? await this.publication.getPublicationImpact(viewer, {
-            id: selected.id,
-            versionId: selected.versionId,
-            acknowledgementRequired: selected.acknowledgementRequired,
-          })
-        : null;
-    let document: TiptapNode | null = null;
-    if (selected) {
-      try {
-        document = parseResourceDocument(
-          JSON.parse(
-            requireValue(
-              selected.documentJson,
-              "Required selected.documentJson is unavailable.",
-            ),
-          ),
-        );
-        validateResourceDocumentEmbedStructure(document);
-      } catch {
-        throw new ResourceInvariantError(
-          selected.id,
-          "the current version contains invalid content",
-        );
-      }
-    }
-    return {
-      embedConfiguration,
-      previewEvent: {
-        ...previewEventSummary,
-        filePolicy: parseEventFilePolicy(filePolicyJson),
-      },
-      pages: pages.results,
-      selected: selected
-        ? {
-            ...selected,
-            acknowledgementRequired: Boolean(selected.acknowledgementRequired),
-            document: requireValue(
-              document,
-              "Required document is unavailable.",
-            ),
-            attachments,
-            audiencePersonIds,
-            publicationImpact,
-          }
-        : null,
-      audienceCandidates: audienceCandidates.results,
-    };
+      )
+        .bind(selected.versionId, viewer.eventId)
+        .all<{ personId: string }>(),
+    ]);
+    attachments = attachmentRows.results;
+    audiencePersonIds = audienceRows.results.map((row) => row.personId);
   }
-
-  async save(
-    viewer: Viewer,
-    rawInput: unknown,
-    command?: {
-      operationId: string;
-      pageId: string;
-      versionId: string;
-      auditId: string;
+  const publicationImpact =
+    selected?.versionId && selected.versionStatus === "draft"
+      ? await getPublicationImpact(context, viewer, {
+          id: selected.id,
+          versionId: selected.versionId,
+          acknowledgementRequired: selected.acknowledgementRequired,
+        })
+      : null;
+  let document: TiptapNode | null = null;
+  if (selected) {
+    try {
+      document = parseResourceDocument(
+        JSON.parse(
+          requireValue(
+            selected.documentJson,
+            "Required selected.documentJson is unavailable.",
+          ),
+        ),
+      );
+      validateResourceDocumentEmbedStructure(document);
+    } catch {
+      throw new ResourceInvariantError(
+        selected.id,
+        "the current version contains invalid content",
+      );
+    }
+  }
+  return {
+    embedConfiguration,
+    previewEvent: {
+      ...previewEventSummary,
+      filePolicy: parseEventFilePolicy(filePolicyJson),
     },
-  ) {
-    await this.airtable.assertReadable(viewer);
-    await this.assertEvent(viewer);
-    const parsed = resourceInputSchema.parse(rawInput);
-    if (
-      parsed.audienceScope === "custom" &&
-      (await this.publication.hasInvalidAudience(
-        viewer.eventId,
-        parsed.audiencePersonIds,
-      ))
-    )
-      throw new ResourceAudienceError();
-    const embedConfiguration = resourceEmbedConfiguration(this.env);
-    const document = parseResourceDocument(parsed.document);
-    const renderedHtml = renderResourceDocument(document, embedConfiguration);
-    const audienceIdsJson = JSON.stringify(parsed.audiencePersonIds);
-    if (!parsed.id) {
-      const pageId = command?.pageId ?? crypto.randomUUID();
-      const versionId = command?.versionId ?? crypto.randomUUID();
-      if (command) {
-        const recovered = await this.env.DB.prepare(
-          `SELECT page.id
+    pages: pages.results,
+    selected: selected
+      ? {
+          ...selected,
+          acknowledgementRequired: Boolean(selected.acknowledgementRequired),
+          document: requireValue(document, "Required document is unavailable."),
+          attachments,
+          audiencePersonIds,
+          publicationImpact,
+        }
+      : null,
+    audienceCandidates: audienceCandidates.results,
+  };
+}
+
+export async function save(
+  context: ResourceContext,
+  viewer: Viewer,
+  rawInput: unknown,
+  command?: {
+    operationId: string;
+    pageId: string;
+    versionId: string;
+    auditId: string;
+  },
+) {
+  await context.airtable.assertReadable(viewer);
+  await assertEvent(context, viewer);
+  const parsed = resourceInputSchema.parse(rawInput);
+  if (
+    parsed.audienceScope === "custom" &&
+    (await hasInvalidAudience(
+      context,
+      viewer.eventId,
+      parsed.audiencePersonIds,
+    ))
+  )
+    throw new ResourceAudienceError();
+  const embedConfiguration = resourceEmbedConfiguration(context.env);
+  const document = parseResourceDocument(parsed.document);
+  const renderedHtml = renderResourceDocument(document, embedConfiguration);
+  const audienceIdsJson = JSON.stringify(parsed.audiencePersonIds);
+  if (!parsed.id) {
+    const pageId = command?.pageId ?? crypto.randomUUID();
+    const versionId = command?.versionId ?? crypto.randomUUID();
+    if (command) {
+      const recovered = await context.env.DB.prepare(
+        `SELECT page.id
              FROM resource_pages page
              JOIN events event
                ON event.id = page.event_id AND event.organisation_id = ?
@@ -230,20 +228,20 @@ export class ResourceAuthoringService extends ResourceServiceBase {
                  WHERE version.id = ? AND version.resource_page_id = page.id
                    AND version.event_id = page.event_id
               )`,
+      )
+        .bind(
+          viewer.organisationId,
+          pageId,
+          viewer.eventId,
+          command.operationId,
+          versionId,
         )
-          .bind(
-            viewer.organisationId,
-            pageId,
-            viewer.eventId,
-            command.operationId,
-            versionId,
-          )
-          .first();
-        if (recovered) return pageId;
-      }
-      const [created] = await this.env.DB.batch([
-        this.env.DB.prepare(
-          `
+        .first();
+      if (recovered) return pageId;
+    }
+    const [created] = await context.env.DB.batch([
+      context.env.DB.prepare(
+        `
           INSERT INTO resource_pages (
             id, event_id, title, slug, category, status, audience_scope, acknowledgement_required,
             revision, last_operation_id, created_by_person_id, created_at, updated_at
@@ -268,25 +266,25 @@ export class ResourceAuthoringService extends ResourceServiceBase {
                   )
                ))
         `,
-        ).bind(
-          pageId,
-          viewer.eventId,
-          parsed.title,
-          parsed.slug,
-          parsed.category || null,
-          parsed.audienceScope,
-          parsed.acknowledgementRequired ? 1 : 0,
-          command?.operationId ?? null,
-          viewer.personId,
-          viewer.eventId,
-          parsed.slug,
-          parsed.audienceScope,
-          audienceIdsJson,
-          viewer.eventId,
-          viewer.eventId,
-        ),
-        this.env.DB.prepare(
-          `
+      ).bind(
+        pageId,
+        viewer.eventId,
+        parsed.title,
+        parsed.slug,
+        parsed.category || null,
+        parsed.audienceScope,
+        parsed.acknowledgementRequired ? 1 : 0,
+        command?.operationId ?? null,
+        viewer.personId,
+        viewer.eventId,
+        parsed.slug,
+        parsed.audienceScope,
+        audienceIdsJson,
+        viewer.eventId,
+        viewer.eventId,
+      ),
+      context.env.DB.prepare(
+        `
           INSERT INTO resource_page_versions (
             id, event_id, resource_page_id, version_number, title, slug, category,
             audience_scope, acknowledgement_required, document_json, rendered_html,
@@ -295,21 +293,21 @@ export class ResourceAuthoringService extends ResourceServiceBase {
               FROM resource_pages page
              WHERE page.id = ? AND page.event_id = ?
         `,
-        ).bind(
-          versionId,
-          parsed.title,
-          parsed.slug,
-          parsed.category || null,
-          parsed.audienceScope,
-          parsed.acknowledgementRequired ? 1 : 0,
-          JSON.stringify(document),
-          renderedHtml,
-          viewer.personId,
-          pageId,
-          viewer.eventId,
-        ),
-        this.env.DB.prepare(
-          `
+      ).bind(
+        versionId,
+        parsed.title,
+        parsed.slug,
+        parsed.category || null,
+        parsed.audienceScope,
+        parsed.acknowledgementRequired ? 1 : 0,
+        JSON.stringify(document),
+        renderedHtml,
+        viewer.personId,
+        pageId,
+        viewer.eventId,
+      ),
+      context.env.DB.prepare(
+        `
           INSERT INTO resource_audiences (
             resource_page_version_id, event_id, target_type, target_id, created_at
           )
@@ -322,35 +320,35 @@ export class ResourceAuthoringService extends ResourceServiceBase {
                   AND version.resource_page_id = ? AND version.status = 'draft'
              )
         `,
-        ).bind(
-          versionId,
-          viewer.eventId,
-          audienceIdsJson,
-          parsed.audienceScope,
-          versionId,
-          viewer.eventId,
-          pageId,
-        ),
-        this.env.DB.prepare(
-          `
+      ).bind(
+        versionId,
+        viewer.eventId,
+        audienceIdsJson,
+        parsed.audienceScope,
+        versionId,
+        viewer.eventId,
+        pageId,
+      ),
+      context.env.DB.prepare(
+        `
           INSERT OR IGNORE INTO audit_events (
             id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, metadata_json, created_at
           ) SELECT ?, 'person', 'admin_ui', 1, ?, page.event_id, ?, 'resource.created', 'resource_page', page.id, '{}', unixepoch()
               FROM resource_pages page
              WHERE page.id = ? AND page.event_id = ?
         `,
-        ).bind(
-          command?.auditId ?? crypto.randomUUID(),
-          viewer.organisationId,
-          viewer.personId,
-          pageId,
-          viewer.eventId,
-        ),
-      ]);
-      if ((created.meta.changes ?? 0) !== 1) {
-        if (command) {
-          const recovered = await this.env.DB.prepare(
-            `SELECT 1 FROM resource_pages page
+      ).bind(
+        command?.auditId ?? crypto.randomUUID(),
+        viewer.organisationId,
+        viewer.personId,
+        pageId,
+        viewer.eventId,
+      ),
+    ]);
+    if ((created.meta.changes ?? 0) !== 1) {
+      if (command) {
+        const recovered = await context.env.DB.prepare(
+          `SELECT 1 FROM resource_pages page
               WHERE page.id = ? AND page.event_id = ?
                 AND page.last_operation_id = ?
                 AND EXISTS (
@@ -358,29 +356,30 @@ export class ResourceAuthoringService extends ResourceServiceBase {
                    WHERE version.id = ? AND version.resource_page_id = page.id
                      AND version.event_id = page.event_id
                 )`,
-          )
-            .bind(pageId, viewer.eventId, command.operationId, versionId)
-            .first();
-          if (recovered) return pageId;
-        }
-        if (
-          parsed.audienceScope === "custom" &&
-          (await this.publication.hasInvalidAudience(
-            viewer.eventId,
-            parsed.audiencePersonIds,
-          ))
         )
-          throw new ResourceAudienceError();
+          .bind(pageId, viewer.eventId, command.operationId, versionId)
+          .first();
+        if (recovered) return pageId;
       }
-      if ((created.meta.changes ?? 0) !== 1) {
-        throw new ResourceSlugConflictError();
-      }
-      return pageId;
+      if (
+        parsed.audienceScope === "custom" &&
+        (await hasInvalidAudience(
+          context,
+          viewer.eventId,
+          parsed.audiencePersonIds,
+        ))
+      )
+        throw new ResourceAudienceError();
     }
-    if (!parsed.revision) throw new ResourceRevisionConflictError();
-    if (command) {
-      const recovered = await this.env.DB.prepare(
-        `SELECT 1 FROM resource_pages page
+    if ((created.meta.changes ?? 0) !== 1) {
+      throw new ResourceSlugConflictError();
+    }
+    return pageId;
+  }
+  if (!parsed.revision) throw new ResourceRevisionConflictError();
+  if (command) {
+    const recovered = await context.env.DB.prepare(
+      `SELECT 1 FROM resource_pages page
           WHERE page.id = ? AND page.event_id = ?
             AND page.last_operation_id = ? AND page.revision = ?
             AND EXISTS (
@@ -389,39 +388,39 @@ export class ResourceAuthoringService extends ResourceServiceBase {
                  AND version.event_id = page.event_id
                  AND version.status = 'draft'
             )`,
+    )
+      .bind(
+        parsed.id,
+        viewer.eventId,
+        command.operationId,
+        parsed.revision + 1,
+        command.versionId,
       )
-        .bind(
-          parsed.id,
-          viewer.eventId,
-          command.operationId,
-          parsed.revision + 1,
-          command.versionId,
-        )
-        .first();
-      if (recovered) return parsed.id;
-    }
-    const current = await this.env.DB.prepare(
-      `
+      .first();
+    if (recovered) return parsed.id;
+  }
+  const current = await context.env.DB.prepare(
+    `
       SELECT revision, status,
              (SELECT COALESCE(MAX(version_number), 0) FROM resource_page_versions WHERE resource_page_id = resource_pages.id) AS versionNumber,
              (SELECT id FROM resource_page_versions WHERE resource_page_id = resource_pages.id ORDER BY version_number DESC LIMIT 1) AS latestVersionId
         FROM resource_pages WHERE id = ? AND event_id = ?
     `,
-    )
-      .bind(parsed.id, viewer.eventId)
-      .first<{
-        revision: number;
-        status: string;
-        versionNumber: number;
-        latestVersionId: string | null;
-      }>();
-    if (!current || current.revision !== parsed.revision)
-      throw new ResourceRevisionConflictError();
-    const versionId = command?.versionId ?? crypto.randomUUID();
-    const saveOperationId = command?.operationId ?? crypto.randomUUID();
-    const [updated] = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `
+  )
+    .bind(parsed.id, viewer.eventId)
+    .first<{
+      revision: number;
+      status: string;
+      versionNumber: number;
+      latestVersionId: string | null;
+    }>();
+  if (!current || current.revision !== parsed.revision)
+    throw new ResourceRevisionConflictError();
+  const versionId = command?.versionId ?? crypto.randomUUID();
+  const saveOperationId = command?.operationId ?? crypto.randomUUID();
+  const [updated] = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `
         UPDATE resource_pages SET
           title = CASE WHEN status = 'draft' THEN ? ELSE title END,
           slug = CASE WHEN status = 'draft' THEN ? ELSE slug END,
@@ -454,22 +453,22 @@ export class ResourceAuthoringService extends ResourceServiceBase {
               )
            ))
       `,
-      ).bind(
-        parsed.title,
-        parsed.slug,
-        parsed.category || null,
-        parsed.audienceScope,
-        parsed.acknowledgementRequired ? 1 : 0,
-        saveOperationId,
-        parsed.id,
-        viewer.eventId,
-        parsed.revision,
-        parsed.slug,
-        parsed.audienceScope,
-        audienceIdsJson,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      parsed.title,
+      parsed.slug,
+      parsed.category || null,
+      parsed.audienceScope,
+      parsed.acknowledgementRequired ? 1 : 0,
+      saveOperationId,
+      parsed.id,
+      viewer.eventId,
+      parsed.revision,
+      parsed.slug,
+      parsed.audienceScope,
+      audienceIdsJson,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE resource_page_versions SET status = 'retired'
          WHERE resource_page_id = ? AND status = 'draft'
            AND EXISTS (
@@ -477,9 +476,9 @@ export class ResourceAuthoringService extends ResourceServiceBase {
               WHERE id = ? AND event_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(parsed.id, parsed.id, viewer.eventId, saveOperationId),
-      this.env.DB.prepare(
-        `
+    ).bind(parsed.id, parsed.id, viewer.eventId, saveOperationId),
+    context.env.DB.prepare(
+      `
         INSERT INTO resource_page_versions (
           id, event_id, resource_page_id, version_number, title, slug, category,
           audience_scope, acknowledgement_required, document_json, rendered_html,
@@ -490,25 +489,25 @@ export class ResourceAuthoringService extends ResourceServiceBase {
              WHERE id = ? AND event_id = ? AND last_operation_id = ?
           )
       `,
-      ).bind(
-        versionId,
-        viewer.eventId,
-        parsed.id,
-        current.versionNumber + 1,
-        parsed.title,
-        parsed.slug,
-        parsed.category || null,
-        parsed.audienceScope,
-        parsed.acknowledgementRequired ? 1 : 0,
-        JSON.stringify(document),
-        renderedHtml,
-        viewer.personId,
-        parsed.id,
-        viewer.eventId,
-        saveOperationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      versionId,
+      viewer.eventId,
+      parsed.id,
+      current.versionNumber + 1,
+      parsed.title,
+      parsed.slug,
+      parsed.category || null,
+      parsed.audienceScope,
+      parsed.acknowledgementRequired ? 1 : 0,
+      JSON.stringify(document),
+      renderedHtml,
+      viewer.personId,
+      parsed.id,
+      viewer.eventId,
+      saveOperationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO resource_audiences (
           resource_page_version_id, event_id, target_type, target_id, created_at
         )
@@ -520,17 +519,17 @@ export class ResourceAuthoringService extends ResourceServiceBase {
               WHERE id = ? AND event_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        versionId,
-        viewer.eventId,
-        audienceIdsJson,
-        parsed.audienceScope,
-        parsed.id,
-        viewer.eventId,
-        saveOperationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      versionId,
+      viewer.eventId,
+      audienceIdsJson,
+      parsed.audienceScope,
+      parsed.id,
+      viewer.eventId,
+      saveOperationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT OR IGNORE INTO resource_attachments (
           resource_page_version_id, event_id, file_asset_id, position, label
         )
@@ -542,15 +541,15 @@ export class ResourceAuthoringService extends ResourceServiceBase {
               WHERE id = ? AND event_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        versionId,
-        current.latestVersionId,
-        parsed.id,
-        viewer.eventId,
-        saveOperationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      versionId,
+      current.latestVersionId,
+      parsed.id,
+      viewer.eventId,
+      saveOperationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT OR IGNORE INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, metadata_json, created_at
         ) SELECT ?, 'person', 'admin_ui', 1, ?, ?, ?, 'resource.draft.saved', 'resource_page', ?, ?, unixepoch()
@@ -559,22 +558,22 @@ export class ResourceAuthoringService extends ResourceServiceBase {
              WHERE id = ? AND event_id = ? AND last_operation_id = ?
           )
       `,
-      ).bind(
-        command?.auditId ?? crypto.randomUUID(),
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        parsed.id,
-        JSON.stringify({ versionNumber: current.versionNumber + 1 }),
-        parsed.id,
-        viewer.eventId,
-        saveOperationId,
-      ),
-    ]);
-    if ((updated.meta.changes ?? 0) !== 1) {
-      if (command) {
-        const recovered = await this.env.DB.prepare(
-          `SELECT 1 FROM resource_pages page
+    ).bind(
+      command?.auditId ?? crypto.randomUUID(),
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      parsed.id,
+      JSON.stringify({ versionNumber: current.versionNumber + 1 }),
+      parsed.id,
+      viewer.eventId,
+      saveOperationId,
+    ),
+  ]);
+  if ((updated.meta.changes ?? 0) !== 1) {
+    if (command) {
+      const recovered = await context.env.DB.prepare(
+        `SELECT 1 FROM resource_pages page
             WHERE page.id = ? AND page.event_id = ?
               AND page.last_operation_id = ? AND page.revision = ?
               AND EXISTS (
@@ -583,45 +582,79 @@ export class ResourceAuthoringService extends ResourceServiceBase {
                    AND version.event_id = page.event_id
                    AND version.status = 'draft'
               )`,
-        )
-          .bind(
-            parsed.id,
-            viewer.eventId,
-            command.operationId,
-            parsed.revision + 1,
-            command.versionId,
-          )
-          .first();
-        if (recovered) return parsed.id;
-      }
-      if (
-        parsed.audienceScope === "custom" &&
-        (await this.publication.hasInvalidAudience(
-          viewer.eventId,
-          parsed.audiencePersonIds,
-        ))
       )
-        throw new ResourceAudienceError();
-      if (
-        await this.publication.hasSlugConflict(
-          viewer.eventId,
-          parsed.slug,
+        .bind(
           parsed.id,
+          viewer.eventId,
+          command.operationId,
+          parsed.revision + 1,
+          command.versionId,
         )
-      )
-        throw new ResourceSlugConflictError();
-      throw new ResourceRevisionConflictError();
+        .first();
+      if (recovered) return parsed.id;
     }
-    return parsed.id;
+    if (
+      parsed.audienceScope === "custom" &&
+      (await hasInvalidAudience(
+        context,
+        viewer.eventId,
+        parsed.audiencePersonIds,
+      ))
+    )
+      throw new ResourceAudienceError();
+    if (await hasSlugConflict(context, viewer.eventId, parsed.slug, parsed.id))
+      throw new ResourceSlugConflictError();
+    throw new ResourceRevisionConflictError();
+  }
+  return parsed.id;
+}
+
+export class ResourceAuthoringService {
+  private readonly context: ResourceContext;
+  private readonly publication: ResourcePublicationService;
+  private readonly attachments: ResourceAttachmentAuthoringService;
+
+  constructor(
+    env: CloudflareEnvironment,
+    dependencies: { airtable?: AirtableProviderBoundary } = {},
+  ) {
+    this.context = createResourceContext(env, dependencies);
+    this.publication = new ResourcePublicationService(this.context);
+    this.attachments = new ResourceAttachmentAuthoringService(this.context);
   }
 
-  publish(...args: Parameters<ResourcePublicationService["publish"]>) {
-    return this.publication.publish(...args);
+  getAdminWorkspace(...args: ContextArguments<typeof getAdminWorkspace>) {
+    return getAdminWorkspace(this.context, ...args);
+  }
+
+  save(...args: ContextArguments<typeof save>) {
+    return save(this.context, ...args);
+  }
+
+  publish(
+    viewer: Viewer,
+    pageId: string,
+    revision: number,
+    command?: { operationId: string; auditId: string },
+  ) {
+    return this.publication.publish(viewer, pageId, revision, command);
   }
 
   attachToDraft(
-    ...args: Parameters<ResourceAttachmentAuthoringService["attachToDraft"]>
+    viewer: Viewer,
+    pageId: string,
+    versionId: string,
+    revision: number,
+    assetId: string,
+    fileVersionId: string,
   ) {
-    return this.attachments.attachToDraft(...args);
+    return this.attachments.attachToDraft(
+      viewer,
+      pageId,
+      versionId,
+      revision,
+      assetId,
+      fileVersionId,
+    );
   }
 }

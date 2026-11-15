@@ -70,6 +70,27 @@ function queueMessage(
   };
 }
 
+/**
+ * A reminder run that fails for any reason other than a saved-but-unqueued
+ * send is retried at most this many times per UTC day, after the matching
+ * delay, instead of re-running its recipient preview every minute.
+ */
+const REMINDER_RUN_ATTEMPTS_PER_DAY = 3;
+const REMINDER_RETRY_DELAYS_SECONDS = [15 * 60, 60 * 60] as const;
+
+function reminderRetryDue(
+  failure: { bucket: string; attempts: number; failedAt: number } | undefined,
+  bucket: string,
+  now: number,
+) {
+  if (!failure || failure.bucket !== bucket) return true;
+  if (failure.attempts >= REMINDER_RUN_ATTEMPTS_PER_DAY) return false;
+  const delay =
+    REMINDER_RETRY_DELAYS_SECONDS[failure.attempts - 1] ??
+    REMINDER_RETRY_DELAYS_SECONDS[REMINDER_RETRY_DELAYS_SECONDS.length - 1];
+  return now >= failure.failedAt + delay;
+}
+
 function errorMessage(error: unknown) {
   return (error instanceof Error ? error.message : String(error)).slice(
     0,
@@ -561,15 +582,17 @@ export class CommunicationAutomationService {
     let noRecipients = 0;
     let failed = 0;
     for (const trigger of result.results) {
+      let configuration:
+        | z.infer<typeof communicationTriggerConfigurationSchema>
+        | undefined;
       try {
-        const configuration: z.infer<
-          typeof communicationTriggerConfigurationSchema
-        > = communicationTriggerConfigurationSchema.parse(
+        configuration = communicationTriggerConfigurationSchema.parse(
           JSON.parse(trigger.configurationJson),
         );
         if (
           configuration.sendHourUtc > hour ||
-          configuration.lastRunBucket === bucket
+          configuration.lastRunBucket === bucket ||
+          !reminderRetryDue(configuration.lastFailure, bucket, now)
         )
           continue;
         const viewer: Viewer = {
@@ -603,7 +626,10 @@ export class CommunicationAutomationService {
         }
         await this.env.DB.prepare(
           `UPDATE communication_triggers
-              SET configuration_json = json_set(configuration_json, '$.lastRunBucket', ?),
+              SET configuration_json = json_remove(
+                    json_set(configuration_json, '$.lastRunBucket', ?),
+                    '$.lastFailure'
+                  ),
                   updated_at = ?
             WHERE id = ? AND event_id = ?
               AND json_extract(configuration_json, '$.lastRunBucket') IS NOT ?`,
@@ -612,6 +638,50 @@ export class CommunicationAutomationService {
           .run();
       } catch (error) {
         failed += 1;
+        if (
+          configuration &&
+          !(error instanceof CommunicationQueueUnavailableError)
+        ) {
+          // Record the failed day so later minutes back off instead of
+          // re-running the full recipient preview. Saving the trigger clears it.
+          await this.env.DB.prepare(
+            `UPDATE communication_triggers
+                SET configuration_json = json_set(
+                      configuration_json, '$.lastFailure',
+                      json_object(
+                        'bucket', ?,
+                        'attempts', CASE
+                          WHEN json_extract(configuration_json, '$.lastFailure.bucket') = ?
+                          THEN COALESCE(json_extract(configuration_json, '$.lastFailure.attempts'), 0) + 1
+                          ELSE 1
+                        END,
+                        'failedAt', ?
+                      )
+                    ),
+                    updated_at = ?
+              WHERE id = ? AND event_id = ?`,
+          )
+            .bind(bucket, bucket, now, now, trigger.id, trigger.eventId)
+            .run()
+            .catch((recordError: unknown) => {
+              console.error(
+                JSON.stringify({
+                  level: "error",
+                  subsystem: "communication-reminders",
+                  event: "trigger-failure-record-failed",
+                  sourceRevision: sourceRevisionForLog(this.env),
+                  eventId: trigger.eventId,
+                  triggerId: trigger.id,
+                  errorName:
+                    recordError instanceof Error
+                      ? recordError.name
+                      : "UnknownError",
+                  message:
+                    "The reminder trigger failure could not be recorded for backoff.",
+                }),
+              );
+            });
+        }
         if (error instanceof CommunicationQueueUnavailableError) {
           // The durable send is retryable from its operation; do not create a
           // second communication for this trigger/day.
@@ -640,7 +710,10 @@ export class CommunicationAutomationService {
                 }
               : {}),
             errorName: error instanceof Error ? error.name : "UnknownError",
-            message: "The reminder trigger did not complete.",
+            message:
+              error instanceof CommunicationQueueUnavailableError
+                ? "The reminder trigger saved its send but could not queue it; retry the operation instead of re-running the trigger today."
+                : "The reminder trigger did not complete; it retries later today with backoff, at most three runs per day.",
           }),
         );
       }

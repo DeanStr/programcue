@@ -8,55 +8,68 @@ import {
   assignmentUndoSchema,
 } from "./evaluation-schema";
 import {
+  assertEvaluationManager,
+  assertViewerEvent,
   assignmentCommandResultSchema,
+  commandClaimStatements,
   type EvaluationAdminActor,
   type EvaluationApiCommand,
   type EvaluationAssignmentResult,
-  EvaluationServiceFoundation,
+  type EvaluationContext,
   evaluationAuditActor,
+  evaluationCommandGuard,
+  prepareApiCommand,
+  projectCommand,
+  readApiCommand,
+  recoverApiCommand,
+  resolveEvaluatorTarget,
 } from "./evaluation-service-foundation.server";
 import { reviewableSubmissionSql } from "./evaluation-submission-review-eligibility.server";
 
-export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
-  async assign(
-    viewer: EvaluationAdminActor,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ): Promise<EvaluationAssignmentResult> {
-    return this.projectCommand(
-      viewer,
-      "evaluation.assign",
-      input,
-      command,
-      () => this.assignD1(viewer, input, command),
-    );
-  }
+export async function assign(
+  context: EvaluationContext,
+  viewer: EvaluationAdminActor,
+  input: unknown,
+  command?: EvaluationApiCommand,
+): Promise<EvaluationAssignmentResult> {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.assign",
+    input,
+    command,
+    () => assignD1(context, viewer, input, command),
+  );
+}
 
-  protected async assignD1(
-    viewer: EvaluationAdminActor,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ): Promise<EvaluationAssignmentResult> {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const auditActor = evaluationAuditActor(viewer);
-    const commandState = await this.prepareApiCommand(
-      viewer,
-      "evaluation.assign",
-      command,
-      assignmentCommandResultSchema,
-    );
-    if (commandState.replay) return commandState.replay;
-    const commandGuard = this.commandGuard(commandState.prepared);
-    const parsed = assignmentBatchSchema.parse(input);
-    const evaluatorPersonIds = await this.resolveEvaluatorTarget(
-      viewer,
-      parsed.roundId,
-      parsed.teamId,
-      parsed.evaluatorPersonIds,
-    );
-    const round = await this.env.DB.prepare(
-      `
+async function assignD1(
+  context: EvaluationContext,
+  viewer: EvaluationAdminActor,
+  input: unknown,
+  command?: EvaluationApiCommand,
+): Promise<EvaluationAssignmentResult> {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const auditActor = evaluationAuditActor(viewer);
+  const commandState = await prepareApiCommand(
+    context,
+    viewer,
+    "evaluation.assign",
+    command,
+    assignmentCommandResultSchema,
+  );
+  if (commandState.replay) return commandState.replay;
+  const commandGuard = evaluationCommandGuard(commandState.prepared);
+  const parsed = assignmentBatchSchema.parse(input);
+  const evaluatorPersonIds = await resolveEvaluatorTarget(
+    context,
+    viewer,
+    parsed.roundId,
+    parsed.teamId,
+    parsed.evaluatorPersonIds,
+  );
+  const round = await context.env.DB.prepare(
+    `
       SELECT r.id FROM evaluation_rounds r JOIN evaluation_plans p ON p.id = r.plan_id AND p.event_id = r.event_id
       JOIN events e ON e.id = r.event_id
        WHERE r.id = ? AND r.event_id = ? AND e.organisation_id = ?
@@ -65,46 +78,46 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
          AND (r.opens_at IS NULL OR r.opens_at <= unixepoch())
          AND (r.closes_at IS NULL OR r.closes_at > unixepoch())
     `,
-    )
-      .bind(parsed.roundId, viewer.eventId, viewer.organisationId)
-      .first();
-    if (!round)
-      throw new EvaluationStateError("Active evaluation round not found.");
-    const targetTable =
-      parsed.targetType === "submission" ? "submissions" : "sessions";
-    const targetEligibility =
-      parsed.targetType === "submission"
-        ? reviewableSubmissionSql("target")
-        : "target.status NOT IN ('cancelled','archived')";
-    const currentTargetEligibility =
-      parsed.targetType === "submission"
-        ? reviewableSubmissionSql("current_target", "assignment", true)
-        : "current_target.status NOT IN ('cancelled','archived')";
-    const operationTargetEligibility =
-      parsed.targetType === "submission"
-        ? reviewableSubmissionSql("target", "assignment", true)
-        : targetEligibility;
-    const targetColumn =
-      parsed.targetType === "submission" ? "submission_id" : "session_id";
-    const targetPlaceholders = parsed.targetIds.map(() => "?").join(",");
-    const validTargets = await this.env.DB.prepare(
-      `SELECT target.id
+  )
+    .bind(parsed.roundId, viewer.eventId, viewer.organisationId)
+    .first();
+  if (!round)
+    throw new EvaluationStateError("Active evaluation round not found.");
+  const targetTable =
+    parsed.targetType === "submission" ? "submissions" : "sessions";
+  const targetEligibility =
+    parsed.targetType === "submission"
+      ? reviewableSubmissionSql("target")
+      : "target.status NOT IN ('cancelled','archived')";
+  const currentTargetEligibility =
+    parsed.targetType === "submission"
+      ? reviewableSubmissionSql("current_target", "assignment", true)
+      : "current_target.status NOT IN ('cancelled','archived')";
+  const operationTargetEligibility =
+    parsed.targetType === "submission"
+      ? reviewableSubmissionSql("target", "assignment", true)
+      : targetEligibility;
+  const targetColumn =
+    parsed.targetType === "submission" ? "submission_id" : "session_id";
+  const targetIdsJson = JSON.stringify(parsed.targetIds);
+  const validTargets = await context.env.DB.prepare(
+    `SELECT target.id
          FROM ${targetTable} target
          JOIN events event
            ON event.id = target.event_id AND event.organisation_id = ?
         WHERE target.event_id = ?
-          AND target.id IN (${targetPlaceholders})
+          AND target.id IN (SELECT value FROM json_each(?))
           AND ${targetEligibility}`,
-    )
-      .bind(viewer.organisationId, viewer.eventId, ...parsed.targetIds)
-      .all<{ id: string }>();
-    if (validTargets.results.length !== parsed.targetIds.length)
-      throw new EvaluationStateError(
-        `One or more ${parsed.targetType}s cannot be assigned.`,
-      );
-    const operationId = crypto.randomUUID();
-    const evaluatorPlaceholders = evaluatorPersonIds.map(() => "?").join(",");
-    const eligibilitySql = `
+  )
+    .bind(viewer.organisationId, viewer.eventId, targetIdsJson)
+    .all<{ id: string }>();
+  if (validTargets.results.length !== parsed.targetIds.length)
+    throw new EvaluationStateError(
+      `One or more ${parsed.targetType}s cannot be assigned.`,
+    );
+  const operationId = crypto.randomUUID();
+  const evaluatorPersonIdsJson = JSON.stringify(evaluatorPersonIds);
+  const eligibilitySql = `
       EXISTS (
         SELECT 1
           FROM evaluation_rounds current_round
@@ -122,7 +135,7 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
       AND (
         SELECT COUNT(*) FROM ${targetTable} current_target
          WHERE current_target.event_id = ?
-           AND current_target.id IN (${targetPlaceholders})
+           AND current_target.id IN (SELECT value FROM json_each(?))
            AND ${currentTargetEligibility}
       ) = ?
       AND (
@@ -132,7 +145,7 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
            AND current_membership.accepted_at IS NOT NULL
            AND current_membership.revoked_at IS NULL
            AND current_membership.role IN ('evaluator','committee_chair')
-           AND current_membership.person_id IN (${evaluatorPlaceholders})
+           AND current_membership.person_id IN (SELECT value FROM json_each(?))
         ) = ?
       AND (
         SELECT COUNT(DISTINCT current_pool.person_id)
@@ -142,7 +155,7 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
            AND current_pool_event.organisation_id = ?
          WHERE current_pool.event_id = ?
            AND current_pool.round_id = ?
-           AND current_pool.person_id IN (${evaluatorPlaceholders})
+           AND current_pool.person_id IN (SELECT value FROM json_each(?))
       ) = ?
       ${
         parsed.teamId
@@ -162,7 +175,7 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
            AND current_team_member.team_id = ?
            AND current_team_member.removed_at IS NULL
            AND current_team.status = 'active'
-           AND current_team_member.person_id IN (${evaluatorPlaceholders})
+           AND current_team_member.person_id IN (SELECT value FROM json_each(?))
       ) = ?
       AND (
         SELECT COUNT(DISTINCT current_team_member.person_id)
@@ -190,8 +203,8 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
       AND NOT EXISTS (
         SELECT 1 FROM evaluator_assignments blocked_assignment
          WHERE blocked_assignment.event_id = ?
-           AND blocked_assignment.${targetColumn} IN (${targetPlaceholders})
-           AND blocked_assignment.evaluator_person_id IN (${evaluatorPlaceholders})
+           AND blocked_assignment.${targetColumn} IN (SELECT value FROM json_each(?))
+           AND blocked_assignment.evaluator_person_id IN (SELECT value FROM json_each(?))
            AND (
              blocked_assignment.status = 'recused'
              OR (
@@ -209,12 +222,12 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
           ? `AND NOT EXISTS (
         SELECT 1 FROM submissions own_submission
          WHERE own_submission.event_id = ?
-           AND own_submission.id IN (${targetPlaceholders})
+           AND own_submission.id IN (SELECT value FROM json_each(?))
            AND (
-             own_submission.submitter_person_id IN (${evaluatorPlaceholders})
+             own_submission.submitter_person_id IN (SELECT value FROM json_each(?))
              OR EXISTS (
                SELECT 1 FROM people evaluator
-                WHERE evaluator.id IN (${evaluatorPlaceholders})
+                WHERE evaluator.id IN (SELECT value FROM json_each(?))
                   AND trim(evaluator.email) <> ''
                   AND evaluator.email = own_submission.submitter_email COLLATE NOCASE
              )
@@ -223,12 +236,12 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
       AND NOT EXISTS (
         SELECT 1 FROM submission_speakers own_speaker
          WHERE own_speaker.event_id = ?
-           AND own_speaker.submission_id IN (${targetPlaceholders})
+           AND own_speaker.submission_id IN (SELECT value FROM json_each(?))
            AND (
-             own_speaker.person_id IN (${evaluatorPlaceholders})
+             own_speaker.person_id IN (SELECT value FROM json_each(?))
              OR EXISTS (
                SELECT 1 FROM people evaluator
-                WHERE evaluator.id IN (${evaluatorPlaceholders})
+                WHERE evaluator.id IN (SELECT value FROM json_each(?))
                   AND trim(evaluator.email) <> ''
                   AND evaluator.email = own_speaker.email COLLATE NOCASE
              )
@@ -237,8 +250,8 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
           : `AND NOT EXISTS (
         SELECT 1 FROM session_speakers own_session_speaker
          WHERE own_session_speaker.event_id = ?
-           AND own_session_speaker.session_id IN (${targetPlaceholders})
-           AND own_session_speaker.person_id IN (${evaluatorPlaceholders})
+           AND own_session_speaker.session_id IN (SELECT value FROM json_each(?))
+           AND own_session_speaker.person_id IN (SELECT value FROM json_each(?))
       )
       AND NOT EXISTS (
         SELECT 1 FROM sessions own_session
@@ -246,12 +259,12 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
            ON own_source.id = own_session.source_submission_id
           AND own_source.event_id = own_session.event_id
         WHERE own_session.event_id = ?
-          AND own_session.id IN (${targetPlaceholders})
+          AND own_session.id IN (SELECT value FROM json_each(?))
           AND (
-            own_source.submitter_person_id IN (${evaluatorPlaceholders})
+            own_source.submitter_person_id IN (SELECT value FROM json_each(?))
             OR EXISTS (
               SELECT 1 FROM people evaluator
-               WHERE evaluator.id IN (${evaluatorPlaceholders})
+               WHERE evaluator.id IN (SELECT value FROM json_each(?))
                  AND trim(evaluator.email) <> ''
                  AND evaluator.email = own_source.submitter_email COLLATE NOCASE
             )
@@ -263,12 +276,12 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
            ON own_source_speaker.submission_id = own_session.source_submission_id
           AND own_source_speaker.event_id = own_session.event_id
         WHERE own_session.event_id = ?
-          AND own_session.id IN (${targetPlaceholders})
+          AND own_session.id IN (SELECT value FROM json_each(?))
           AND (
-            own_source_speaker.person_id IN (${evaluatorPlaceholders})
+            own_source_speaker.person_id IN (SELECT value FROM json_each(?))
             OR EXISTS (
               SELECT 1 FROM people evaluator
-               WHERE evaluator.id IN (${evaluatorPlaceholders})
+               WHERE evaluator.id IN (SELECT value FROM json_each(?))
                  AND trim(evaluator.email) <> ''
                  AND evaluator.email = own_source_speaker.email COLLATE NOCASE
             )
@@ -277,90 +290,91 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
       }
       ${commandGuard.sql}
     `;
-    const eligibilityBindings = [
-      parsed.roundId,
-      viewer.eventId,
-      viewer.organisationId,
-      viewer.eventId,
-      ...parsed.targetIds,
-      ...(parsed.targetType === "submission" ? [operationId] : []),
-      parsed.targetIds.length,
-      viewer.eventId,
-      ...evaluatorPersonIds,
-      evaluatorPersonIds.length,
-      viewer.organisationId,
-      viewer.eventId,
-      parsed.roundId,
-      ...evaluatorPersonIds,
-      evaluatorPersonIds.length,
-      ...(parsed.teamId
-        ? [
-            viewer.eventId,
-            parsed.teamId,
-            ...evaluatorPersonIds,
-            evaluatorPersonIds.length,
-            parsed.roundId,
-            viewer.eventId,
-            parsed.teamId,
-            evaluatorPersonIds.length,
-          ]
-        : []),
-      viewer.eventId,
-      ...parsed.targetIds,
-      ...evaluatorPersonIds,
-      parsed.roundId,
-      ...(parsed.targetType === "submission"
-        ? [
-            viewer.eventId,
-            ...parsed.targetIds,
-            ...evaluatorPersonIds,
-            ...evaluatorPersonIds,
-            viewer.eventId,
-            ...parsed.targetIds,
-            ...evaluatorPersonIds,
-            ...evaluatorPersonIds,
-          ]
-        : [
-            viewer.eventId,
-            ...parsed.targetIds,
-            ...evaluatorPersonIds,
-            viewer.eventId,
-            ...parsed.targetIds,
-            ...evaluatorPersonIds,
-            ...evaluatorPersonIds,
-            viewer.eventId,
-            ...parsed.targetIds,
-            ...evaluatorPersonIds,
-            ...evaluatorPersonIds,
-          ]),
-      ...commandGuard.bindings,
-    ];
-    const coverageSql = `
+  const eligibilityBindings = [
+    parsed.roundId,
+    viewer.eventId,
+    viewer.organisationId,
+    viewer.eventId,
+    targetIdsJson,
+    ...(parsed.targetType === "submission" ? [operationId] : []),
+    parsed.targetIds.length,
+    viewer.eventId,
+    evaluatorPersonIdsJson,
+    evaluatorPersonIds.length,
+    viewer.organisationId,
+    viewer.eventId,
+    parsed.roundId,
+    evaluatorPersonIdsJson,
+    evaluatorPersonIds.length,
+    ...(parsed.teamId
+      ? [
+          viewer.eventId,
+          parsed.teamId,
+          evaluatorPersonIdsJson,
+          evaluatorPersonIds.length,
+          parsed.roundId,
+          viewer.eventId,
+          parsed.teamId,
+          evaluatorPersonIds.length,
+        ]
+      : []),
+    viewer.eventId,
+    targetIdsJson,
+    evaluatorPersonIdsJson,
+    parsed.roundId,
+    ...(parsed.targetType === "submission"
+      ? [
+          viewer.eventId,
+          targetIdsJson,
+          evaluatorPersonIdsJson,
+          evaluatorPersonIdsJson,
+          viewer.eventId,
+          targetIdsJson,
+          evaluatorPersonIdsJson,
+          evaluatorPersonIdsJson,
+        ]
+      : [
+          viewer.eventId,
+          targetIdsJson,
+          evaluatorPersonIdsJson,
+          viewer.eventId,
+          targetIdsJson,
+          evaluatorPersonIdsJson,
+          evaluatorPersonIdsJson,
+          viewer.eventId,
+          targetIdsJson,
+          evaluatorPersonIdsJson,
+          evaluatorPersonIdsJson,
+        ]),
+    ...commandGuard.bindings,
+  ];
+  const coverageSql = `
       (
         SELECT COUNT(*) FROM evaluator_assignments requested_assignment
          WHERE requested_assignment.event_id = ?
            AND requested_assignment.round_id = ?
-           AND requested_assignment.${targetColumn} IN (${targetPlaceholders})
-           AND requested_assignment.evaluator_person_id IN (${evaluatorPlaceholders})
+           AND requested_assignment.${targetColumn} IN (SELECT value FROM json_each(?))
+           AND requested_assignment.evaluator_person_id IN (SELECT value FROM json_each(?))
            AND requested_assignment.status NOT IN ('recused','cancelled')
       ) = ?
     `;
-    const coverageBindings = [
-      viewer.eventId,
-      parsed.roundId,
-      ...parsed.targetIds,
-      ...evaluatorPersonIds,
-      parsed.targetIds.length * evaluatorPersonIds.length,
-    ];
-    const commandStatements = this.commandClaimStatements(
-      commandState.prepared,
-    );
-    const domainStatementIndex = commandStatements.length;
-    const statements: D1PreparedStatement[] = [...commandStatements];
-    const assignmentTargetSelect =
-      parsed.targetType === "submission"
-        ? "target.id, NULL, NULL"
-        : `NULL, target.id,
+  const coverageBindings = [
+    viewer.eventId,
+    parsed.roundId,
+    targetIdsJson,
+    evaluatorPersonIdsJson,
+    parsed.targetIds.length * evaluatorPersonIds.length,
+  ];
+  const commandStatements = commandClaimStatements(
+    context,
+    commandState.prepared,
+  );
+  const domainStatementIndex = commandStatements.length;
+  const statements: D1PreparedStatement[] = [...commandStatements];
+  const assignmentTargetSelect =
+    parsed.targetType === "submission"
+      ? "target.id, NULL, NULL"
+      : `NULL, target.id,
            json_object(
              'schemaVersion', 1,
              'sessionId', target.id,
@@ -387,7 +401,7 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
                  ) ordered_speaker
              ), '[]'))
            )`;
-    const conflictTarget = `ON CONFLICT(round_id, ${targetColumn}, evaluator_person_id)
+  const conflictTarget = `ON CONFLICT(round_id, ${targetColumn}, evaluator_person_id)
       WHERE ${targetColumn} IS NOT NULL DO UPDATE SET
         status = 'assigned',
         session_snapshot_json = excluded.session_snapshot_json,
@@ -399,11 +413,11 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
         cancellation_reason = NULL
       WHERE evaluator_assignments.status = 'cancelled'
         AND evaluator_assignments.cancellation_reason = 'reviewer_removed'`;
-    for (const targetId of parsed.targetIds)
-      for (const evaluatorId of evaluatorPersonIds) {
-        statements.push(
-          this.env.DB.prepare(
-            `
+  for (const targetId of parsed.targetIds)
+    for (const evaluatorId of evaluatorPersonIds) {
+      statements.push(
+        context.env.DB.prepare(
+          `
         INSERT INTO evaluator_assignments (
           id, event_id, round_id, submission_id, session_id,
           session_snapshot_json, evaluator_person_id, status, team_id,
@@ -415,44 +429,44 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
            AND ${eligibilitySql}
         ${conflictTarget}
       `,
-          ).bind(
-            crypto.randomUUID(),
-            viewer.eventId,
-            parsed.roundId,
-            evaluatorId,
-            parsed.teamId,
-            operationId,
-            targetId,
-            viewer.eventId,
-            ...(parsed.targetType === "submission" ? [operationId] : []),
-            ...eligibilityBindings,
-          ),
-        );
-      }
-    if (parsed.targetType === "submission") {
-      statements.push(
-        this.env.DB.prepare(
-          `
+        ).bind(
+          crypto.randomUUID(),
+          viewer.eventId,
+          parsed.roundId,
+          evaluatorId,
+          parsed.teamId,
+          operationId,
+          targetId,
+          viewer.eventId,
+          ...(parsed.targetType === "submission" ? [operationId] : []),
+          ...eligibilityBindings,
+        ),
+      );
+    }
+  if (parsed.targetType === "submission") {
+    statements.push(
+      context.env.DB.prepare(
+        `
       UPDATE submissions
          SET status = 'assigned', revision = revision + 1,
              last_operation_id = ?, updated_at = unixepoch()
-       WHERE event_id = ? AND id IN (${targetPlaceholders})
+       WHERE event_id = ? AND id IN (SELECT value FROM json_each(?))
          AND status IN ('submitted','decision_ready')
          AND ${eligibilitySql}
          AND ${coverageSql}
     `,
-        ).bind(
-          operationId,
-          viewer.eventId,
-          ...parsed.targetIds,
-          ...eligibilityBindings,
-          ...coverageBindings,
-        ),
-      );
-    }
-    statements.push(
-      this.env.DB.prepare(
-        `
+      ).bind(
+        operationId,
+        viewer.eventId,
+        targetIdsJson,
+        ...eligibilityBindings,
+        ...coverageBindings,
+      ),
+    );
+  }
+  statements.push(
+    context.env.DB.prepare(
+      `
       INSERT INTO audit_events (
         id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, actor_id, action,
         entity_type, metadata_json, created_at
@@ -467,42 +481,42 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
               AND created_assignment.last_operation_id = ?
          )
     `,
-      ).bind(
-        operationId,
-        auditActor.actorKind,
-        auditActor.origin,
-        viewer.organisationId,
-        viewer.eventId,
-        auditActor.personId,
-        auditActor.actorId,
-        JSON.stringify({
-          targetType: parsed.targetType,
-          targetCount: parsed.targetIds.length,
-          evaluatorCount: evaluatorPersonIds.length,
-          teamId: parsed.teamId,
-        }),
-        ...eligibilityBindings,
-        ...coverageBindings,
-        viewer.eventId,
-        parsed.roundId,
-        operationId,
-      ),
-    );
-    statements.push(
-      this.env.DB.prepare(
-        `
+    ).bind(
+      operationId,
+      auditActor.actorKind,
+      auditActor.origin,
+      viewer.organisationId,
+      viewer.eventId,
+      auditActor.personId,
+      auditActor.actorId,
+      JSON.stringify({
+        targetType: parsed.targetType,
+        targetCount: parsed.targetIds.length,
+        evaluatorCount: evaluatorPersonIds.length,
+        teamId: parsed.teamId,
+      }),
+      ...eligibilityBindings,
+      ...coverageBindings,
+      viewer.eventId,
+      parsed.roundId,
+      operationId,
+    ),
+  );
+  statements.push(
+    context.env.DB.prepare(
+      `
       SELECT CASE WHEN ${eligibilitySql} AND ${coverageSql}
                   THEN 1 ELSE 0 END AS valid
     `,
-      ).bind(...eligibilityBindings, ...coverageBindings),
-    );
-    const validationStatementIndex = statements.length - 1;
-    const requestedAssignmentCount =
-      parsed.targetIds.length * evaluatorPersonIds.length;
-    if (commandState.prepared) {
-      statements.push(
-        this.env.DB.prepare(
-          `
+    ).bind(...eligibilityBindings, ...coverageBindings),
+  );
+  const validationStatementIndex = statements.length - 1;
+  const requestedAssignmentCount =
+    parsed.targetIds.length * evaluatorPersonIds.length;
+  if (commandState.prepared) {
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE idempotency_records
              SET status = 'completed', response_status = 200,
                  response_json = json_object(
@@ -534,81 +548,90 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
              AND status = 'processing'
              AND ${eligibilitySql} AND ${coverageSql}
         `,
-        ).bind(
-          parsed.roundId,
-          operationId,
-          requestedAssignmentCount,
-          parsed.roundId,
-          operationId,
-          operationId,
-          parsed.roundId,
-          operationId,
-          operationId,
-          commandState.prepared.recordId,
-          viewer.organisationId,
-          viewer.eventId,
-          commandState.prepared.actor.actorId,
-          commandState.prepared.input.idempotencyKey,
-          commandState.prepared.input.requestHash,
-          ...eligibilityBindings,
-          ...coverageBindings,
-        ),
-      );
-    }
-    const results = await this.env.DB.batch(statements);
-    const validation = results[validationStatementIndex]?.results?.[0] as
-      | { valid?: number | boolean }
-      | undefined;
-    if (Number(validation?.valid ?? 0) !== 1) {
-      const replay = await this.recoverApiCommand(commandState.prepared);
-      if (replay) return replay;
-      throw new EvaluationRevisionConflictError(
-        "The round, evaluation targets, or evaluators changed before the assignments were created. Refresh before trying again.",
-      );
-    }
-    const createdAssignmentCount = results
-      .slice(
-        domainStatementIndex,
-        domainStatementIndex + requestedAssignmentCount,
-      )
-      .reduce((count, result) => count + (result.meta.changes ?? 0), 0);
-    const result: EvaluationAssignmentResult = {
-      createdAssignmentCount,
-      requestedAssignmentCount,
-      undoOperationId: createdAssignmentCount > 0 ? operationId : null,
-      undoExpiresAt:
-        createdAssignmentCount > 0
-          ? Math.floor(Date.now() / 1_000) + 5 * 60
-          : null,
-    };
-    if (commandState.prepared) {
-      const replay = await this.readApiCommand(commandState.prepared);
-      if (!replay) {
-        throw new Error(
-          "The evaluation assignment command did not commit an idempotency result.",
-        );
-      }
-      return replay;
-    }
-    return result;
-  }
-
-  async undoAssignments(viewer: Viewer, input: unknown) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.assign.undo",
-      input,
-      undefined,
-      () => this.undoAssignmentsD1(viewer, input),
+      ).bind(
+        parsed.roundId,
+        operationId,
+        requestedAssignmentCount,
+        parsed.roundId,
+        operationId,
+        operationId,
+        parsed.roundId,
+        operationId,
+        operationId,
+        commandState.prepared.recordId,
+        viewer.organisationId,
+        viewer.eventId,
+        commandState.prepared.actor.actorId,
+        commandState.prepared.input.idempotencyKey,
+        commandState.prepared.input.requestHash,
+        ...eligibilityBindings,
+        ...coverageBindings,
+      ),
     );
   }
+  const results = await context.env.DB.batch(statements);
+  const validation = results[validationStatementIndex]?.results?.[0] as
+    | { valid?: number | boolean }
+    | undefined;
+  if (Number(validation?.valid ?? 0) !== 1) {
+    const replay = await recoverApiCommand(context, commandState.prepared);
+    if (replay) return replay;
+    throw new EvaluationRevisionConflictError(
+      "The round, evaluation targets, or evaluators changed before the assignments were created. Refresh before trying again.",
+    );
+  }
+  const createdAssignmentCount = results
+    .slice(
+      domainStatementIndex,
+      domainStatementIndex + requestedAssignmentCount,
+    )
+    .reduce((count, result) => count + (result.meta.changes ?? 0), 0);
+  const result: EvaluationAssignmentResult = {
+    createdAssignmentCount,
+    requestedAssignmentCount,
+    undoOperationId: createdAssignmentCount > 0 ? operationId : null,
+    undoExpiresAt:
+      createdAssignmentCount > 0
+        ? Math.floor(Date.now() / 1_000) + 5 * 60
+        : null,
+  };
+  if (commandState.prepared) {
+    const replay = await readApiCommand(context, commandState.prepared);
+    if (!replay) {
+      throw new Error(
+        "The evaluation assignment command did not commit an idempotency result.",
+      );
+    }
+    return replay;
+  }
+  return result;
+}
 
-  protected async undoAssignmentsD1(viewer: Viewer, input: unknown) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const parsed = assignmentUndoSchema.parse(input);
-    const operation = await this.env.DB.prepare(
-      `
+export async function undoAssignments(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.assign.undo",
+    input,
+    undefined,
+    () => undoAssignmentsD1(context, viewer, input),
+  );
+}
+
+async function undoAssignmentsD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const parsed = assignmentUndoSchema.parse(input);
+  const operation = await context.env.DB.prepare(
+    `
       SELECT COUNT(*) AS assignmentCount,
              SUM(CASE
                WHEN a.status <> 'assigned'
@@ -632,18 +655,18 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
               AND original.action = 'evaluation.assignments.created'
          )
     `,
+  )
+    .bind(
+      viewer.eventId,
+      parsed.operationId,
+      parsed.operationId,
+      viewer.organisationId,
     )
-      .bind(
-        viewer.eventId,
-        parsed.operationId,
-        parsed.operationId,
-        viewer.organisationId,
-      )
-      .first<{ assignmentCount: number; blockedCount: number | null }>();
-    const assignmentCount = Number(operation?.assignmentCount ?? 0);
-    if (assignmentCount === 0) {
-      const auditState = await this.env.DB.prepare(
-        `
+    .first<{ assignmentCount: number; blockedCount: number | null }>();
+  const assignmentCount = Number(operation?.assignmentCount ?? 0);
+  if (assignmentCount === 0) {
+    const auditState = await context.env.DB.prepare(
+      `
         SELECT
           EXISTS (
             SELECT 1 FROM audit_events original
@@ -658,38 +681,38 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
                AND undone.entity_id = ?
           ) AS alreadyUndone
       `,
+    )
+      .bind(
+        parsed.operationId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.organisationId,
+        viewer.eventId,
+        parsed.operationId,
       )
-        .bind(
-          parsed.operationId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.organisationId,
-          viewer.eventId,
-          parsed.operationId,
-        )
-        .first<{
-          originalExists: number | boolean;
-          alreadyUndone: number | boolean;
-        }>();
-      if (auditState?.originalExists && !auditState.alreadyUndone) {
-        throw new EvaluationStateError(
-          "These assignments can no longer be undone because five minutes elapsed, the round changed, or review work started.",
-        );
-      }
-      throw new EvaluationStateError(
-        "The assignment operation was not found or has already been undone.",
-      );
-    }
-    if (Number(operation?.blockedCount ?? 0) > 0) {
+      .first<{
+        originalExists: number | boolean;
+        alreadyUndone: number | boolean;
+      }>();
+    if (auditState?.originalExists && !auditState.alreadyUndone) {
       throw new EvaluationStateError(
         "These assignments can no longer be undone because five minutes elapsed, the round changed, or review work started.",
       );
     }
+    throw new EvaluationStateError(
+      "The assignment operation was not found or has already been undone.",
+    );
+  }
+  if (Number(operation?.blockedCount ?? 0) > 0) {
+    throw new EvaluationStateError(
+      "These assignments can no longer be undone because five minutes elapsed, the round changed, or review work started.",
+    );
+  }
 
-    const undoAuditId = crypto.randomUUID();
-    const [deleted, , audited] = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `
+  const undoAuditId = crypto.randomUUID();
+  const [deleted, , audited] = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `
         DELETE FROM evaluator_assignments
          WHERE event_id = ? AND last_operation_id = ?
            AND NOT EXISTS (
@@ -724,15 +747,15 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
                 )
            )
       `,
-      ).bind(
-        viewer.eventId,
-        parsed.operationId,
-        parsed.operationId,
-        viewer.organisationId,
-        parsed.operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      viewer.eventId,
+      parsed.operationId,
+      parsed.operationId,
+      viewer.organisationId,
+      parsed.operationId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE submissions
            SET status = 'submitted', revision = revision + 1,
                last_operation_id = ?, updated_at = unixepoch()
@@ -750,14 +773,9 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
                 AND original.last_operation_id = ?
            )
       `,
-      ).bind(
-        undoAuditId,
-        viewer.eventId,
-        parsed.operationId,
-        parsed.operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(undoAuditId, viewer.eventId, parsed.operationId, parsed.operationId),
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
           entity_type, entity_id, metadata_json, created_at
@@ -782,30 +800,29 @@ export class EvaluationAssignmentWorkflows extends EvaluationServiceFoundation {
                 AND prior_undo.entity_id = ?
            )
       `,
-      ).bind(
-        undoAuditId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        parsed.operationId,
-        JSON.stringify({ assignmentCount }),
-        parsed.operationId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.eventId,
-        parsed.operationId,
-        viewer.eventId,
-        parsed.operationId,
-      ),
-    ]);
-    if (
-      (deleted.meta.changes ?? 0) !== assignmentCount ||
-      (audited.meta.changes ?? 0) !== 1
-    ) {
-      throw new EvaluationRevisionConflictError(
-        "The assignments changed before the undo could be committed. Refresh before trying again.",
-      );
-    }
-    return { undoneAssignmentCount: assignmentCount };
+    ).bind(
+      undoAuditId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      parsed.operationId,
+      JSON.stringify({ assignmentCount }),
+      parsed.operationId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.eventId,
+      parsed.operationId,
+      viewer.eventId,
+      parsed.operationId,
+    ),
+  ]);
+  if (
+    (deleted.meta.changes ?? 0) !== assignmentCount ||
+    (audited.meta.changes ?? 0) !== 1
+  ) {
+    throw new EvaluationRevisionConflictError(
+      "The assignments changed before the undo could be committed. Refresh before trying again.",
+    );
   }
+  return { undoneAssignmentCount: assignmentCount };
 }

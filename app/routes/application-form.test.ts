@@ -1,12 +1,12 @@
 import { env } from "cloudflare:test";
 import { RouterContextProvider } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { hashApplicantToken } from "~/modules/submissions/applicant-session.server";
 import { verifyApplicationNotice } from "~/modules/submissions/application-notice.server";
 import { ensureDemoSubmissionForm } from "~/modules/submissions/demo-submissions.server";
 import { cloudflareContext } from "~/platform/cloudflare-context";
 import { ensureDemoData } from "~/platform/demo/seed.server";
 import { evaluationSessionCookie } from "~/platform/evaluation/evaluation-session.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   acceptedParticipantManagementHref,
   action,
@@ -220,7 +220,7 @@ describe("public application mutations", () => {
       };
       const speakerId = crypto.randomUUID();
       const rawToken = crypto.randomUUID() + crypto.randomUUID();
-      const tokenHash = await hashApplicantToken(
+      const tokenHash = await sha256Hex(
         `co-speaker-claim:${form.id}:${speakerId}:${rawToken}`,
       );
       await env.DB.batch([

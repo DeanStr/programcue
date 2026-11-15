@@ -52,8 +52,29 @@ describe("privileged recent authentication", () => {
     );
   });
 
-  it("keeps the explicitly non-production identities frictionless", () => {
+  it("keeps the local demo identity frictionless", () => {
     expect(hasRecentAuthentication({ ...viewer, demo: true })).toBe(true);
-    expect(hasRecentAuthentication({ ...viewer, evaluation: true })).toBe(true);
+  });
+
+  it("refuses a shared-code evaluation persona instead of offering a sign-in loop", () => {
+    const evaluator = {
+      ...viewer,
+      evaluation: true,
+      authenticationCreatedAt: new Date(),
+    };
+    expect(hasRecentAuthentication(evaluator)).toBe(false);
+    let response: Response | null = null;
+    try {
+      requireRecentAuthentication(
+        new Request("https://app.programcue.com/admin/api"),
+        evaluator,
+      );
+    } catch (error) {
+      if (error instanceof Response) response = error;
+      else throw error;
+    }
+    expect(response?.status).toBe(403);
+    expect(response?.headers.get("location")).toBeNull();
+    expect(response?.statusText).toBe("Unavailable to evaluation sessions");
   });
 });

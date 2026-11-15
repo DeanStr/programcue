@@ -9,14 +9,24 @@ import type { Viewer } from "~/platform/auth/authorize.server";
 import { atomicBatchGuardStatement } from "~/platform/database/atomic-batch-guard.server";
 import { type SponsorAsset, sponsorAssetState } from "./sponsor-assets";
 import { type SponsorPerson, SponsorStateError } from "./sponsor-schema";
-import { SponsorStore } from "./sponsor-store.server";
-export class SponsorAssetService extends SponsorStore {
+import {
+  admin,
+  commit,
+  contact,
+  createSponsorContext,
+  type SponsorContext,
+} from "./sponsor-store.server";
+export class SponsorAssetService {
+  private readonly context: SponsorContext;
+  constructor(env: CloudflareEnvironment) {
+    this.context = createSponsorContext(env);
+  }
   async actor(
     person: SponsorPerson,
     eventId: string,
     sponsorId: string,
   ): Promise<SponsorMultipartActor> {
-    const auth = await this.contact(person, eventId, sponsorId);
+    const auth = await contact(this.context, person, eventId, sponsorId);
     return {
       kind: "sponsor",
       organisationId: auth.organisationId,
@@ -28,7 +38,7 @@ export class SponsorAssetService extends SponsorStore {
   }
   private async list(eventId: string, sponsorId: string | null) {
     return (
-      await this.env.DB.prepare(`SELECT r.id,r.sponsor_id AS sponsorId,r.name,r.kind,r.required,r.revision,
+      await this.context.env.DB.prepare(`SELECT r.id,r.sponsor_id AS sponsorId,r.name,r.kind,r.required,r.revision,
       r.review_status AS reviewStatus,r.reviewed_version_id AS reviewedVersionId,r.review_note AS reviewNote,
       v.id AS versionId,v.original_filename AS filename,v.upload_status AS uploadStatus,v.scan_status AS scanStatus,v.released_at AS releasedAt,
       CASE WHEN upload.status IN ('requested','initiated') THEN upload.expires_at END AS uploadExpiresAt
@@ -45,11 +55,11 @@ export class SponsorAssetService extends SponsorStore {
     ).results;
   }
   async allAdminAssets(viewer: Viewer) {
-    await this.admin(viewer);
+    await admin(this.context, viewer);
     return this.list(viewer.eventId, null);
   }
   async adminAssets(viewer: Viewer, sponsorId: string) {
-    await this.admin(viewer);
+    await admin(this.context, viewer);
     return this.list(viewer.eventId, sponsorId);
   }
   async portalAssets(
@@ -57,11 +67,11 @@ export class SponsorAssetService extends SponsorStore {
     eventId: string,
     sponsorId: string,
   ) {
-    await this.contact(person, eventId, sponsorId);
+    await contact(this.context, person, eventId, sponsorId);
     return this.list(eventId, sponsorId);
   }
   async filePolicy(eventId: string) {
-    const row = await this.env.DB.prepare(
+    const row = await this.context.env.DB.prepare(
       "SELECT file_policy_json AS policy FROM events WHERE id=?",
     )
       .bind(eventId)
@@ -75,7 +85,7 @@ export class SponsorAssetService extends SponsorStore {
     input: unknown,
     key: string,
   ) {
-    const auth = await this.admin(viewer);
+    const auth = await admin(this.context, viewer);
     const parsed = z
       .object({
         name: z.string().trim().min(1).max(120),
@@ -84,14 +94,15 @@ export class SponsorAssetService extends SponsorStore {
       })
       .parse(input);
     const id = `sponsor-asset-${crypto.randomUUID()}`;
-    return this.commit(
+    return commit(
+      this.context,
       auth,
       key,
       "sponsor.asset.requested",
       { sponsorId, ...parsed },
       id,
       [
-        this.env.DB.prepare(`INSERT INTO sponsor_asset_requests (id,event_id,sponsor_id,name,kind,required)
+        this.context.env.DB.prepare(`INSERT INTO sponsor_asset_requests (id,event_id,sponsor_id,name,kind,required)
       SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM event_sponsorships WHERE id=? AND event_id=? AND organisation_id=? AND status='active')
       AND (SELECT count(*) FROM sponsor_asset_requests WHERE sponsor_id=? AND event_id=?)<20`).bind(
           id,
@@ -110,7 +121,7 @@ export class SponsorAssetService extends SponsorStore {
     );
   }
   async review(viewer: Viewer, sponsorId: string, input: unknown, key: string) {
-    const auth = await this.admin(viewer);
+    const auth = await admin(this.context, viewer);
     const p = z
       .object({
         id: z.string(),
@@ -132,14 +143,15 @@ export class SponsorAssetService extends SponsorStore {
       a.scanStatus !== "clean"
     )
       throw new SponsorStateError("Review the latest clean uploaded version.");
-    return this.commit(
+    return commit(
+      this.context,
       auth,
       key,
       "sponsor.asset.reviewed",
       { sponsorId, ...p },
       p.id,
       [
-        this.env.DB.prepare(`UPDATE sponsor_asset_requests SET review_status=?,review_note=?,reviewed_version_id=?,revision=revision+1
+        this.context.env.DB.prepare(`UPDATE sponsor_asset_requests SET review_status=?,review_note=?,reviewed_version_id=?,revision=revision+1
       WHERE id=? AND event_id=? AND sponsor_id=? AND revision=?
       AND EXISTS (SELECT 1 FROM file_versions v JOIN file_assets a ON a.id=v.asset_id AND a.event_id=v.event_id WHERE v.id=? AND v.event_id=sponsor_asset_requests.event_id AND a.target_id=sponsor_asset_requests.id
         AND v.scan_status='clean' AND v.released_at IS NOT NULL AND v.deleted_at IS NULL AND a.status<>'deleted'
@@ -169,7 +181,7 @@ export class SponsorAssetService extends SponsorStore {
     requestId: string,
     versionId: string,
   ) {
-    await this.contact(person, eventId, sponsorId);
+    await contact(this.context, person, eventId, sponsorId);
     return this.bytes(eventId, requestId, versionId, false, sponsorId);
   }
   async adminDownload(
@@ -179,7 +191,7 @@ export class SponsorAssetService extends SponsorStore {
     versionId: string,
     inlineLogo = false,
   ) {
-    await this.admin(viewer);
+    await admin(this.context, viewer);
     return this.bytes(
       viewer.eventId,
       requestId,
@@ -196,7 +208,7 @@ export class SponsorAssetService extends SponsorStore {
     sponsorId?: string,
   ) {
     const read = () =>
-      this.env.DB.prepare(`SELECT v.object_key AS objectKey,v.object_etag AS etag,v.original_filename AS filename,v.detected_content_type AS contentType,r.kind
+      this.context.env.DB.prepare(`SELECT v.object_key AS objectKey,v.object_etag AS etag,v.original_filename AS filename,v.detected_content_type AS contentType,r.kind
       FROM sponsor_asset_requests r JOIN file_assets a ON a.target_id=r.id AND a.target_type='resource' AND a.event_id=r.event_id
       JOIN file_versions v ON v.asset_id=a.id AND v.event_id=a.event_id
       WHERE r.id=? AND r.event_id=? AND v.id=? AND (? IS NULL OR r.sponsor_id=?) AND a.status<>'deleted'
@@ -232,9 +244,9 @@ export class SponsorAssetService extends SponsorStore {
         !["image/png", "image/jpeg", "image/webp"].includes(row.contentType))
     )
       throw new Response("Logo not found", { status: 404 });
-    if (!this.env.FILES)
+    if (!this.context.env.FILES)
       throw new Error("Required private R2 binding FILES is unavailable.");
-    const object = await this.env.FILES.get(row.objectKey);
+    const object = await this.context.env.FILES.get(row.objectKey);
     try {
       const current = await read();
       if (
@@ -271,7 +283,7 @@ export class SponsorAssetService extends SponsorStore {
     profile: unknown,
     key: string,
   ) {
-    await this.admin(viewer);
+    await admin(this.context, viewer);
     const a = (await this.list(viewer.eventId, sponsorId)).find(
       (a) => a.id === requestId,
     );
@@ -289,7 +301,7 @@ export class SponsorAssetService extends SponsorStore {
         .parse(profile),
       logoUrl,
     };
-    const site = await this.env.DB.prepare(
+    const site = await this.context.env.DB.prepare(
       "SELECT draft_revision AS revision FROM event_public_sites WHERE event_id=? AND organisation_id=?",
     )
       .bind(viewer.eventId, viewer.organisationId)
@@ -298,8 +310,9 @@ export class SponsorAssetService extends SponsorStore {
       throw new SponsorStateError(
         "Save an event website draft before selecting a logo.",
       );
-    const authority = await this.admin(viewer);
-    return this.commit(
+    const authority = await admin(this.context, viewer);
+    return commit(
+      this.context,
       authority,
       key,
       "sponsor.logo.staged",
@@ -307,7 +320,7 @@ export class SponsorAssetService extends SponsorStore {
       id,
       [
         atomicBatchGuardStatement(
-          this.env,
+          this.context.env,
           `NOT EXISTS (SELECT 1 FROM sponsor_asset_requests r
             JOIN file_versions v ON v.id=r.reviewed_version_id AND v.event_id=r.event_id
             JOIN file_assets a ON a.id=v.asset_id AND a.event_id=v.event_id AND a.target_type='resource' AND a.target_id=r.id
@@ -321,7 +334,7 @@ export class SponsorAssetService extends SponsorStore {
                 ORDER BY latest.created_at DESC,latest.rowid DESC LIMIT 1))`,
           [requestId, viewer.eventId, sponsorId, versionId, a.revision],
         ),
-        this.env.DB.prepare(`INSERT INTO event_site_sponsors (id,organisation_id,event_id,name,tier,website_url,logo_url,description,position,revision,last_updated_by_person_id,last_operation_id)
+        this.context.env.DB.prepare(`INSERT INTO event_site_sponsors (id,organisation_id,event_id,name,tier,website_url,logo_url,description,position,revision,last_updated_by_person_id,last_operation_id)
         VALUES (?,?,?,?,?,?,?,?,0,1,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,tier=excluded.tier,website_url=excluded.website_url,logo_url=excluded.logo_url,description=excluded.description,revision=event_site_sponsors.revision+1,last_updated_by_person_id=excluded.last_updated_by_person_id,last_operation_id=excluded.last_operation_id,updated_at=unixepoch()
         WHERE event_site_sponsors.event_id=excluded.event_id AND event_site_sponsors.organisation_id=excluded.organisation_id`).bind(
           id,
@@ -335,8 +348,8 @@ export class SponsorAssetService extends SponsorStore {
           viewer.personId,
           key,
         ),
-        atomicBatchGuardStatement(this.env, "changes()<>1", []),
-        this.env.DB.prepare(
+        atomicBatchGuardStatement(this.context.env, "changes()<>1", []),
+        this.context.env.DB.prepare(
           `UPDATE event_public_sites SET draft_revision=draft_revision+1,last_operation_id=?,last_updated_by_person_id=?,updated_at=unixepoch() WHERE event_id=? AND organisation_id=? AND draft_revision=?`,
         ).bind(
           key,

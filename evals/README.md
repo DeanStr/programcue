@@ -572,6 +572,12 @@ removed afterward; retained evidence supports offline grading.
   immutable published session-content contract differs. That upstream condition
   remains unchanged; `PC-DRAFT-PRIVATE` and `PC-PUBLISH-CONTENT` separately verify
   intended Programcue behavior. Do not republish secretly to claim `EMB-16` passed.
+- Production evaluation sessions email only the six controlled fixture
+  mailboxes (the four aliases route there) and any operator-provisioned
+  `EVALUATION_CONTROLLED_RECIPIENTS`; other recipients are excluded or fail
+  explicitly, so "mailbox you control" manual checks need that secret first.
+  API keys, webhooks, external provider connections and external AI providers
+  are unavailable to evaluation sessions; no upstream scenario uses them.
 - Pre-captured evaluator access is not ordinary account creation or email
   verification. Sam still needs the organizer's invitation and explicit acceptance.
   Marcus must explicitly claim his matching invitation after selecting Co-speaker.

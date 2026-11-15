@@ -13,8 +13,12 @@ import {
   taskTemplateInputSchema,
 } from "./task-schema";
 import {
+  assertEvent,
   fixedDateEndEpoch,
-  TaskServiceFoundation,
+  projectCommand,
+  projectIntentCommand,
+  requireTaskWebhookReadiness,
+  type TaskContext,
   TaskStateError,
   type TemplateRow,
   taskTemplateIdForCreationIntent,
@@ -41,43 +45,50 @@ function requirePreparedTaskWebhook(
   return prepared;
 }
 
-export class TaskTemplateWorkflows extends TaskServiceFoundation {
-  async createTemplate(
-    viewer: Viewer,
-    rawInput: unknown,
-    intentId: string = crypto.randomUUID(),
-  ) {
-    const result = await this.createTemplateWithResult(
-      viewer,
-      rawInput,
-      intentId,
-    );
-    return result.id;
-  }
+export async function createTemplate(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+  intentId: string = crypto.randomUUID(),
+) {
+  const result = await createTemplateWithResult(
+    context,
+    viewer,
+    rawInput,
+    intentId,
+  );
+  return result.id;
+}
 
-  protected async createTemplateWithResult(
-    viewer: Viewer,
-    rawInput: unknown,
-    intentId: string,
-  ) {
-    return this.projectIntentCommand(
-      viewer,
-      "task.template.create",
-      intentId,
-      rawInput,
-      () => this.createTemplateD1(viewer, rawInput, intentId),
+export async function createTemplateWithResult(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+  intentId: string,
+) {
+  return projectIntentCommand(
+    context,
+    viewer,
+    "task.template.create",
+    intentId,
+    rawInput,
+    () => createTemplateD1(context, viewer, rawInput, intentId),
+  );
+}
+
+export async function createSessionDetailsReviewTemplate(
+  context: TaskContext,
+  viewer: Viewer,
+  confirmed: unknown,
+) {
+  if (confirmed !== true) {
+    throw new TaskStateError(
+      "Review and confirm the optional session-details task before creating it.",
     );
   }
-
-  async createSessionDetailsReviewTemplate(viewer: Viewer, confirmed: unknown) {
-    if (confirmed !== true) {
-      throw new TaskStateError(
-        "Review and confirm the optional session-details task before creating it.",
-      );
-    }
-    await this.assertEvent(viewer);
-    const existing = await this.env.DB.prepare(
-      `SELECT template.id, template.name, template.description,
+  await assertEvent(context, viewer);
+  const existing = await context.env.DB.prepare(
+    `SELECT template.id, template.name, template.description,
               template.target_type AS targetType,
               template.task_type AS taskType, template.impact,
               template.evidence_mode AS evidenceMode,
@@ -93,246 +104,250 @@ export class TaskTemplateWorkflows extends TaskServiceFoundation {
         WHERE template.event_id = ?
           AND json_extract(template.configuration_json, '$.preset') = ?
         ORDER BY template.id`,
-    )
-      .bind(viewer.eventId, SESSION_DETAILS_REVIEW_PRESET)
-      .all<TemplateRow & { dependencyCount: number }>();
-    if (existing.results.length > 1) {
+  )
+    .bind(viewer.eventId, SESSION_DETAILS_REVIEW_PRESET)
+    .all<TemplateRow & { dependencyCount: number }>();
+  if (existing.results.length > 1) {
+    throw new TaskStateError(
+      "This event contains duplicate session-details review presets. Repair the duplicate preset markers before continuing.",
+    );
+  }
+  const existingTemplate = existing.results[0];
+  if (existingTemplate) {
+    let configuration: ReturnType<typeof taskTemplateConfigurationSchema.parse>;
+    try {
+      configuration = taskTemplateConfigurationSchema.parse(
+        JSON.parse(existingTemplate.configurationJson),
+      );
+    } catch {
       throw new TaskStateError(
-        "This event contains duplicate session-details review presets. Repair the duplicate preset markers before continuing.",
+        "The session-details review preset has invalid stored configuration.",
       );
     }
-    const existingTemplate = existing.results[0];
-    if (existingTemplate) {
-      let configuration: ReturnType<
-        typeof taskTemplateConfigurationSchema.parse
-      >;
-      try {
-        configuration = taskTemplateConfigurationSchema.parse(
-          JSON.parse(existingTemplate.configurationJson),
-        );
-      } catch {
-        throw new TaskStateError(
-          "The session-details review preset has invalid stored configuration.",
-        );
-      }
-      if (
-        existingTemplate.status !== "active" ||
-        existingTemplate.targetType !== "session" ||
-        existingTemplate.taskType !== "acknowledgement" ||
-        existingTemplate.impact !== "high" ||
-        existingTemplate.evidenceMode !== "checkbox" ||
-        existingTemplate.dueAnchor !== "none" ||
-        existingTemplate.dueOffsetMinutes !== null ||
-        existingTemplate.fixedDueAt !== null ||
-        Number(existingTemplate.autoAssignOnAcceptance) !== 1 ||
-        existingTemplate.dependencyCount !== 0 ||
-        JSON.stringify(configuration) !==
-          JSON.stringify({ preset: SESSION_DETAILS_REVIEW_PRESET })
-      ) {
-        throw new TaskStateError(
-          "The session-details review preset differs from the required shared acknowledgement. Restore it before continuing.",
-        );
-      }
-      return { templateId: existingTemplate.id, created: false };
+    if (
+      existingTemplate.status !== "active" ||
+      existingTemplate.targetType !== "session" ||
+      existingTemplate.taskType !== "acknowledgement" ||
+      existingTemplate.impact !== "high" ||
+      existingTemplate.evidenceMode !== "checkbox" ||
+      existingTemplate.dueAnchor !== "none" ||
+      existingTemplate.dueOffsetMinutes !== null ||
+      existingTemplate.fixedDueAt !== null ||
+      Number(existingTemplate.autoAssignOnAcceptance) !== 1 ||
+      existingTemplate.dependencyCount !== 0 ||
+      JSON.stringify(configuration) !==
+        JSON.stringify({ preset: SESSION_DETAILS_REVIEW_PRESET })
+    ) {
+      throw new TaskStateError(
+        "The session-details review preset differs from the required shared acknowledgement. Restore it before continuing.",
+      );
     }
-    const result = await this.createTemplateWithResult(
-      viewer,
-      {
-        name: "Review session details",
-        description:
-          "Review the shared session title, description, format, duration and track. Any active session participant may confirm them for the session or leave a correction comment.",
-        targetType: "session",
-        taskType: "acknowledgement",
-        impact: "high",
-        evidenceMode: "checkbox",
-        dueAnchor: "none",
-        dueOffsetDays: null,
-        fixedDueDate: null,
-        autoAssignOnAcceptance: true,
-        dependencyIds: [],
-        configuration: { preset: SESSION_DETAILS_REVIEW_PRESET },
-      },
-      SESSION_DETAILS_REVIEW_TEMPLATE_INTENT,
-    );
-    return { templateId: result.id, created: result.created };
+    return { templateId: existingTemplate.id, created: false };
   }
+  const result = await createTemplateWithResult(
+    context,
+    viewer,
+    {
+      name: "Review session details",
+      description:
+        "Review the shared session title, description, format, duration and track. Any active session participant may confirm them for the session or leave a correction comment.",
+      targetType: "session",
+      taskType: "acknowledgement",
+      impact: "high",
+      evidenceMode: "checkbox",
+      dueAnchor: "none",
+      dueOffsetDays: null,
+      fixedDueDate: null,
+      autoAssignOnAcceptance: true,
+      dependencyIds: [],
+      configuration: { preset: SESSION_DETAILS_REVIEW_PRESET },
+    },
+    SESSION_DETAILS_REVIEW_TEMPLATE_INTENT,
+  );
+  return { templateId: result.id, created: result.created };
+}
 
-  protected async createTemplateD1(
-    viewer: Viewer,
-    rawInput: unknown,
-    intentId: string,
-  ) {
-    const event = await this.assertEvent(viewer);
-    const input = taskTemplateInputSchema.parse(rawInput);
-    const dependencyIds = [...new Set(input.dependencyIds)].sort();
-    if (dependencyIds.length) {
-      const dependencies = await this.env.DB.prepare(
-        `
+async function createTemplateD1(
+  context: TaskContext,
+  viewer: Viewer,
+  rawInput: unknown,
+  intentId: string,
+) {
+  const event = await assertEvent(context, viewer);
+  const input = taskTemplateInputSchema.parse(rawInput);
+  const dependencyIds = [...new Set(input.dependencyIds)].sort();
+  if (dependencyIds.length) {
+    const dependencies = await context.env.DB.prepare(
+      `
         SELECT id, target_type AS targetType FROM task_templates
          WHERE event_id = ? AND status = 'active'
            AND id IN (SELECT CAST(value AS TEXT) FROM json_each(?))
       `,
+    )
+      .bind(viewer.eventId, JSON.stringify(dependencyIds))
+      .all<{ id: string; targetType: TemplateRow["targetType"] }>();
+    if (dependencies.results.length !== dependencyIds.length)
+      throw new TaskStateError(
+        "One or more prerequisite templates are unavailable in this event.",
+      );
+    if (
+      dependencies.results.some(
+        (dependency) => dependency.targetType !== input.targetType,
       )
-        .bind(viewer.eventId, JSON.stringify(dependencyIds))
-        .all<{ id: string; targetType: TemplateRow["targetType"] }>();
-      if (dependencies.results.length !== dependencyIds.length)
-        throw new TaskStateError(
-          "One or more prerequisite templates are unavailable in this event.",
-        );
-      if (
-        dependencies.results.some(
-          (dependency) => dependency.targetType !== input.targetType,
-        )
-      ) {
-        throw new TaskStateError(
-          "Prerequisite templates must use the same task scope.",
-        );
-      }
+    ) {
+      throw new TaskStateError(
+        "Prerequisite templates must use the same task scope.",
+      );
     }
-    const id = taskTemplateIdForCreationIntent(
-      viewer.eventId,
-      intentId,
-      input.configuration.preset,
-    );
-    if (input.configuration.preset === SESSION_DETAILS_REVIEW_PRESET) {
-      const duplicatePreset = await this.env.DB.prepare(
-        `SELECT id FROM task_templates
+  }
+  const id = taskTemplateIdForCreationIntent(
+    viewer.eventId,
+    intentId,
+    input.configuration.preset,
+  );
+  if (input.configuration.preset === SESSION_DETAILS_REVIEW_PRESET) {
+    const duplicatePreset = await context.env.DB.prepare(
+      `SELECT id FROM task_templates
           WHERE event_id = ? AND id <> ?
             AND json_extract(configuration_json, '$.preset') = ?
           LIMIT 1`,
-      )
-        .bind(viewer.eventId, id, SESSION_DETAILS_REVIEW_PRESET)
-        .first<{ id: string }>();
-      if (duplicatePreset) {
-        throw new TaskStateError(
-          "This event already contains a session-details review preset. Repair or reuse that preset instead of creating a duplicate.",
-        );
-      }
+    )
+      .bind(viewer.eventId, id, SESSION_DETAILS_REVIEW_PRESET)
+      .first<{ id: string }>();
+    if (duplicatePreset) {
+      throw new TaskStateError(
+        "This event already contains a session-details review preset. Repair or reuse that preset instead of creating a duplicate.",
+      );
     }
-    const expected = {
-      name: input.name,
-      description: input.description || null,
-      targetType: input.targetType,
-      taskType: input.taskType,
-      impact: input.impact,
-      evidenceMode: input.evidenceMode,
-      dueAnchor: input.dueAnchor,
-      dueOffsetMinutes:
-        input.dueOffsetDays === null ? null : input.dueOffsetDays * 1_440,
-      fixedDueAt: fixedDateEndEpoch(input.fixedDueDate, event.timezone),
-      autoAssignOnAcceptance: input.autoAssignOnAcceptance ? 1 : 0,
-      configurationJson: JSON.stringify(input.configuration),
-    };
-    const recoverExactTemplate = async () => {
-      const recovered = await this.env.DB.prepare(
-        `SELECT id, name, description, target_type AS targetType,
+  }
+  const expected = {
+    name: input.name,
+    description: input.description || null,
+    targetType: input.targetType,
+    taskType: input.taskType,
+    impact: input.impact,
+    evidenceMode: input.evidenceMode,
+    dueAnchor: input.dueAnchor,
+    dueOffsetMinutes:
+      input.dueOffsetDays === null ? null : input.dueOffsetDays * 1_440,
+    fixedDueAt: fixedDateEndEpoch(input.fixedDueDate, event.timezone),
+    autoAssignOnAcceptance: input.autoAssignOnAcceptance ? 1 : 0,
+    configurationJson: JSON.stringify(input.configuration),
+  };
+  const recoverExactTemplate = async () => {
+    const recovered = await context.env.DB.prepare(
+      `SELECT id, name, description, target_type AS targetType,
                 task_type AS taskType, impact, evidence_mode AS evidenceMode,
                 due_anchor AS dueAnchor, due_offset_minutes AS dueOffsetMinutes,
                 fixed_due_at AS fixedDueAt,
                 auto_assign_on_acceptance AS autoAssignOnAcceptance,
                 configuration_json AS configurationJson
            FROM task_templates WHERE id = ? AND event_id = ?`,
-      )
-        .bind(id, viewer.eventId)
-        .first<{
-          id: string;
-          name: string;
-          description: string | null;
-          targetType: string;
-          taskType: string;
-          impact: string;
-          evidenceMode: string;
-          dueAnchor: string;
-          dueOffsetMinutes: number | null;
-          fixedDueAt: number | null;
-          autoAssignOnAcceptance: number;
-          configurationJson: string;
-        }>();
-      if (!recovered) return null;
-      const recoveredDependencies = await this.env.DB.prepare(
-        `SELECT depends_on_template_id AS dependencyId
+    )
+      .bind(id, viewer.eventId)
+      .first<{
+        id: string;
+        name: string;
+        description: string | null;
+        targetType: string;
+        taskType: string;
+        impact: string;
+        evidenceMode: string;
+        dueAnchor: string;
+        dueOffsetMinutes: number | null;
+        fixedDueAt: number | null;
+        autoAssignOnAcceptance: number;
+        configurationJson: string;
+      }>();
+    if (!recovered) return null;
+    const recoveredDependencies = await context.env.DB.prepare(
+      `SELECT depends_on_template_id AS dependencyId
            FROM task_template_dependencies
           WHERE template_id = ? ORDER BY depends_on_template_id`,
-      )
-        .bind(id)
-        .all<{ dependencyId: string }>();
-      const { id: _id, ...recoveredConfiguration } = recovered;
-      if (
-        JSON.stringify(recoveredConfiguration) !== JSON.stringify(expected) ||
-        JSON.stringify(
-          recoveredDependencies.results.map((row) => row.dependencyId),
-        ) !== JSON.stringify(dependencyIds)
-      )
-        throw new TaskStateError(
-          "This task-template creation intent was already used with different configuration.",
-        );
-      return recovered.id;
-    };
-    const recoveredId = await recoverExactTemplate();
-    if (recoveredId) return { id: recoveredId, created: false };
-    try {
-      await this.env.DB.batch([
-        this.env.DB.prepare(
-          `
+    )
+      .bind(id)
+      .all<{ dependencyId: string }>();
+    const { id: _id, ...recoveredConfiguration } = recovered;
+    if (
+      JSON.stringify(recoveredConfiguration) !== JSON.stringify(expected) ||
+      JSON.stringify(
+        recoveredDependencies.results.map((row) => row.dependencyId),
+      ) !== JSON.stringify(dependencyIds)
+    )
+      throw new TaskStateError(
+        "This task-template creation intent was already used with different configuration.",
+      );
+    return recovered.id;
+  };
+  const recoveredId = await recoverExactTemplate();
+  if (recoveredId) return { id: recoveredId, created: false };
+  try {
+    await context.env.DB.batch([
+      context.env.DB.prepare(
+        `
           INSERT INTO task_templates (
             id, event_id, name, description, target_type, task_type, impact, evidence_mode,
             due_anchor, due_offset_minutes, fixed_due_at, auto_assign_on_acceptance,
             configuration_json, status, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', unixepoch(), unixepoch())
         `,
-        ).bind(
-          id,
-          viewer.eventId,
-          expected.name,
-          expected.description,
-          expected.targetType,
-          expected.taskType,
-          expected.impact,
-          expected.evidenceMode,
-          expected.dueAnchor,
-          expected.dueOffsetMinutes,
-          expected.fixedDueAt,
-          expected.autoAssignOnAcceptance,
-          expected.configurationJson,
-        ),
-        ...dependencyIds.map((dependencyId) =>
-          this.env.DB.prepare(
-            `
+      ).bind(
+        id,
+        viewer.eventId,
+        expected.name,
+        expected.description,
+        expected.targetType,
+        expected.taskType,
+        expected.impact,
+        expected.evidenceMode,
+        expected.dueAnchor,
+        expected.dueOffsetMinutes,
+        expected.fixedDueAt,
+        expected.autoAssignOnAcceptance,
+        expected.configurationJson,
+      ),
+      ...dependencyIds.map((dependencyId) =>
+        context.env.DB.prepare(
+          `
           INSERT INTO task_template_dependencies (template_id, depends_on_template_id, created_at) VALUES (?, ?, unixepoch())
         `,
-          ).bind(id, dependencyId),
-        ),
-        this.env.DB.prepare(
-          `
+        ).bind(id, dependencyId),
+      ),
+      context.env.DB.prepare(
+        `
           INSERT OR IGNORE INTO audit_events (
             id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, metadata_json, created_at
           ) VALUES (?, 'person', 'admin_ui', 1, ?, ?, ?, 'task_template.created', 'task_template', ?, ?, unixepoch())
         `,
-        ).bind(
-          `audit:${id}`,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          id,
-          JSON.stringify({
-            taskType: input.taskType,
-            targetType: input.targetType,
-            autoAssignOnAcceptance: input.autoAssignOnAcceptance,
-            dependencies: input.dependencyIds,
-          }),
-        ),
-      ]);
-    } catch (error) {
-      const concurrentWinnerId = await recoverExactTemplate();
-      if (concurrentWinnerId) return { id: concurrentWinnerId, created: false };
-      throw error;
-    }
-    return { id, created: true };
+      ).bind(
+        `audit:${id}`,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        id,
+        JSON.stringify({
+          taskType: input.taskType,
+          targetType: input.targetType,
+          autoAssignOnAcceptance: input.autoAssignOnAcceptance,
+          dependencies: input.dependencyIds,
+        }),
+      ),
+    ]);
+  } catch (error) {
+    const concurrentWinnerId = await recoverExactTemplate();
+    if (concurrentWinnerId) return { id: concurrentWinnerId, created: false };
+    throw error;
   }
+  return { id, created: true };
+}
 
-  protected async getTemplate(eventId: string, templateId: string) {
-    return this.env.DB.prepare(
-      `
+async function getTemplate(
+  context: TaskContext,
+  eventId: string,
+  templateId: string,
+) {
+  return context.env.DB.prepare(
+    `
       SELECT id, name, description, target_type AS targetType, task_type AS taskType, impact,
              evidence_mode AS evidenceMode, due_anchor AS dueAnchor, due_offset_minutes AS dueOffsetMinutes,
              fixed_due_at AS fixedDueAt, auto_assign_on_acceptance AS autoAssignOnAcceptance,
@@ -340,247 +355,251 @@ export class TaskTemplateWorkflows extends TaskServiceFoundation {
              updated_at AS updatedAt
         FROM task_templates WHERE id = ? AND event_id = ?
     `,
-    )
-      .bind(templateId, eventId)
-      .first<TemplateRow & { updatedAt: number }>();
-  }
+  )
+    .bind(templateId, eventId)
+    .first<TemplateRow & { updatedAt: number }>();
+}
 
-  protected async assertTaskTarget(
-    eventId: string,
-    targetType: TemplateRow["targetType"],
-    targetId: string,
-    expectedTargetRevision?: number,
-  ) {
-    if (targetType === "event") {
-      if (targetId !== eventId)
-        throw new TaskStateError("The selected event target is unavailable.");
-      return null;
-    }
-    const target =
-      targetType === "speaker"
-        ? await this.env.DB.prepare(
-            `
+async function assertTaskTarget(
+  context: TaskContext,
+  eventId: string,
+  targetType: TemplateRow["targetType"],
+  targetId: string,
+  expectedTargetRevision?: number,
+) {
+  if (targetType === "event") {
+    if (targetId !== eventId)
+      throw new TaskStateError("The selected event target is unavailable.");
+    return null;
+  }
+  const target =
+    targetType === "speaker"
+      ? await context.env.DB.prepare(
+          `
             SELECT revision FROM event_speaker_workflows
              WHERE event_id = ? AND person_id = ?
                AND status IN ('prospect','invited','confirmed')
           `,
-          )
-            .bind(eventId, targetId)
-            .first<{ revision: number }>()
-        : await this.env.DB.prepare(
-            `SELECT 1 FROM sessions
+        )
+          .bind(eventId, targetId)
+          .first<{ revision: number }>()
+      : await context.env.DB.prepare(
+          `SELECT 1 FROM sessions
               WHERE event_id = ? AND id = ? AND status NOT IN ('cancelled','archived')`,
-          )
-            .bind(eventId, targetId)
-            .first();
-    if (!target) {
-      throw new TaskStateError(
-        targetType === "speaker"
-          ? "The selected person is not an active speaker in this event."
-          : "The selected session is unavailable in this event.",
-      );
-    }
-    if (
-      targetType === "speaker" &&
-      expectedTargetRevision !== undefined &&
-      target.revision !== expectedTargetRevision
-    ) {
-      throw new TaskStateError(
-        "The selected speaker changed after the task assignment was previewed.",
-      );
-    }
-    return targetType === "speaker"
-      ? (target as { revision: number }).revision
-      : null;
+        )
+          .bind(eventId, targetId)
+          .first();
+  if (!target) {
+    throw new TaskStateError(
+      targetType === "speaker"
+        ? "The selected person is not an active speaker in this event."
+        : "The selected session is unavailable in this event.",
+    );
   }
-
-  private assignmentTargetGuard(
-    viewer: Viewer,
-    targetType: TemplateRow["targetType"],
-    targetId: string,
-    expectedTargetRevision?: number,
+  if (
+    targetType === "speaker" &&
+    expectedTargetRevision !== undefined &&
+    target.revision !== expectedTargetRevision
   ) {
-    if (targetType === "speaker") {
-      return {
-        sql: `EXISTS (
+    throw new TaskStateError(
+      "The selected speaker changed after the task assignment was previewed.",
+    );
+  }
+  return targetType === "speaker"
+    ? (target as { revision: number }).revision
+    : null;
+}
+
+function assignmentTargetGuard(
+  viewer: Viewer,
+  targetType: TemplateRow["targetType"],
+  targetId: string,
+  expectedTargetRevision?: number,
+) {
+  if (targetType === "speaker") {
+    return {
+      sql: `EXISTS (
           SELECT 1 FROM event_speaker_workflows workflow
            WHERE workflow.event_id = ? AND workflow.person_id = ?
              AND workflow.status IN ('prospect','invited','confirmed')
              AND (? IS NULL OR workflow.revision = ?)
         )`,
-        bindings: [
-          viewer.eventId,
-          targetId,
-          expectedTargetRevision ?? null,
-          expectedTargetRevision ?? null,
-        ],
-      };
-    }
-    if (targetType === "session") {
-      return {
-        sql: `EXISTS (
+      bindings: [
+        viewer.eventId,
+        targetId,
+        expectedTargetRevision ?? null,
+        expectedTargetRevision ?? null,
+      ],
+    };
+  }
+  if (targetType === "session") {
+    return {
+      sql: `EXISTS (
           SELECT 1 FROM sessions session
            WHERE session.event_id = ? AND session.id = ?
              AND session.status NOT IN ('cancelled','archived')
         )`,
-        bindings: [viewer.eventId, targetId],
-      };
-    }
-    return {
-      sql: `? = ?`,
-      bindings: [targetId, viewer.eventId],
+      bindings: [viewer.eventId, targetId],
     };
   }
+  return {
+    sql: `? = ?`,
+    bindings: [targetId, viewer.eventId],
+  };
+}
 
-  private async returnExistingAssignment(
-    viewer: Viewer,
-    node: PlannedTaskNode,
-    targetId: string,
-    assignmentIntentId: string | undefined,
-    webhookWarnings: string[],
+async function returnExistingAssignment(
+  context: TaskContext,
+  viewer: Viewer,
+  node: PlannedTaskNode,
+  targetId: string,
+  assignmentIntentId: string | undefined,
+  webhookWarnings: string[],
+) {
+  if (!node.existing) {
+    throw new Error("An existing task assignment was required.");
+  }
+  if (
+    assignmentIntentId === undefined ||
+    node.existing.lastOperationId !== node.operationId
   ) {
-    if (!node.existing) {
-      throw new Error("An existing task assignment was required.");
-    }
-    if (
-      assignmentIntentId === undefined ||
-      node.existing.lastOperationId !== node.operationId
-    ) {
-      return node.existing.id;
-    }
-
-    const deliveries = await new WebhookService(
-      this.env,
-    ).resumePreparedEventForAudit(
-      viewer,
-      {
-        eventType: "task.created",
-        entityType: "task",
-        entityId: node.existing.id,
-        idempotencyKey: `task.created:${node.existing.id}:${node.operationId}`,
-        correlationId: node.operationId,
-        data: {
-          title: node.existing.title,
-          status: node.dependencyTemplateIds.length ? "blocked" : "not_started",
-          targetType: node.template.targetType,
-          targetId,
-          templateId: node.template.id,
-        },
-      },
-      node.auditEventId,
-    );
-    if (deliveries.some((delivery) => delivery.status === "queue_failed")) {
-      webhookWarnings.push(
-        "The task change was saved, but one or more outbound webhooks need a queue retry.",
-      );
-    }
     return node.existing.id;
   }
 
-  protected async materializeTemplate(
-    viewer: Viewer,
-    templateId: string,
-    targetId: string,
-    webhookWarnings: string[] = [],
-    assignmentIntentId?: string,
-    expectedSnapshot?: TaskAssignmentSnapshot,
-    expectedTargetRevision?: number,
-  ): Promise<string> {
-    const { ordered, root } = await planTemplateAssignment(
-      this.env,
-      viewer,
-      templateId,
-      targetId,
-      assignmentIntentId,
-    );
-    if (expectedSnapshot) {
-      const expected = new Map(
-        expectedSnapshot.templateAssignments.map((assignment) => [
-          assignment.templateId,
-          assignment.assigned,
-        ]),
-      );
-      if (
-        expected.size !== expectedSnapshot.templateAssignments.length ||
-        expected.size !== ordered.length ||
-        ordered.some(
-          (node) => expected.get(node.template.id) !== Boolean(node.existing),
-        )
-      ) {
-        throw new TaskStateError(
-          "The task plan assignments changed after the bulk preview.",
-        );
-      }
-      const currentTemplates = ordered
-        .map((node) =>
-          assignmentTemplateSnapshot(node.template, node.dependencyTemplateIds),
-        )
-        .sort((left, right) => left.id.localeCompare(right.id));
-      const expectedTemplates = [...expectedSnapshot.templates].sort(
-        (left, right) => left.id.localeCompare(right.id),
-      );
-      if (
-        JSON.stringify(currentTemplates) !== JSON.stringify(expectedTemplates)
-      ) {
-        throw new TaskStateError(
-          "The task templates changed after the bulk preview.",
-        );
-      }
-    }
-    if (root.existing) {
-      if (expectedSnapshot) {
-        return root.existing.id;
-      }
-      return this.returnExistingAssignment(
-        viewer,
-        root,
-        targetId,
-        assignmentIntentId,
-        webhookWarnings,
-      );
-    }
-
-    await this.requireTaskWebhookReadiness(viewer, "task.created");
-    const targetGuard = this.assignmentTargetGuard(
-      viewer,
-      root.template.targetType,
-      targetId,
-      expectedSnapshot?.targetRevision ?? expectedTargetRevision,
-    );
-    const missing = ordered.filter((node) => !node.existing);
-    const webhookService = new WebhookService(this.env);
-    const webhookInput = (node: PlannedTaskNode) => ({
-      eventType: "task.created" as const,
-      entityType: "task" as const,
-      entityId: node.taskId,
-      idempotencyKey: `task.created:${node.taskId}:${node.operationId}`,
+  const deliveries = await new WebhookService(
+    context.env,
+  ).resumePreparedEventForAudit(
+    viewer,
+    {
+      eventType: "task.created",
+      entityType: "task",
+      entityId: node.existing.id,
+      idempotencyKey: `task.created:${node.existing.id}:${node.operationId}`,
       correlationId: node.operationId,
       data: {
-        title: node.template.name,
+        title: node.existing.title,
         status: node.dependencyTemplateIds.length ? "blocked" : "not_started",
         targetType: node.template.targetType,
         targetId,
         templateId: node.template.id,
       },
-    });
-    const preparedWebhooks = new Map<string, PreparedWebhookEvent>();
-    for (const node of missing) {
-      preparedWebhooks.set(
-        node.template.id,
-        await webhookService.prepareEventForAudit(
-          viewer,
-          webhookInput(node),
-          node.auditEventId,
-        ),
+    },
+    node.auditEventId,
+  );
+  if (deliveries.some((delivery) => delivery.status === "queue_failed")) {
+    webhookWarnings.push(
+      "The task change was saved, but one or more outbound webhooks need a queue retry.",
+    );
+  }
+  return node.existing.id;
+}
+
+async function materializeTemplate(
+  context: TaskContext,
+  viewer: Viewer,
+  templateId: string,
+  targetId: string,
+  webhookWarnings: string[] = [],
+  assignmentIntentId?: string,
+  expectedSnapshot?: TaskAssignmentSnapshot,
+  expectedTargetRevision?: number,
+): Promise<string> {
+  const { ordered, root } = await planTemplateAssignment(
+    context.env,
+    viewer,
+    templateId,
+    targetId,
+    assignmentIntentId,
+  );
+  if (expectedSnapshot) {
+    const expected = new Map(
+      expectedSnapshot.templateAssignments.map((assignment) => [
+        assignment.templateId,
+        assignment.assigned,
+      ]),
+    );
+    if (
+      expected.size !== expectedSnapshot.templateAssignments.length ||
+      expected.size !== ordered.length ||
+      ordered.some(
+        (node) => expected.get(node.template.id) !== Boolean(node.existing),
+      )
+    ) {
+      throw new TaskStateError(
+        "The task plan assignments changed after the bulk preview.",
       );
     }
+    const currentTemplates = ordered
+      .map((node) =>
+        assignmentTemplateSnapshot(node.template, node.dependencyTemplateIds),
+      )
+      .sort((left, right) => left.id.localeCompare(right.id));
+    const expectedTemplates = [...expectedSnapshot.templates].sort(
+      (left, right) => left.id.localeCompare(right.id),
+    );
+    if (
+      JSON.stringify(currentTemplates) !== JSON.stringify(expectedTemplates)
+    ) {
+      throw new TaskStateError(
+        "The task templates changed after the bulk preview.",
+      );
+    }
+  }
+  if (root.existing) {
+    if (expectedSnapshot) {
+      return root.existing.id;
+    }
+    return returnExistingAssignment(
+      context,
+      viewer,
+      root,
+      targetId,
+      assignmentIntentId,
+      webhookWarnings,
+    );
+  }
 
-    const statements: D1PreparedStatement[] = [];
-    for (const node of missing) {
-      const blocked = node.dependencyTemplateIds.length > 0;
-      statements.push(
-        this.env.DB.prepare(
-          `INSERT OR IGNORE INTO task_instances (
+  await requireTaskWebhookReadiness(context, viewer, "task.created");
+  const targetGuard = assignmentTargetGuard(
+    viewer,
+    root.template.targetType,
+    targetId,
+    expectedSnapshot?.targetRevision ?? expectedTargetRevision,
+  );
+  const missing = ordered.filter((node) => !node.existing);
+  const webhookService = new WebhookService(context.env);
+  const webhookInput = (node: PlannedTaskNode) => ({
+    eventType: "task.created" as const,
+    entityType: "task" as const,
+    entityId: node.taskId,
+    idempotencyKey: `task.created:${node.taskId}:${node.operationId}`,
+    correlationId: node.operationId,
+    data: {
+      title: node.template.name,
+      status: node.dependencyTemplateIds.length ? "blocked" : "not_started",
+      targetType: node.template.targetType,
+      targetId,
+      templateId: node.template.id,
+    },
+  });
+  const preparedWebhooks = new Map<string, PreparedWebhookEvent>();
+  for (const node of missing) {
+    preparedWebhooks.set(
+      node.template.id,
+      await webhookService.prepareEventForAudit(
+        viewer,
+        webhookInput(node),
+        node.auditEventId,
+      ),
+    );
+  }
+
+  const statements: D1PreparedStatement[] = [];
+  for (const node of missing) {
+    const blocked = node.dependencyTemplateIds.length > 0;
+    statements.push(
+      context.env.DB.prepare(
+        `INSERT OR IGNORE INTO task_instances (
              id, event_id, template_id, target_type, target_id,
              owner_person_id, title, description, task_type, impact, evidence_mode,
              configuration_json,
@@ -603,41 +622,41 @@ export class TaskTemplateWorkflows extends TaskServiceFoundation {
                    AND duplicate.target_id = ?
                    AND ${matchingActiveTaskDefinitionSql}
               )`,
-        ).bind(
-          node.taskId,
-          viewer.eventId,
-          node.template.targetType,
-          targetId,
-          node.template.targetType === "speaker" ? targetId : null,
-          node.template.name,
-          node.template.description,
-          node.template.taskType,
-          node.template.impact,
-          blocked ? "blocked" : "not_started",
-          blocked ? "blocked" : "on_track",
-          node.operationId,
-          node.dueAt,
-          node.template.id,
-          viewer.eventId,
-          node.template.targetType,
-          ...targetGuard.bindings,
-          viewer.eventId,
-          node.template.targetType,
-          targetId,
-          ...matchingActiveTaskDefinitionBindings(node.template, node.dueAt),
-        ),
-      );
-    }
-    const edges = ordered.flatMap((node) =>
-      node.dependencyTemplateIds.map((dependencyTemplateId) => ({
-        templateId: node.template.id,
-        dependencyTemplateId,
-      })),
+      ).bind(
+        node.taskId,
+        viewer.eventId,
+        node.template.targetType,
+        targetId,
+        node.template.targetType === "speaker" ? targetId : null,
+        node.template.name,
+        node.template.description,
+        node.template.taskType,
+        node.template.impact,
+        blocked ? "blocked" : "not_started",
+        blocked ? "blocked" : "on_track",
+        node.operationId,
+        node.dueAt,
+        node.template.id,
+        viewer.eventId,
+        node.template.targetType,
+        ...targetGuard.bindings,
+        viewer.eventId,
+        node.template.targetType,
+        targetId,
+        ...matchingActiveTaskDefinitionBindings(node.template, node.dueAt),
+      ),
     );
-    for (const edge of edges) {
-      statements.push(
-        this.env.DB.prepare(
-          `INSERT OR IGNORE INTO task_instance_dependencies (
+  }
+  const edges = ordered.flatMap((node) =>
+    node.dependencyTemplateIds.map((dependencyTemplateId) => ({
+      templateId: node.template.id,
+      dependencyTemplateId,
+    })),
+  );
+  for (const edge of edges) {
+    statements.push(
+      context.env.DB.prepare(
+        `INSERT OR IGNORE INTO task_instance_dependencies (
              task_id, depends_on_task_id, created_at
            )
            SELECT task.id, prerequisite.id, unixepoch()
@@ -649,20 +668,20 @@ export class TaskTemplateWorkflows extends TaskServiceFoundation {
             WHERE task.event_id = ? AND task.template_id = ?
               AND task.target_type = ? AND task.target_id = ?
               AND prerequisite.template_id = ?`,
-        ).bind(
-          viewer.eventId,
-          edge.templateId,
-          root.template.targetType,
-          targetId,
-          edge.dependencyTemplateId,
-        ),
-      );
-    }
+      ).bind(
+        viewer.eventId,
+        edge.templateId,
+        root.template.targetType,
+        targetId,
+        edge.dependencyTemplateId,
+      ),
+    );
+  }
 
-    for (const node of missing.filter((candidate) => candidate !== root)) {
-      statements.push(
-        this.env.DB.prepare(
-          `INSERT OR IGNORE INTO audit_events (
+  for (const node of missing.filter((candidate) => candidate !== root)) {
+    statements.push(
+      context.env.DB.prepare(
+        `INSERT OR IGNORE INTO audit_events (
              id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
              entity_type, entity_id, correlation_id, metadata_json, created_at
            )
@@ -670,39 +689,39 @@ export class TaskTemplateWorkflows extends TaskServiceFoundation {
              FROM task_instances task
             WHERE task.id = ? AND task.event_id = ?
               AND task.last_operation_id = ?`,
-        ).bind(
-          node.auditEventId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          node.taskId,
-          node.operationId,
-          JSON.stringify({
-            templateId: node.template.id,
-            targetType: node.template.targetType,
-            targetId,
-          }),
-          node.taskId,
-          viewer.eventId,
-          node.operationId,
-        ),
-        ...requirePreparedTaskWebhook(preparedWebhooks, node.template.id)
-          .statements,
-      );
-    }
-
-    const requiredNodes = ordered.map((node) => ({
-      templateId: node.template.id,
-      existedAtPlan: Boolean(node.existing),
-      operationId: node.operationId,
-      template: assignmentTemplateSnapshot(
-        node.template,
-        node.dependencyTemplateIds,
+      ).bind(
+        node.auditEventId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        node.taskId,
+        node.operationId,
+        JSON.stringify({
+          templateId: node.template.id,
+          targetType: node.template.targetType,
+          targetId,
+        }),
+        node.taskId,
+        viewer.eventId,
+        node.operationId,
       ),
-    }));
-    statements.push(
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (
+      ...requirePreparedTaskWebhook(preparedWebhooks, node.template.id)
+        .statements,
+    );
+  }
+
+  const requiredNodes = ordered.map((node) => ({
+    templateId: node.template.id,
+    existedAtPlan: Boolean(node.existing),
+    operationId: node.operationId,
+    template: assignmentTemplateSnapshot(
+      node.template,
+      node.dependencyTemplateIds,
+    ),
+  }));
+  statements.push(
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (
            id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
            entity_type, entity_id, correlation_id, metadata_json, created_at
          ) VALUES (
@@ -790,184 +809,192 @@ export class TaskTemplateWorkflows extends TaskServiceFoundation {
            THEN 'task.assigned' ELSE NULL END,
            'task_instance', ?, ?, ?, unixepoch()
          )`,
-      ).bind(
-        root.auditEventId,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        ...targetGuard.bindings,
-        root.taskId,
-        viewer.eventId,
-        root.operationId,
-        JSON.stringify(requiredNodes),
-        viewer.eventId,
-        root.template.targetType,
+    ).bind(
+      root.auditEventId,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      ...targetGuard.bindings,
+      root.taskId,
+      viewer.eventId,
+      root.operationId,
+      JSON.stringify(requiredNodes),
+      viewer.eventId,
+      root.template.targetType,
+      targetId,
+      JSON.stringify(edges),
+      viewer.eventId,
+      root.template.targetType,
+      targetId,
+      JSON.stringify(requiredNodes),
+      edges.length,
+      JSON.stringify(requiredNodes),
+      JSON.stringify(edges),
+      root.taskId,
+      root.operationId,
+      JSON.stringify({
+        templateId: root.template.id,
+        targetType: root.template.targetType,
         targetId,
-        JSON.stringify(edges),
-        viewer.eventId,
-        root.template.targetType,
-        targetId,
-        JSON.stringify(requiredNodes),
-        edges.length,
-        JSON.stringify(requiredNodes),
-        JSON.stringify(edges),
-        root.taskId,
-        root.operationId,
-        JSON.stringify({
-          templateId: root.template.id,
-          targetType: root.template.targetType,
-          targetId,
-        }),
-      ),
-      ...requirePreparedTaskWebhook(preparedWebhooks, root.template.id)
-        .statements,
-    );
+      }),
+    ),
+    ...requirePreparedTaskWebhook(preparedWebhooks, root.template.id)
+      .statements,
+  );
 
-    try {
-      await this.env.DB.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      const staleOrLoserSentinel = message.includes("audit_events.action");
-      const exactIntentCollision = message.includes("audit_events.id");
-      if (!staleOrLoserSentinel && !exactIntentCollision) throw error;
-      for (const node of missing) {
-        const duplicate = await this.env.DB.prepare(
-          `SELECT duplicate.id
+  try {
+    await context.env.DB.batch(statements);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    const staleOrLoserSentinel = message.includes("audit_events.action");
+    const exactIntentCollision = message.includes("audit_events.id");
+    if (!staleOrLoserSentinel && !exactIntentCollision) throw error;
+    for (const node of missing) {
+      const duplicate = await context.env.DB.prepare(
+        `SELECT duplicate.id
              FROM task_instances duplicate
             WHERE duplicate.event_id = ?
               AND duplicate.target_type = ? AND duplicate.target_id = ?
               AND ${matchingActiveTaskDefinitionSql}
             LIMIT 1`,
+      )
+        .bind(
+          viewer.eventId,
+          node.template.targetType,
+          targetId,
+          ...matchingActiveTaskDefinitionBindings(node.template, node.dueAt),
         )
-          .bind(
-            viewer.eventId,
-            node.template.targetType,
-            targetId,
-            ...matchingActiveTaskDefinitionBindings(node.template, node.dueAt),
-          )
-          .first<{ id: string }>();
-        if (duplicate) {
-          throw new TaskStateError(
-            `“${node.template.name}” with the same instructions, type, evidence, impact and due date was assigned concurrently. Use the existing task instead of creating a duplicate.`,
-          );
-        }
+        .first<{ id: string }>();
+      if (duplicate) {
+        throw new TaskStateError(
+          `“${node.template.name}” with the same instructions, type, evidence, impact and due date was assigned concurrently. Use the existing task instead of creating a duplicate.`,
+        );
       }
-      const winner = await this.env.DB.prepare(
-        `SELECT id, title, status, last_operation_id AS lastOperationId
+    }
+    const winner = await context.env.DB.prepare(
+      `SELECT id, title, status, last_operation_id AS lastOperationId
            FROM task_instances
           WHERE event_id = ? AND template_id = ?
             AND target_type = ? AND target_id = ?
           LIMIT 1`,
-      )
-        .bind(
-          viewer.eventId,
-          root.template.id,
-          root.template.targetType,
-          targetId,
-        )
-        .first<NonNullable<PlannedTaskNode["existing"]>>();
-      if (winner && !expectedSnapshot) {
-        await this.assertTaskTarget(
-          viewer.eventId,
-          root.template.targetType,
-          targetId,
-          expectedTargetRevision,
-        );
-        root.existing = winner;
-        return this.returnExistingAssignment(
-          viewer,
-          root,
-          targetId,
-          assignmentIntentId,
-          webhookWarnings,
-        );
-      }
-      if (staleOrLoserSentinel) {
-        throw new TaskStateError(
-          "The task assignment changed before it could be created.",
-        );
-      }
-      throw error;
-    }
-
-    for (const node of missing) {
-      const deliveries = await webhookService.resumePreparedEventForAudit(
-        viewer,
-        webhookInput(node),
-        node.auditEventId,
-      );
-      if (deliveries.some((delivery) => delivery.status === "queue_failed")) {
-        webhookWarnings.push(
-          "The task change was saved, but one or more outbound webhooks need a queue retry.",
-        );
-      }
-    }
-    return root.taskId;
-  }
-
-  async assignTemplate(
-    viewer: Viewer,
-    templateId: string,
-    targetId: string,
-    intentId?: string,
-    expectedSnapshot?: TaskAssignmentSnapshot,
-  ) {
-    const execute = () =>
-      this.assignTemplateD1(
-        viewer,
-        templateId,
+    )
+      .bind(
+        viewer.eventId,
+        root.template.id,
+        root.template.targetType,
         targetId,
-        intentId,
-        expectedSnapshot,
+      )
+      .first<NonNullable<PlannedTaskNode["existing"]>>();
+    if (winner && !expectedSnapshot) {
+      await assertTaskTarget(
+        context,
+        viewer.eventId,
+        root.template.targetType,
+        targetId,
+        expectedTargetRevision,
       );
-    return intentId
-      ? this.projectIntentCommand(
-          viewer,
-          "task.template.assign",
-          intentId,
-          { templateId, targetId, expectedSnapshot },
-          execute,
-        )
-      : this.projectCommand(
-          viewer,
-          "task.template.assign",
-          { templateId, targetId, expectedSnapshot },
-          execute,
-        );
+      root.existing = winner;
+      return returnExistingAssignment(
+        context,
+        viewer,
+        root,
+        targetId,
+        assignmentIntentId,
+        webhookWarnings,
+      );
+    }
+    if (staleOrLoserSentinel) {
+      throw new TaskStateError(
+        "The task assignment changed before it could be created.",
+      );
+    }
+    throw error;
   }
 
-  protected async assignTemplateD1(
-    viewer: Viewer,
-    templateId: string,
-    targetId: string,
-    intentId?: string,
-    expectedSnapshot?: TaskAssignmentSnapshot,
-  ) {
-    await this.assertEvent(viewer);
-    const parsedTemplateId = z.string().min(1).parse(templateId);
-    const parsedTargetId = z.string().min(1).parse(targetId);
-    const template = await this.getTemplate(viewer.eventId, parsedTemplateId);
-    if (template?.status !== "active")
-      throw new TaskStateError("Task template not found or archived.");
-    const targetRevision = await this.assertTaskTarget(
-      viewer.eventId,
-      template.targetType,
-      parsedTargetId,
-      expectedSnapshot?.targetRevision,
-    );
-    const webhookWarnings: string[] = [];
-    const taskId = await this.materializeTemplate(
+  for (const node of missing) {
+    const deliveries = await webhookService.resumePreparedEventForAudit(
       viewer,
-      parsedTemplateId,
-      parsedTargetId,
-      webhookWarnings,
+      webhookInput(node),
+      node.auditEventId,
+    );
+    if (deliveries.some((delivery) => delivery.status === "queue_failed")) {
+      webhookWarnings.push(
+        "The task change was saved, but one or more outbound webhooks need a queue retry.",
+      );
+    }
+  }
+  return root.taskId;
+}
+
+export async function assignTemplate(
+  context: TaskContext,
+  viewer: Viewer,
+  templateId: string,
+  targetId: string,
+  intentId?: string,
+  expectedSnapshot?: TaskAssignmentSnapshot,
+) {
+  const execute = () =>
+    assignTemplateD1(
+      context,
+      viewer,
+      templateId,
+      targetId,
       intentId,
       expectedSnapshot,
-      targetRevision ?? undefined,
     );
-    return {
-      taskId,
-      webhookWarning: [...new Set(webhookWarnings)].join(" ") || null,
-    };
-  }
+  return intentId
+    ? projectIntentCommand(
+        context,
+        viewer,
+        "task.template.assign",
+        intentId,
+        { templateId, targetId, expectedSnapshot },
+        execute,
+      )
+    : projectCommand(
+        context,
+        viewer,
+        "task.template.assign",
+        { templateId, targetId, expectedSnapshot },
+        execute,
+      );
+}
+
+async function assignTemplateD1(
+  context: TaskContext,
+  viewer: Viewer,
+  templateId: string,
+  targetId: string,
+  intentId?: string,
+  expectedSnapshot?: TaskAssignmentSnapshot,
+) {
+  await assertEvent(context, viewer);
+  const parsedTemplateId = z.string().min(1).parse(templateId);
+  const parsedTargetId = z.string().min(1).parse(targetId);
+  const template = await getTemplate(context, viewer.eventId, parsedTemplateId);
+  if (template?.status !== "active")
+    throw new TaskStateError("Task template not found or archived.");
+  const targetRevision = await assertTaskTarget(
+    context,
+    viewer.eventId,
+    template.targetType,
+    parsedTargetId,
+    expectedSnapshot?.targetRevision,
+  );
+  const webhookWarnings: string[] = [];
+  const taskId = await materializeTemplate(
+    context,
+    viewer,
+    parsedTemplateId,
+    parsedTargetId,
+    webhookWarnings,
+    intentId,
+    expectedSnapshot,
+    targetRevision ?? undefined,
+  );
+  return {
+    taskId,
+    webhookWarning: [...new Set(webhookWarnings)].join(" ") || null,
+  };
 }

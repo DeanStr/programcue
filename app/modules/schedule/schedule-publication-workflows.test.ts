@@ -1,20 +1,19 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { CommunicationService } from "~/modules/communications/communication-service.server";
 import { ScheduleChangeNotificationService } from "~/modules/communications/schedule-change-notification.server";
 import { ContentManagementService } from "~/modules/content/content-management-service.server";
 import { CANONICAL_EVENT_FILE_POLICY_JSON } from "~/modules/files/file-policy";
 import { PublicProgrammeService } from "~/modules/programme/public-programme-service.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { processScheduleCalendarFanout } from "../../../workers/communications-queue";
 import {
   buildSchedulePublicationPreview,
   type SchedulePublicationPreview,
 } from "./schedule-publication-preview.server";
-import {
-  createScheduleReviewToken,
-  hashScheduleReviewToken,
-} from "./schedule-review-token.server";
+import { createScheduleReviewToken } from "./schedule-review-token.server";
 import { SCHEDULE_REVIEW_LINK_ACKNOWLEDGEMENT } from "./schedule-schema";
 import { ScheduleService } from "./schedule-service.server";
 import {
@@ -23,7 +22,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer as viewer,
 } from "./schedule-service-test-fixture";
-import { eventLocalTimeEpoch } from "./schedule-time";
 
 beforeEach(prepareScheduleServiceTest);
 
@@ -1149,7 +1147,7 @@ describe("schedule publication workflows", () => {
         viewer.eventId,
         versionId,
         workspace.version!.revision,
-        await hashScheduleReviewToken(createScheduleReviewToken()),
+        await sha256Hex(createScheduleReviewToken()),
         viewer.personId,
         crypto.randomUUID(),
       )

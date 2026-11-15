@@ -1,8 +1,14 @@
 import type { Viewer } from "~/platform/auth/authorize.server";
-import { ResourceServiceBase } from "./resource-service-base.server";
+import {
+  assertEvent,
+  type ResourceContext,
+} from "./resource-service-base.server";
 import { ResourceRevisionConflictError } from "./resource-service-shared";
 
-export class ResourceAttachmentAuthoringService extends ResourceServiceBase {
+/** Attachment stays an instance: race tests intercept its insert. */
+export class ResourceAttachmentAuthoringService {
+  constructor(private readonly context: ResourceContext) {}
+
   async attachToDraft(
     viewer: Viewer,
     pageId: string,
@@ -11,7 +17,7 @@ export class ResourceAttachmentAuthoringService extends ResourceServiceBase {
     assetId: string,
     fileVersionId: string,
   ) {
-    await this.assertEvent(viewer);
+    await assertEvent(this.context, viewer);
     const inserted = await this.insertDraftAttachment(
       viewer,
       pageId,
@@ -25,7 +31,7 @@ export class ResourceAttachmentAuthoringService extends ResourceServiceBase {
     // The asset/version pair is a natural idempotency boundary. A client may
     // lose the response after the attachment commits and safely retry, but it
     // must never attach to a different or stale resource version.
-    const alreadyAttached = await this.env.DB.prepare(
+    const alreadyAttached = await this.context.env.DB.prepare(
       `
       SELECT 1
         FROM resource_page_versions rv
@@ -62,7 +68,7 @@ export class ResourceAttachmentAuthoringService extends ResourceServiceBase {
     assetId: string,
     fileVersionId: string,
   ) {
-    return this.env.DB.prepare(
+    return this.context.env.DB.prepare(
       `
       INSERT OR IGNORE INTO resource_attachments (resource_page_version_id, event_id, file_asset_id, position, label)
       SELECT rv.id, rv.event_id, fa.id,

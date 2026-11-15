@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { validateReleaseStateEvidence } from "./validate-release-state.mjs";
 import {
-  lastImmutableMigrationName,
   pendingTaskConfigurationInventoryQuery,
   publicSiteMigrationName,
   publicSiteProgrammeMembershipGuardMigrationName,
@@ -58,6 +57,14 @@ const speakerRelationshipIdentityGuardMigrations = [
   speakerRelationshipIdentityGuardMigrationName,
 ];
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/* Release preflight freezes every local migration before remote validation. */
+function validateEvidence(response, localMigrationNames, options = {}) {
+  return validateRemoteSchemaEvidence(response, localMigrationNames, {
+    frozenMigrationNames: localMigrationNames,
+    ...options,
+  });
+}
 
 function columnEvidence(requiredColumns, tableName) {
   return [...requiredColumns].map(
@@ -316,7 +323,7 @@ test("participant-task snapshot preflight rejects ambiguous legacy configuration
   ];
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(evidence, pendingMigrations, {
+      validateEvidence(evidence, pendingMigrations, {
         allowPendingMigrations: true,
       }),
     /legacy-link.*before migration 0049/u,
@@ -369,7 +376,7 @@ test("participant-task snapshot preflight inventories reverse template mismatche
 });
 
 test("remote schema validation requires the exact migration ledger and deployed schema contracts", () => {
-  assert.deepEqual(validateRemoteSchemaEvidence(remoteEvidence(), migrations), {
+  assert.deepEqual(validateEvidence(remoteEvidence(), migrations), {
     migrationCount: 6,
     pendingMigrationCount: 0,
     brandingColumnCount: 7,
@@ -383,7 +390,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
 
   const pendingEvidence = remoteEvidence(migrations.slice(0, 2));
   assert.deepEqual(
-    validateRemoteSchemaEvidence(pendingEvidence, migrations, {
+    validateEvidence(pendingEvidence, migrations, {
       allowPendingMigrations: true,
     }),
     {
@@ -400,7 +407,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
   );
   const sharedReviewerAiBaseline = remoteEvidence(migrations.slice(0, 4));
   assert.deepEqual(
-    validateRemoteSchemaEvidence(sharedReviewerAiBaseline, migrations, {
+    validateEvidence(sharedReviewerAiBaseline, migrations, {
       allowPendingMigrations: true,
     }),
     {
@@ -419,30 +426,40 @@ test("remote schema validation requires the exact migration ledger and deployed 
   reorderedLedger[0].results.reverse();
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(reorderedLedger, migrations, {
+      validateEvidence(reorderedLedger, migrations, {
         allowPendingMigrations: true,
       }),
     /ledger does not match this release/u,
   );
 
   const missingMigration = remoteEvidence(migrations.slice(0, 2));
-  missingMigration[0].results.pop();
+  missingMigration[0].results.shift();
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(missingMigration, migrations, {
+      validateEvidence(missingMigration, migrations, {
         allowPendingMigrations: true,
       }),
-    /missing: 0032_event_brand_asset_normalization\.sql/u,
+    /missing: 0032_decision_draft_preview_contract\.sql.*order mismatch: yes/u,
   );
 
-  assert.equal(lastImmutableMigrationName, migrations[1]);
+  assert.throws(
+    () =>
+      validateRemoteSchemaEvidence(remoteEvidence(), migrations, {
+        frozenMigrationNames: migrations.slice(0, 5),
+      }),
+    /applied migrations that this release has not frozen.*0037_public_event_site\.sql/u,
+  );
+  assert.throws(
+    () => validateRemoteSchemaEvidence(remoteEvidence(), migrations),
+    /requires the frozen migration list/u,
+  );
 
   const missingTrigger = remoteEvidence();
   missingTrigger[2].results = missingTrigger[2].results.filter(
     ({ name }) => name !== "events_retire_unreferenced_brand_assets",
   );
   assert.throws(
-    () => validateRemoteSchemaEvidence(missingTrigger, migrations),
+    () => validateEvidence(missingTrigger, migrations),
     /missing required trigger events_retire_unreferenced_brand_assets/u,
   );
 
@@ -451,7 +468,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
     ({ name }) => name !== "reviewer_ai_suggestions_import_requires_review",
   );
   assert.throws(
-    () => validateRemoteSchemaEvidence(missingReviewerTrigger, migrations),
+    () => validateEvidence(missingReviewerTrigger, migrations),
     /missing required trigger reviewer_ai_suggestions_import_requires_review/u,
   );
 
@@ -462,7 +479,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
         name !== "prevent_referenced_public_session_eligibility_change",
     );
   assert.throws(
-    () => validateRemoteSchemaEvidence(missingPublicSiteTrigger, migrations),
+    () => validateEvidence(missingPublicSiteTrigger, migrations),
     /missing required trigger prevent_referenced_public_session_eligibility_change/u,
   );
 
@@ -473,12 +490,12 @@ test("remote schema validation requires the exact migration ledger and deployed 
   ).sql =
     "CREATE TRIGGER prevent_referenced_public_session_eligibility_change BEFORE UPDATE ON sessions BEGIN SELECT 1; END";
   assert.throws(
-    () => validateRemoteSchemaEvidence(stalePublicSiteTrigger, migrations),
+    () => validateEvidence(stalePublicSiteTrigger, migrations),
     /public-session eligibility trigger has the wrong protection contract/u,
   );
 
   assert.deepEqual(
-    validateRemoteSchemaEvidence(
+    validateEvidence(
       remoteEvidence(relationshipGuardMigrations),
       relationshipGuardMigrations,
     ),
@@ -505,10 +522,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
     );
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(
-        missingRelationshipTrigger,
-        relationshipGuardMigrations,
-      ),
+      validateEvidence(missingRelationshipTrigger, relationshipGuardMigrations),
     /missing required trigger prevent_referenced_public_speaker_relationship_delete/u,
   );
 
@@ -521,15 +535,12 @@ test("remote schema validation requires the exact migration ledger and deployed 
     "CREATE TRIGGER prevent_referenced_public_speaker_relationship_visibility_change BEFORE UPDATE ON session_speakers BEGIN SELECT 1; END";
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(
-        staleRelationshipTrigger,
-        relationshipGuardMigrations,
-      ),
+      validateEvidence(staleRelationshipTrigger, relationshipGuardMigrations),
     /featured-speaker relationship visibility trigger has the wrong protection contract/u,
   );
 
   assert.deepEqual(
-    validateRemoteSchemaEvidence(
+    validateEvidence(
       remoteEvidence(programmeMembershipGuardMigrations),
       programmeMembershipGuardMigrations,
     ),
@@ -556,7 +567,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
     "CREATE TRIGGER prevent_referenced_public_session_eligibility_change BEFORE UPDATE OF status, visibility ON sessions WHEN NEW.status <> 'published' OR NEW.visibility <> 'public' AND EXISTS (SELECT 1 FROM event_public_site_references reference WHERE reference.kind = 'session' OR reference.kind = 'speaker' AND participation_status = 'confirmed' AND content_status = 'approved') OR EXISTS (SELECT 1 FROM event_session_recordings recording WHERE recording.published_at IS NOT NULL) BEGIN SELECT 1; END";
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(
+      validateEvidence(
         staleAlignedSessionTrigger,
         programmeMembershipGuardMigrations,
       ),
@@ -564,7 +575,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
   );
 
   assert.deepEqual(
-    validateRemoteSchemaEvidence(
+    validateEvidence(
       remoteEvidence(publicSpeakerConfirmationGuardMigrations),
       publicSpeakerConfirmationGuardMigrations,
     ),
@@ -592,7 +603,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
     "CREATE TRIGGER prevent_referenced_public_speaker_relationship_visibility_change BEFORE UPDATE OF visibility ON session_speakers WHEN OLD.visibility = 'public' AND NEW.visibility <> 'public' AND EXISTS (SELECT 1 FROM event_public_site_references reference WHERE reference.kind = 'speaker') AND session_id <> OLD.session_id BEGIN SELECT RAISE(ABORT, 'Remove this featured speaker from published event sites before hiding or removing their final public session relationship'); END";
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(
+      validateEvidence(
         staleConfirmedSpeakerTrigger,
         publicSpeakerConfirmationGuardMigrations,
       ),
@@ -600,7 +611,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
   );
 
   assert.deepEqual(
-    validateRemoteSchemaEvidence(
+    validateEvidence(
       remoteEvidence(speakerRelationshipIdentityGuardMigrations),
       speakerRelationshipIdentityGuardMigrations,
     ),
@@ -625,7 +636,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
   );
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(
+      validateEvidence(
         missingIdentityTrigger,
         speakerRelationshipIdentityGuardMigrations,
       ),
@@ -641,7 +652,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
     "CREATE TRIGGER session_speakers_identity_immutable BEFORE UPDATE OF visibility ON session_speakers BEGIN SELECT 1; END";
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(
+      validateEvidence(
         staleIdentityTrigger,
         speakerRelationshipIdentityGuardMigrations,
       ),
@@ -657,7 +668,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
     "CREATE TRIGGER session_speakers_identity_immutable BEFORE UPDATE OF event_id, session_id, person_id ON session_speakers WHEN NEW.event_id <> OLD.event_id OR NEW.session_id <> OLD.session_id OR NOT (NEW.person_id LIKE 'retained-participant-%' AND profile_status = 'archived' AND participant_retention_completed_at IS NULL AND EXISTS (SELECT 1 FROM event_public_site_references reference WHERE reference.kind = 'speaker')) BEGIN SELECT RAISE(ABORT, 'Session speaker relationship identity is immutable'); END";
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(
+      validateEvidence(
         invertedFeaturedIdentityTrigger,
         speakerRelationshipIdentityGuardMigrations,
       ),
@@ -673,7 +684,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
     "CREATE TRIGGER session_speakers_identity_immutable BEFORE UPDATE OF event_id, session_id, person_id ON session_speakers WHEN NEW.event_id <> OLD.event_id OR NEW.session_id <> OLD.session_id OR (NEW.person_id <> OLD.person_id AND NOT (NEW.person_id LIKE 'retained-participant-%' AND profile_status = 'archived' AND retained.last_operation_id = event.last_operation_id AND participant_retention_completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM event_public_site_references reference WHERE reference.kind = 'speaker' AND reference.record_id = OLD.person_id))) BEGIN SELECT RAISE(ABORT, 'Session speaker relationship identity is immutable'); END";
   assert.throws(
     () =>
-      validateRemoteSchemaEvidence(
+      validateEvidence(
         unscopedIdentityTrigger,
         speakerRelationshipIdentityGuardMigrations,
       ),
@@ -686,7 +697,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
       tableName === "event_session_recordings" && name === "published_at",
   ).type = "TEXT";
   assert.throws(
-    () => validateRemoteSchemaEvidence(invalidPublicSiteColumn, migrations),
+    () => validateEvidence(invalidPublicSiteColumn, migrations),
     /event_session_recordings\.published_at is missing or has the wrong contract/u,
   );
 
@@ -697,7 +708,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
         !(tableName === "event_session_recordings" && table === "sessions"),
     );
   assert.throws(
-    () => validateRemoteSchemaEvidence(missingPublicSiteForeignKey, migrations),
+    () => validateEvidence(missingPublicSiteForeignKey, migrations),
     /event_session_recordings is missing its required foreign key \(session_id, event_id\)/u,
   );
 
@@ -711,18 +722,14 @@ test("remote schema validation requires the exact migration ledger and deployed 
   splitComponent.id += 100;
   splitComponent.seq = 0;
   assert.throws(
-    () =>
-      validateRemoteSchemaEvidence(
-        splitCompositePublicSiteForeignKey,
-        migrations,
-      ),
+    () => validateEvidence(splitCompositePublicSiteForeignKey, migrations),
     /event_session_recordings is missing its required foreign key \(session_id, event_id\)/u,
   );
 
   const invalidManagedEmbedTheme = remoteEvidence();
   invalidManagedEmbedTheme[10].results[0].invalidCount = 1;
   assert.throws(
-    () => validateRemoteSchemaEvidence(invalidManagedEmbedTheme, migrations),
+    () => validateEvidence(invalidManagedEmbedTheme, migrations),
     /managed programme embeds retain a missing or invalid theme/u,
   );
 
@@ -736,7 +743,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
     pk: 0,
   });
   assert.throws(
-    () => validateRemoteSchemaEvidence(legacyReviewerRelation, migrations),
+    () => validateEvidence(legacyReviewerRelation, migrations),
     /retains redundant imported_review_id/u,
   );
 
@@ -746,7 +753,7 @@ test("remote schema validation requires the exact migration ledger and deployed 
   ).sql =
     "CREATE INDEX idx_reviewer_ai_operations_assignment_usage ON operation_jobs(event_id, json_extract(payload_json, '$.assignmentId'))";
   assert.throws(
-    () => validateRemoteSchemaEvidence(staleUsageIndex, migrations),
+    () => validateEvidence(staleUsageIndex, migrations),
     /assignment usage index does not cover the rolling window/u,
   );
 
@@ -755,14 +762,14 @@ test("remote schema validation requires the exact migration ledger and deployed 
     ({ name }) => name === "cleanup_attempts",
   ).notnull = 0;
   assert.throws(
-    () => validateRemoteSchemaEvidence(invalidCleanupColumn, migrations),
+    () => validateEvidence(invalidCleanupColumn, migrations),
     /cleanup_attempts is missing or has the wrong contract/u,
   );
 
   const foreignKeyFailure = remoteEvidence();
   foreignKeyFailure[7].results.push({ table: "events", rowid: 1 });
   assert.throws(
-    () => validateRemoteSchemaEvidence(foreignKeyFailure, migrations),
+    () => validateEvidence(foreignKeyFailure, migrations),
     /foreign_key_check returned violations/u,
   );
 });
@@ -776,14 +783,14 @@ test("remote schema validation verifies deployed session participation decision 
   const evidence = remoteEvidence(participationMigrations);
 
   assert.doesNotThrow(() =>
-    validateRemoteSchemaEvidence(evidence, participationMigrations),
+    validateEvidence(evidence, participationMigrations),
   );
 
   evidence[12].results = evidence[12].results.filter(
     ({ name }) => name !== "participation_revision",
   );
   assert.throws(
-    () => validateRemoteSchemaEvidence(evidence, participationMigrations),
+    () => validateEvidence(evidence, participationMigrations),
     /session_speakers\.participation_revision is missing or has the wrong contract/u,
   );
 });
@@ -902,17 +909,25 @@ test("repository release commands and workflows enforce the ordered gates", asyn
   );
   assert.equal(
     packageJson.scripts.deploy,
-    "npm run check && npm run deploy:preflight && npm run db:migrate:remote && npm run deploy:cutover && npm run deploy:smoke",
+    "node scripts/migration-manifest.mjs --release && npm run check && npm run deploy:preflight && npm run deploy:release && npm run deploy:smoke",
   );
   assert.match(
     packageJson.scripts["deploy:preflight"],
     /deploy:check.*deploy:state.*deploy:secrets.*deploy:ledger/u,
   );
-  assert.match(
-    packageJson.scripts["deploy:cutover"],
-    /deploy:schema.*deploy-production\.mjs/u,
+  assert.equal(
+    packageJson.scripts["deploy:release"],
+    "node scripts/deploy-production.mjs",
   );
-  assert.doesNotMatch(packageJson.scripts["deploy:cutover"], /npm run build/u);
+  // Remote migrations run only inside the maintenance-bracketed release.
+  for (const [name, command] of Object.entries(packageJson.scripts)) {
+    assert.doesNotMatch(
+      command,
+      /migrations apply\b.*--remote/u,
+      `${name} must not apply remote migrations outside the release`,
+    );
+  }
+  assert.equal(packageJson.scripts["deploy:cutover"], undefined);
   assert.equal(packageJson.engines.node, ">=24.11.0");
 
   const coreWorkflow = await readFile(
@@ -970,6 +985,7 @@ test("repository release commands and workflows enforce the ordered gates", asyn
     checkRunner,
     /if \(!quick\)[\s\S]*\["scripts\/run-evaluation-e2e\.mjs"\]/u,
   );
+  assert.match(checkRunner, /\["scripts\/check-module-boundaries\.mjs"\]/u);
 
   const quickPlaywrightConfig = await readFile(
     resolve(repositoryRoot, "playwright.quick.config.ts"),
@@ -1000,14 +1016,14 @@ test("repository release commands and workflows enforce the ordered gates", asyn
       typeof step.uses === "string" &&
       step.uses.startsWith("actions/setup-node@"),
   );
-  assert.match(releaseWorkflow, /run: npm run deploy/u);
+  assert.match(releaseWorkflow, /run: npm run deploy$/mu);
   assert.equal(releaseSetupNode?.with?.["node-version"], "24.11.0");
-  assert.doesNotMatch(releaseWorkflow, /npm run deploy:cutover/u);
+  assert.doesNotMatch(releaseWorkflow, /npm run deploy:/u);
 
   const deployProduction = await readFile(
     resolve(repositoryRoot, "scripts/deploy-production.mjs"),
     "utf8",
   );
-  assert.match(deployProduction, /SOURCE_REVISION:/u);
   assert.match(deployProduction, /readValidatedReleaseRevision/u);
+  assert.match(deployProduction, /readValidatedReleaseMigrations/u);
 });

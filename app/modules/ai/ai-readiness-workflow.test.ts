@@ -1376,7 +1376,11 @@ describe("provider usage normalisation", () => {
         index: 0,
         content_block: { type: "text", text: "Recorded answer" },
       },
-      { type: "message_delta", usage: { output_tokens: 25 } },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: { output_tokens: 25 },
+      },
       { type: "message_stop" },
     ];
     const provider = new AnthropicMessagesProvider(

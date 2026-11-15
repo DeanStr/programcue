@@ -23,10 +23,17 @@ import {
   EventRepositoryProvisioningService,
   eventRepositoryProvisioningFailureMessage,
 } from "~/modules/events/event-repository-provisioning.server";
-import { timezoneSchema } from "~/modules/events/event-schema";
+import {
+  dateFromEpoch,
+  endOfDayEpoch,
+  nextYearDate,
+  startOfDayEpoch,
+  timezoneSchema,
+} from "~/modules/events/event-schema";
 import { CANONICAL_EVENT_FILE_POLICY_JSON } from "~/modules/files/file-policy";
 import { apiRequestHash } from "~/platform/api/api.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { assertNotEvaluationCredentialActor } from "~/platform/evaluation/evaluation-outbound-policy.server";
 
 const EVENT_CREATION_LEASE_SECONDS = 15 * 60;
 const senderProfileIdSchema = z
@@ -224,24 +231,6 @@ function parseStoredOperationResult(value: string) {
   );
 }
 
-function startEpoch(date: string) {
-  return Math.floor(Date.parse(`${date}T00:00:00Z`) / 1_000);
-}
-
-function endEpoch(date: string) {
-  return Math.floor(Date.parse(`${date}T23:59:59Z`) / 1_000);
-}
-
-function isoDate(epoch: number) {
-  return new Date(epoch * 1_000).toISOString().slice(0, 10);
-}
-
-function nextYear(value: string) {
-  const parsed = new Date(`${value}T12:00:00Z`);
-  parsed.setUTCFullYear(parsed.getUTCFullYear() + 1);
-  return parsed.toISOString().slice(0, 10);
-}
-
 export class EventCreationService {
   private readonly provisioning;
 
@@ -315,8 +304,8 @@ export class EventCreationService {
     return {
       creationIntentId: crypto.randomUUID(),
       timezone: source.timezone,
-      startDate: nextYear(isoDate(source.startsAt)),
-      endDate: nextYear(isoDate(source.endsAt)),
+      startDate: nextYearDate(dateFromEpoch(source.startsAt)),
+      endDate: nextYearDate(dateFromEpoch(source.endsAt)),
       airtableTableName: AIRTABLE_ROOMS_TABLE,
       emailProvider,
       emailProviderIssue,
@@ -666,6 +655,9 @@ export class EventCreationService {
   ): Promise<EventCreationResult> {
     await this.assertOrganisationAuthority(viewer);
     const input = eventCreationInputSchema.parse(rawInput);
+    // Repository credentials outlive the shared-code evaluation session.
+    if (input.repositoryProvider === "airtable")
+      assertNotEvaluationCredentialActor(viewer);
     const airtableConnection =
       input.repositoryProvider === "airtable"
         ? airtableConnectionInputSchema.parse({
@@ -752,8 +744,8 @@ export class EventCreationService {
             input.name,
             input.slug,
             input.timezone,
-            startEpoch(input.startDate),
-            endEpoch(input.endDate),
+            startOfDayEpoch(input.startDate),
+            endOfDayEpoch(input.endDate),
             DEFAULT_EVENT_BRAND_ACCENT,
             DEFAULT_EVENT_BRAND_ACCENT,
             INITIAL_EVENT_SESSION_FORMATS_JSON,
@@ -786,8 +778,8 @@ export class EventCreationService {
             input.name,
             input.slug,
             input.timezone,
-            startEpoch(input.startDate),
-            endEpoch(input.endDate),
+            startOfDayEpoch(input.startDate),
+            endOfDayEpoch(input.endDate),
             DEFAULT_EVENT_BRAND_ACCENT,
             DEFAULT_EVENT_BRAND_ACCENT,
             INITIAL_EVENT_SESSION_FORMATS_JSON,

@@ -2,6 +2,7 @@ import { type ActionFunctionArgs, data } from "react-router";
 
 import { ensureDemoEvaluationData } from "~/modules/evaluations/demo.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { sha256Hex } from "~/platform/security/sha256";
 
 const CONFIRMATION = "seed-ai-review-evidence-browser-fixture";
 const EVENT_ID = "evt-foe-2025";
@@ -20,16 +21,6 @@ function requireE2eFixtureRuntime(env: CloudflareEnvironment) {
   ) {
     throw new Response("Not found", { status: 404 });
   }
-}
-
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 export function loader() {
@@ -102,8 +93,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
       source.scorecardVersion,
       source.roundRevision,
       source.submissionRevisionId,
-      await sha256(source.submittedSnapshotJson),
-      await sha256("E2E presentation fixture: no provider call"),
+      await sha256Hex(source.submittedSnapshotJson),
+      await sha256Hex("E2E presentation fixture: no provider call"),
     )
     .run();
 

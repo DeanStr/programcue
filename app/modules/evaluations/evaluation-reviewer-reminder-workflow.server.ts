@@ -3,22 +3,34 @@ import { namedRecipient } from "~/modules/communications/manual-recipients";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { EvaluationStateError } from "./evaluation-errors";
 import { reviewerReminderSchema } from "./evaluation-plan-workflow-support.server";
-import { EvaluationServiceFoundation } from "./evaluation-service-foundation.server";
+import {
+  assertEvaluationAccessAdministrator,
+  assertViewerEvent,
+  type EvaluationContext,
+  readAuthoritative,
+} from "./evaluation-service-foundation.server";
 import { reviewableSubmissionSql } from "./evaluation-submission-review-eligibility.server";
 
-export class EvaluationReviewerReminderWorkflow extends EvaluationServiceFoundation {
-  async prepareReviewerReminder(viewer: Viewer, input: unknown) {
-    return this.readAuthoritative(viewer, () =>
-      this.prepareReviewerReminderD1(viewer, input),
-    );
-  }
+export async function prepareReviewerReminder(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  return readAuthoritative(context, viewer, () =>
+    prepareReviewerReminderD1(context, viewer, input),
+  );
+}
 
-  protected async prepareReviewerReminderD1(viewer: Viewer, input: unknown) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationAccessAdministrator(viewer);
-    const parsed = reviewerReminderSchema.parse(input);
-    const template = await this.env.DB.prepare(
-      `SELECT version.id
+async function prepareReviewerReminderD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationAccessAdministrator(viewer);
+  const parsed = reviewerReminderSchema.parse(input);
+  const template = await context.env.DB.prepare(
+    `SELECT version.id
          FROM communication_template_versions version
          JOIN communication_templates template
            ON template.id = version.template_id
@@ -29,20 +41,17 @@ export class EvaluationReviewerReminderWorkflow extends EvaluationServiceFoundat
           AND version.status = 'published' AND version.channel = 'email'
           AND version.category = 'ad_hoc'
           AND template.status = 'active' AND template.category = 'ad_hoc'`,
-    )
-      .bind(viewer.organisationId, parsed.templateVersionId, viewer.eventId)
-      .first<{ id: string }>();
-    if (!template) {
-      throw new EvaluationStateError(
-        "Choose a published ad hoc email template from this event.",
-      );
-    }
+  )
+    .bind(viewer.organisationId, parsed.templateVersionId, viewer.eventId)
+    .first<{ id: string }>();
+  if (!template) {
+    throw new EvaluationStateError(
+      "Choose a published ad hoc email template from this event.",
+    );
+  }
 
-    const reviewerPlaceholders = parsed.reviewerPersonIds
-      .map(() => "?")
-      .join(", ");
-    const reviewers = await this.env.DB.prepare(
-      `SELECT person.id AS personId, person.email, person.display_name AS name
+  const reviewers = await context.env.DB.prepare(
+    `SELECT person.id AS personId, person.email, person.display_name AS name
          FROM evaluation_round_reviewers pool
          JOIN evaluation_rounds round
            ON round.id = pool.round_id AND round.event_id = pool.event_id
@@ -52,7 +61,7 @@ export class EvaluationReviewerReminderWorkflow extends EvaluationServiceFoundat
          JOIN events event
            ON event.id = pool.event_id AND event.organisation_id = ?
         WHERE pool.event_id = ? AND pool.round_id = ?
-          AND pool.person_id IN (${reviewerPlaceholders})
+          AND pool.person_id IN (SELECT value FROM json_each(?))
           AND plan.status = 'active' AND round.status = 'active'
           AND (round.opens_at IS NULL OR round.opens_at <= unixepoch())
           AND (round.closes_at IS NULL OR round.closes_at > unixepoch())
@@ -87,28 +96,27 @@ export class EvaluationReviewerReminderWorkflow extends EvaluationServiceFoundat
                )
           )
         ORDER BY person.id`,
+  )
+    .bind(
+      viewer.organisationId,
+      viewer.eventId,
+      parsed.roundId,
+      JSON.stringify(parsed.reviewerPersonIds),
     )
-      .bind(
-        viewer.organisationId,
-        viewer.eventId,
-        parsed.roundId,
-        ...parsed.reviewerPersonIds,
-      )
-      .all<{ personId: string; email: string; name: string }>();
-    if (reviewers.results.length !== parsed.reviewerPersonIds.length) {
-      throw new EvaluationStateError(
-        "Every selected reviewer must be an accepted member of this round's pool with unfinished work in the currently open round.",
-      );
-    }
-
-    return new CommunicationService(this.env).createDraft(viewer, {
-      templateVersionId: parsed.templateVersionId,
-      audienceType: "manual",
-      manualRecipients: reviewers.results
-        .map((reviewer) => namedRecipient(reviewer.name, reviewer.email))
-        .join("\n"),
-      kind: "transactional",
-      scheduledAt: null,
-    });
+    .all<{ personId: string; email: string; name: string }>();
+  if (reviewers.results.length !== parsed.reviewerPersonIds.length) {
+    throw new EvaluationStateError(
+      "Every selected reviewer must be an accepted member of this round's pool with unfinished work in the currently open round.",
+    );
   }
+
+  return new CommunicationService(context.env).createDraft(viewer, {
+    templateVersionId: parsed.templateVersionId,
+    audienceType: "manual",
+    manualRecipients: reviewers.results
+      .map((reviewer) => namedRecipient(reviewer.name, reviewer.email))
+      .join("\n"),
+    kind: "transactional",
+    scheduledAt: null,
+  });
 }

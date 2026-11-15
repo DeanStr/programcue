@@ -4,17 +4,17 @@ import {
   decryptCalendarCredentials,
   encryptCalendarCredentials,
 } from "~/modules/calendars/calendar-providers.server";
-import {
-  activeIntegrationCredentialKeyId,
-  decryptIntegrationCredentials,
-  encryptIntegrationCredentials,
-} from "~/modules/integrations/integration-credentials.server";
 import { apiRequestHash } from "~/platform/api/api.server";
 import {
   activeWebhookCredentialKeyId,
   decryptWebhookSecret,
   encryptWebhookSecret,
 } from "~/platform/operations/webhook-crypto.server";
+import {
+  activeIntegrationCredentialKeyId,
+  decryptIntegrationCredentials,
+  encryptIntegrationCredentials,
+} from "~/platform/security/integration-credentials.server";
 
 const REWRAP_BATCH_SIZE = 100;
 

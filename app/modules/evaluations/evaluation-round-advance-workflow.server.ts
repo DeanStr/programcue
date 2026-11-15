@@ -3,82 +3,93 @@ import { EvaluationRevisionConflictError } from "./evaluation-errors";
 import { roundAdvancementSchema } from "./evaluation-schema";
 import {
   advancementCommandResultSchema,
+  assertEvaluationManager,
+  assertViewerEvent,
+  commandClaimStatements,
   type EvaluationAdminActor,
   type EvaluationAdvancementExecutionResult,
   type EvaluationAdvancementResult,
   type EvaluationApiCommand,
-  EvaluationServiceFoundation,
+  type EvaluationContext,
   evaluationAuditActor,
+  evaluationCommandGuard,
+  prepareApiCommand,
+  projectCommand,
+  readApiCommand,
+  recoverApiCommand,
+  resolveEvaluatorTarget,
 } from "./evaluation-service-foundation.server";
 import { reviewableSubmissionSql } from "./evaluation-submission-review-eligibility.server";
 
-export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation {
-  async advanceRound(
-    viewer: EvaluationAdminActor,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ): Promise<EvaluationAdvancementExecutionResult> {
-    return this.projectCommand(
-      viewer,
-      "evaluation.advance",
-      input,
-      command,
-      () => this.advanceRoundD1(viewer, input, command),
-    );
-  }
+export async function advanceRound(
+  context: EvaluationContext,
+  viewer: EvaluationAdminActor,
+  input: unknown,
+  command?: EvaluationApiCommand,
+): Promise<EvaluationAdvancementExecutionResult> {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.advance",
+    input,
+    command,
+    () => advanceRoundD1(context, viewer, input, command),
+  );
+}
 
-  protected async advanceRoundD1(
-    viewer: EvaluationAdminActor,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ): Promise<EvaluationAdvancementExecutionResult> {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const auditActor = evaluationAuditActor(viewer);
-    const commandState = await this.prepareApiCommand(
-      viewer,
-      "evaluation.advance",
-      command,
-      advancementCommandResultSchema,
-    );
-    if (commandState.replay) return commandState.replay;
-    const commandGuard = this.commandGuard(commandState.prepared);
-    const parsed = roundAdvancementSchema.parse(input);
-    const evaluatorPersonIds = await this.resolveEvaluatorTarget(
-      viewer,
-      parsed.toRoundId,
-      parsed.teamId,
-      parsed.evaluatorPersonIds,
-    );
-    const submissionPlaceholders = parsed.submissionIds
-      .map(() => "?")
-      .join(",");
-    const evaluatorPlaceholders = evaluatorPersonIds.map(() => "?").join(",");
-    const operationId = crypto.randomUUID();
-    const auditEventId = crypto.randomUUID();
-    const result: EvaluationAdvancementResult = {
-      advancedSubmissionCount: parsed.submissionIds.length,
-      assignmentCount: parsed.submissionIds.length * evaluatorPersonIds.length,
-    };
-    const webhookService = new WebhookService(this.env);
-    const preparedWebhook = await webhookService.prepareEventForAudit(
-      viewer,
-      {
-        eventType: "round.advanced",
-        entityType: "evaluation_round",
-        entityId: parsed.toRoundId,
-        idempotencyKey: `round.advanced:${parsed.toRoundId}:${parsed.toRoundRevision + 1}`,
-        correlationId: operationId,
-        data: {
-          fromRoundId: parsed.fromRoundId,
-          toRoundId: parsed.toRoundId,
-          advancedSubmissionCount: result.advancedSubmissionCount,
-          assignmentCount: result.assignmentCount,
-        },
+async function advanceRoundD1(
+  context: EvaluationContext,
+  viewer: EvaluationAdminActor,
+  input: unknown,
+  command?: EvaluationApiCommand,
+): Promise<EvaluationAdvancementExecutionResult> {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const auditActor = evaluationAuditActor(viewer);
+  const commandState = await prepareApiCommand(
+    context,
+    viewer,
+    "evaluation.advance",
+    command,
+    advancementCommandResultSchema,
+  );
+  if (commandState.replay) return commandState.replay;
+  const commandGuard = evaluationCommandGuard(commandState.prepared);
+  const parsed = roundAdvancementSchema.parse(input);
+  const evaluatorPersonIds = await resolveEvaluatorTarget(
+    context,
+    viewer,
+    parsed.toRoundId,
+    parsed.teamId,
+    parsed.evaluatorPersonIds,
+  );
+  const submissionIdsJson = JSON.stringify(parsed.submissionIds);
+  const evaluatorPersonIdsJson = JSON.stringify(evaluatorPersonIds);
+  const operationId = crypto.randomUUID();
+  const auditEventId = crypto.randomUUID();
+  const result: EvaluationAdvancementResult = {
+    advancedSubmissionCount: parsed.submissionIds.length,
+    assignmentCount: parsed.submissionIds.length * evaluatorPersonIds.length,
+  };
+  const webhookService = new WebhookService(context.env);
+  const preparedWebhook = await webhookService.prepareEventForAudit(
+    viewer,
+    {
+      eventType: "round.advanced",
+      entityType: "evaluation_round",
+      entityId: parsed.toRoundId,
+      idempotencyKey: `round.advanced:${parsed.toRoundId}:${parsed.toRoundRevision + 1}`,
+      correlationId: operationId,
+      data: {
+        fromRoundId: parsed.fromRoundId,
+        toRoundId: parsed.toRoundId,
+        advancedSubmissionCount: result.advancedSubmissionCount,
+        assignmentCount: result.assignmentCount,
       },
-      auditEventId,
-    );
-    const eligibilitySql = `
+    },
+    auditEventId,
+  );
+  const eligibilitySql = `
       EXISTS (
         SELECT 1
           FROM evaluation_rounds source_round
@@ -131,7 +142,7 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
             ON submission.id = eligible.submission_id
            AND submission.event_id = eligible.event_id
          WHERE eligible.event_id = ? AND eligible.round_id = ?
-           AND eligible.submission_id IN (${submissionPlaceholders})
+           AND eligible.submission_id IN (SELECT value FROM json_each(?))
            AND ${reviewableSubmissionSql("submission", "review")}
       ) = ?
       AND (
@@ -139,7 +150,7 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
          WHERE m.event_id = ? AND m.accepted_at IS NOT NULL
            AND m.revoked_at IS NULL
            AND m.role IN ('evaluator','committee_chair')
-           AND m.person_id IN (${evaluatorPlaceholders})
+           AND m.person_id IN (SELECT value FROM json_each(?))
       ) = ?
       AND (
         SELECT COUNT(DISTINCT pool.person_id)
@@ -149,24 +160,24 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
            AND pool_event.organisation_id = ?
          WHERE pool.event_id = ?
            AND pool.round_id = ?
-           AND pool.person_id IN (${evaluatorPlaceholders})
+           AND pool.person_id IN (SELECT value FROM json_each(?))
       ) = ?
       AND NOT EXISTS (
         SELECT 1 FROM evaluator_assignments recused
          WHERE recused.event_id = ?
-           AND recused.submission_id IN (${submissionPlaceholders})
-           AND recused.evaluator_person_id IN (${evaluatorPlaceholders})
+           AND recused.submission_id IN (SELECT value FROM json_each(?))
+           AND recused.evaluator_person_id IN (SELECT value FROM json_each(?))
            AND recused.status = 'recused'
       )
       AND NOT EXISTS (
         SELECT 1 FROM submissions own_submission
          WHERE own_submission.event_id = ?
-           AND own_submission.id IN (${submissionPlaceholders})
+           AND own_submission.id IN (SELECT value FROM json_each(?))
            AND (
-             own_submission.submitter_person_id IN (${evaluatorPlaceholders})
+             own_submission.submitter_person_id IN (SELECT value FROM json_each(?))
              OR EXISTS (
                SELECT 1 FROM people evaluator
-                WHERE evaluator.id IN (${evaluatorPlaceholders})
+                WHERE evaluator.id IN (SELECT value FROM json_each(?))
                   AND trim(evaluator.email) <> ''
                   AND evaluator.email = own_submission.submitter_email COLLATE NOCASE
              )
@@ -175,12 +186,12 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
       AND NOT EXISTS (
         SELECT 1 FROM submission_speakers own_speaker
          WHERE own_speaker.event_id = ?
-           AND own_speaker.submission_id IN (${submissionPlaceholders})
+           AND own_speaker.submission_id IN (SELECT value FROM json_each(?))
            AND (
-             own_speaker.person_id IN (${evaluatorPlaceholders})
+             own_speaker.person_id IN (SELECT value FROM json_each(?))
              OR EXISTS (
                SELECT 1 FROM people evaluator
-                WHERE evaluator.id IN (${evaluatorPlaceholders})
+                WHERE evaluator.id IN (SELECT value FROM json_each(?))
                   AND trim(evaluator.email) <> ''
                   AND evaluator.email = own_speaker.email COLLATE NOCASE
              )
@@ -201,7 +212,7 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
            AND team_membership.role IN ('evaluator','committee_chair')
          WHERE tm.event_id = ? AND tm.team_id = ? AND tm.removed_at IS NULL
            AND t.status = 'active'
-           AND tm.person_id IN (${evaluatorPlaceholders})
+           AND tm.person_id IN (SELECT value FROM json_each(?))
       ) = ?
       AND (
         SELECT COUNT(DISTINCT tm.person_id)
@@ -224,73 +235,74 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
           : ""
       }
     `;
-    const eligibilityBindings: unknown[] = [
-      parsed.fromRoundId,
-      viewer.eventId,
-      parsed.fromRoundRevision,
-      parsed.toRoundId,
-      parsed.toRoundRevision,
-      viewer.eventId,
-      parsed.fromRoundId,
-      viewer.eventId,
-      parsed.toRoundId,
-      viewer.eventId,
-      parsed.fromRoundId,
-      ...parsed.submissionIds,
-      parsed.submissionIds.length,
-      viewer.eventId,
-      ...evaluatorPersonIds,
-      evaluatorPersonIds.length,
-      viewer.organisationId,
-      viewer.eventId,
-      parsed.toRoundId,
-      ...evaluatorPersonIds,
-      evaluatorPersonIds.length,
-      viewer.eventId,
-      ...parsed.submissionIds,
-      ...evaluatorPersonIds,
-      viewer.eventId,
-      ...parsed.submissionIds,
-      ...evaluatorPersonIds,
-      ...evaluatorPersonIds,
-      viewer.eventId,
-      ...parsed.submissionIds,
-      ...evaluatorPersonIds,
-      ...evaluatorPersonIds,
-      ...(parsed.teamId
-        ? [
-            viewer.eventId,
-            parsed.teamId,
-            ...evaluatorPersonIds,
-            evaluatorPersonIds.length,
-            parsed.toRoundId,
-            viewer.eventId,
-            parsed.teamId,
-            evaluatorPersonIds.length,
-          ]
-        : []),
-    ];
-    const commandStatements = this.commandClaimStatements(
-      commandState.prepared,
-    );
-    const domainStatementIndex = commandStatements.length;
-    const statements: D1PreparedStatement[] = [
-      ...commandStatements,
-      this.env.DB.prepare(
-        `
+  const eligibilityBindings: unknown[] = [
+    parsed.fromRoundId,
+    viewer.eventId,
+    parsed.fromRoundRevision,
+    parsed.toRoundId,
+    parsed.toRoundRevision,
+    viewer.eventId,
+    parsed.fromRoundId,
+    viewer.eventId,
+    parsed.toRoundId,
+    viewer.eventId,
+    parsed.fromRoundId,
+    submissionIdsJson,
+    parsed.submissionIds.length,
+    viewer.eventId,
+    evaluatorPersonIdsJson,
+    evaluatorPersonIds.length,
+    viewer.organisationId,
+    viewer.eventId,
+    parsed.toRoundId,
+    evaluatorPersonIdsJson,
+    evaluatorPersonIds.length,
+    viewer.eventId,
+    submissionIdsJson,
+    evaluatorPersonIdsJson,
+    viewer.eventId,
+    submissionIdsJson,
+    evaluatorPersonIdsJson,
+    evaluatorPersonIdsJson,
+    viewer.eventId,
+    submissionIdsJson,
+    evaluatorPersonIdsJson,
+    evaluatorPersonIdsJson,
+    ...(parsed.teamId
+      ? [
+          viewer.eventId,
+          parsed.teamId,
+          evaluatorPersonIdsJson,
+          evaluatorPersonIds.length,
+          parsed.toRoundId,
+          viewer.eventId,
+          parsed.teamId,
+          evaluatorPersonIds.length,
+        ]
+      : []),
+  ];
+  const commandStatements = commandClaimStatements(
+    context,
+    commandState.prepared,
+  );
+  const domainStatementIndex = commandStatements.length;
+  const statements: D1PreparedStatement[] = [
+    ...commandStatements,
+    context.env.DB.prepare(
+      `
         UPDATE events SET last_operation_id = ?, updated_at = unixepoch()
          WHERE id = ? AND organisation_id = ? AND ${eligibilitySql}
            ${commandGuard.sql}
       `,
-      ).bind(
-        operationId,
-        viewer.eventId,
-        viewer.organisationId,
-        ...eligibilityBindings,
-        ...commandGuard.bindings,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      operationId,
+      viewer.eventId,
+      viewer.organisationId,
+      ...eligibilityBindings,
+      ...commandGuard.bindings,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE evaluation_rounds SET status = 'closed',
                revision = revision + 1, updated_at = unixepoch()
          WHERE id = ? AND event_id = ? AND revision = ? AND status = 'active'
@@ -299,16 +311,16 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        parsed.fromRoundId,
-        viewer.eventId,
-        parsed.fromRoundRevision,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      parsed.fromRoundId,
+      viewer.eventId,
+      parsed.fromRoundRevision,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE evaluation_rounds SET status = 'active',
                revision = revision + 1, updated_at = unixepoch()
          WHERE id = ? AND event_id = ? AND revision = ? AND status = 'draft'
@@ -317,16 +329,16 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        parsed.toRoundId,
-        viewer.eventId,
-        parsed.toRoundRevision,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      parsed.toRoundId,
+      viewer.eventId,
+      parsed.toRoundRevision,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE reviews SET status = 'locked', locked_at = unixepoch(),
                updated_at = unixepoch()
          WHERE event_id = ? AND status = 'submitted'
@@ -339,16 +351,16 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        viewer.eventId,
-        viewer.eventId,
-        parsed.fromRoundId,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      viewer.eventId,
+      viewer.eventId,
+      parsed.fromRoundId,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE submissions SET status = 'decision_ready',
                revision = revision + 1, updated_at = unixepoch()
          WHERE event_id = ? AND status IN ('assigned','in_review')
@@ -361,20 +373,20 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        viewer.eventId,
-        viewer.eventId,
-        parsed.fromRoundId,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-    ];
-    for (const submissionId of parsed.submissionIds) {
-      for (const evaluatorPersonId of evaluatorPersonIds) {
-        statements.push(
-          this.env.DB.prepare(
-            `
+    ).bind(
+      viewer.eventId,
+      viewer.eventId,
+      parsed.fromRoundId,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+  ];
+  for (const submissionId of parsed.submissionIds) {
+    for (const evaluatorPersonId of evaluatorPersonIds) {
+      statements.push(
+        context.env.DB.prepare(
+          `
             INSERT INTO evaluator_assignments (
               id, event_id, round_id, submission_id, evaluator_person_id,
               team_id, status, revision, last_operation_id, assigned_at
@@ -420,38 +432,38 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
                   )
              )
           `,
-          ).bind(
-            crypto.randomUUID(),
-            viewer.eventId,
-            parsed.toRoundId,
-            submissionId,
-            evaluatorPersonId,
-            parsed.teamId,
-            operationId,
-            viewer.eventId,
-            viewer.organisationId,
-            operationId,
-            viewer.eventId,
-            submissionId,
-            evaluatorPersonId,
-            viewer.eventId,
-            submissionId,
-            evaluatorPersonId,
-            evaluatorPersonId,
-            viewer.eventId,
-            submissionId,
-            evaluatorPersonId,
-            evaluatorPersonId,
-          ),
-        );
-      }
+        ).bind(
+          crypto.randomUUID(),
+          viewer.eventId,
+          parsed.toRoundId,
+          submissionId,
+          evaluatorPersonId,
+          parsed.teamId,
+          operationId,
+          viewer.eventId,
+          viewer.organisationId,
+          operationId,
+          viewer.eventId,
+          submissionId,
+          evaluatorPersonId,
+          viewer.eventId,
+          submissionId,
+          evaluatorPersonId,
+          evaluatorPersonId,
+          viewer.eventId,
+          submissionId,
+          evaluatorPersonId,
+          evaluatorPersonId,
+        ),
+      );
     }
-    statements.push(
-      this.env.DB.prepare(
-        `
+  }
+  statements.push(
+    context.env.DB.prepare(
+      `
         UPDATE submissions SET status = 'assigned',
                revision = revision + 1, updated_at = unixepoch()
-         WHERE event_id = ? AND id IN (${submissionPlaceholders})
+         WHERE event_id = ? AND id IN (SELECT value FROM json_each(?))
            AND status = 'decision_ready'
            AND (
              SELECT COUNT(*) FROM evaluator_assignments next_assignment
@@ -465,18 +477,18 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        viewer.eventId,
-        ...parsed.submissionIds,
-        parsed.toRoundId,
-        operationId,
-        evaluatorPersonIds.length,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      viewer.eventId,
+      submissionIdsJson,
+      parsed.toRoundId,
+      operationId,
+      evaluatorPersonIds.length,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, actor_id, action,
           entity_type, entity_id, metadata_json, created_at
@@ -494,33 +506,33 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
                 AND committed_assignment.last_operation_id = ?
            ) = ?
       `,
-      ).bind(
-        auditEventId,
-        auditActor.actorKind,
-        auditActor.origin,
-        viewer.organisationId,
-        viewer.eventId,
-        auditActor.personId,
-        auditActor.actorId,
-        parsed.toRoundId,
-        JSON.stringify({
-          fromRoundId: parsed.fromRoundId,
-          submissionIds: parsed.submissionIds,
-          evaluatorPersonIds,
-          teamId: parsed.teamId,
-        }),
-        parsed.toRoundId,
-        viewer.eventId,
-        viewer.eventId,
-        parsed.toRoundId,
-        operationId,
-        result.assignmentCount,
-      ),
-    );
-    if (commandState.prepared) {
-      statements.push(
-        this.env.DB.prepare(
-          `
+    ).bind(
+      auditEventId,
+      auditActor.actorKind,
+      auditActor.origin,
+      viewer.organisationId,
+      viewer.eventId,
+      auditActor.personId,
+      auditActor.actorId,
+      parsed.toRoundId,
+      JSON.stringify({
+        fromRoundId: parsed.fromRoundId,
+        submissionIds: parsed.submissionIds,
+        evaluatorPersonIds,
+        teamId: parsed.teamId,
+      }),
+      parsed.toRoundId,
+      viewer.eventId,
+      viewer.eventId,
+      parsed.toRoundId,
+      operationId,
+      result.assignmentCount,
+    ),
+  );
+  if (commandState.prepared) {
+    statements.push(
+      context.env.DB.prepare(
+        `
           UPDATE idempotency_records
              SET status = 'completed', response_status = 200,
                  response_json = json_object(
@@ -546,49 +558,48 @@ export class EvaluationRoundAdvanceWorkflow extends EvaluationServiceFoundation 
                   AND committed_assignment.last_operation_id = ?
              ) = ?
         `,
-        ).bind(
-          result.advancedSubmissionCount,
-          result.assignmentCount,
-          parsed.toRoundId,
-          commandState.prepared.recordId,
-          viewer.organisationId,
-          viewer.eventId,
-          commandState.prepared.actor.actorId,
-          commandState.prepared.input.idempotencyKey,
-          commandState.prepared.input.requestHash,
-          parsed.toRoundId,
-          parsed.toRoundId,
-          operationId,
-          result.assignmentCount,
-        ),
-      );
-    }
-    statements.push(...preparedWebhook.statements);
-    const results = await this.env.DB.batch(statements);
-    const claimed = results[domainStatementIndex];
-    const insertCount = parsed.submissionIds.length * evaluatorPersonIds.length;
-    const auditIndex = domainStatementIndex + insertCount + 6;
-    if (
-      (claimed.meta.changes ?? 0) !== 1 ||
-      (results[auditIndex]?.meta.changes ?? 0) !== 1
-    ) {
-      const replay = await this.recoverApiCommand(commandState.prepared);
-      if (replay) return replay;
-      throw new EvaluationRevisionConflictError(
-        "Round advancement could not be committed. Complete all current assignments and refresh the plan before trying again.",
-      );
-    }
-    const webhookDeliveries =
-      await webhookService.dispatchPreparedEvent(preparedWebhook);
-    if (commandState.prepared) {
-      const replay = await this.readApiCommand(commandState.prepared);
-      if (!replay) {
-        throw new Error(
-          "The evaluation advancement command did not commit an idempotency result.",
-        );
-      }
-      return replay;
-    }
-    return { ...result, webhookDeliveries };
+      ).bind(
+        result.advancedSubmissionCount,
+        result.assignmentCount,
+        parsed.toRoundId,
+        commandState.prepared.recordId,
+        viewer.organisationId,
+        viewer.eventId,
+        commandState.prepared.actor.actorId,
+        commandState.prepared.input.idempotencyKey,
+        commandState.prepared.input.requestHash,
+        parsed.toRoundId,
+        parsed.toRoundId,
+        operationId,
+        result.assignmentCount,
+      ),
+    );
   }
+  statements.push(...preparedWebhook.statements);
+  const results = await context.env.DB.batch(statements);
+  const claimed = results[domainStatementIndex];
+  const insertCount = parsed.submissionIds.length * evaluatorPersonIds.length;
+  const auditIndex = domainStatementIndex + insertCount + 6;
+  if (
+    (claimed.meta.changes ?? 0) !== 1 ||
+    (results[auditIndex]?.meta.changes ?? 0) !== 1
+  ) {
+    const replay = await recoverApiCommand(context, commandState.prepared);
+    if (replay) return replay;
+    throw new EvaluationRevisionConflictError(
+      "Round advancement could not be committed. Complete all current assignments and refresh the plan before trying again.",
+    );
+  }
+  const webhookDeliveries =
+    await webhookService.dispatchPreparedEvent(preparedWebhook);
+  if (commandState.prepared) {
+    const replay = await readApiCommand(context, commandState.prepared);
+    if (!replay) {
+      throw new Error(
+        "The evaluation advancement command did not commit an idempotency result.",
+      );
+    }
+    return replay;
+  }
+  return { ...result, webhookDeliveries };
 }

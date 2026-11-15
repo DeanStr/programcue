@@ -9,35 +9,41 @@ import {
   EvaluationStateError,
 } from "./evaluation-errors";
 import { conflictDeclarationSchema } from "./evaluation-schema";
-import { EvaluationServiceFoundation } from "./evaluation-service-foundation.server";
+import {
+  assertViewerEvent,
+  type EvaluationContext,
+  projectCommand,
+} from "./evaluation-service-foundation.server";
 import { reviewableSubmissionSql } from "./evaluation-submission-review-eligibility.server";
 
 type ReviewerActionOrigin = Extract<AuditOrigin, "participant_ui" | "api">;
 
-export class EvaluationConflictDeclarationWorkflow extends EvaluationServiceFoundation {
-  async declareConflict(
-    viewer: Viewer,
-    input: unknown,
-    origin: ReviewerActionOrigin,
-  ) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.conflict.declare",
-      input,
-      undefined,
-      () => this.declareConflictD1(viewer, input, origin),
-    );
-  }
+export async function declareConflict(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ReviewerActionOrigin,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.conflict.declare",
+    input,
+    undefined,
+    () => declareConflictD1(context, viewer, input, origin),
+  );
+}
 
-  protected async declareConflictD1(
-    viewer: Viewer,
-    input: unknown,
-    origin: ReviewerActionOrigin,
-  ) {
-    await this.assertViewerEvent(viewer);
-    const parsed = conflictDeclarationSchema.parse(input);
-    const assignment = await this.env.DB.prepare(
-      `SELECT assignment.id, assignment.revision, assignment.round_id AS roundId,
+async function declareConflictD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ReviewerActionOrigin,
+) {
+  await assertViewerEvent(context, viewer);
+  const parsed = conflictDeclarationSchema.parse(input);
+  const assignment = await context.env.DB.prepare(
+    `SELECT assignment.id, assignment.revision, assignment.round_id AS roundId,
               assignment.submission_id AS submissionId,
               assignment.session_id AS sessionId,
               existing_conflict.id AS conflictId
@@ -78,38 +84,38 @@ export class EvaluationConflictDeclarationWorkflow extends EvaluationServiceFoun
             OR (assignment.session_id IS NOT NULL
                 AND session.status NOT IN ('cancelled','archived'))
           )`,
+  )
+    .bind(
+      viewer.organisationId,
+      parsed.assignmentId,
+      viewer.eventId,
+      viewer.personId,
     )
-      .bind(
-        viewer.organisationId,
-        parsed.assignmentId,
-        viewer.eventId,
-        viewer.personId,
-      )
-      .first<{
-        id: string;
-        revision: number;
-        roundId: string;
-        submissionId: string | null;
-        sessionId: string | null;
-        conflictId: string | null;
-      }>();
-    if (!assignment)
-      throw new EvaluationStateError(
-        "Assignment not found or cannot be recused.",
-      );
-    const operationId = crypto.randomUUID();
-    const conflictTargetColumn = assignment.submissionId
-      ? "submission_id"
-      : "session_id";
-    const conflictTargetId = assignment.submissionId ?? assignment.sessionId;
-    if (!conflictTargetId) {
-      throw new Error(`Evaluation assignment ${assignment.id} has no target.`);
-    }
-    const conflictId = assignment.conflictId ?? crypto.randomUUID();
-    const auditEventId = crypto.randomUUID();
-    const [recused] = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `
+    .first<{
+      id: string;
+      revision: number;
+      roundId: string;
+      submissionId: string | null;
+      sessionId: string | null;
+      conflictId: string | null;
+    }>();
+  if (!assignment)
+    throw new EvaluationStateError(
+      "Assignment not found or cannot be recused.",
+    );
+  const operationId = crypto.randomUUID();
+  const conflictTargetColumn = assignment.submissionId
+    ? "submission_id"
+    : "session_id";
+  const conflictTargetId = assignment.submissionId ?? assignment.sessionId;
+  if (!conflictTargetId) {
+    throw new Error(`Evaluation assignment ${assignment.id} has no target.`);
+  }
+  const conflictId = assignment.conflictId ?? crypto.randomUUID();
+  const auditEventId = crypto.randomUUID();
+  const [recused] = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `
         UPDATE evaluator_assignments
            SET status = 'recused', conflict_declared_at = unixepoch(),
                abstention_reason = 'conflict', abstention_note = NULL,
@@ -149,15 +155,15 @@ export class EvaluationConflictDeclarationWorkflow extends EvaluationServiceFoun
              )
            )
       `,
-      ).bind(
-        operationId,
-        assignment.id,
-        viewer.eventId,
-        viewer.personId,
-        assignment.revision,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      operationId,
+      assignment.id,
+      viewer.eventId,
+      viewer.personId,
+      assignment.revision,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO evaluator_conflicts (
           id, event_id, round_id, submission_id, session_id,
           evaluator_person_id,
@@ -176,43 +182,43 @@ export class EvaluationConflictDeclarationWorkflow extends EvaluationServiceFoun
            WHERE id = ? AND event_id = ? AND last_operation_id = ?
         )
       `,
-      ).bind(
-        conflictId,
-        viewer.eventId,
-        assignment.roundId,
-        assignment.submissionId,
-        assignment.sessionId,
-        viewer.personId,
-        parsed.reason,
-        assignment.id,
-        viewer.eventId,
-        operationId,
-        assignment.id,
-        viewer.eventId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `INSERT INTO audit_events (id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, correlation_id, metadata_json, created_at) SELECT ?, 'person', ?, 1, ?, ?, ?, 'review.conflict.declared', 'evaluator_assignment', ?, ?, ?, unixepoch() WHERE EXISTS (SELECT 1 FROM evaluator_assignments WHERE id = ? AND event_id = ? AND last_operation_id = ?)`,
-      ).bind(
-        auditEventId,
-        origin,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        assignment.id,
-        operationId,
-        JSON.stringify({
-          roundId: assignment.roundId,
-          targetType: assignment.submissionId ? "submission" : "session",
-          targetId: conflictTargetId,
-        }),
-        assignment.id,
-        viewer.eventId,
-        operationId,
-      ),
-      atomicBatchGuardStatement(
-        this.env,
-        `EXISTS (
+    ).bind(
+      conflictId,
+      viewer.eventId,
+      assignment.roundId,
+      assignment.submissionId,
+      assignment.sessionId,
+      viewer.personId,
+      parsed.reason,
+      assignment.id,
+      viewer.eventId,
+      operationId,
+      assignment.id,
+      viewer.eventId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `INSERT INTO audit_events (id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action, entity_type, entity_id, correlation_id, metadata_json, created_at) SELECT ?, 'person', ?, 1, ?, ?, ?, 'review.conflict.declared', 'evaluator_assignment', ?, ?, ?, unixepoch() WHERE EXISTS (SELECT 1 FROM evaluator_assignments WHERE id = ? AND event_id = ? AND last_operation_id = ?)`,
+    ).bind(
+      auditEventId,
+      origin,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      assignment.id,
+      operationId,
+      JSON.stringify({
+        roundId: assignment.roundId,
+        targetType: assignment.submissionId ? "submission" : "session",
+        targetId: conflictTargetId,
+      }),
+      assignment.id,
+      viewer.eventId,
+      operationId,
+    ),
+    atomicBatchGuardStatement(
+      context.env,
+      `EXISTS (
            SELECT 1 FROM evaluator_assignments assignment
             WHERE assignment.id = ? AND assignment.event_id = ?
               AND assignment.last_operation_id = ?
@@ -247,44 +253,43 @@ export class EvaluationConflictDeclarationWorkflow extends EvaluationServiceFoun
                 AND audit.entity_id = ? AND audit.correlation_id = ?
            )
          )`,
-        [
-          assignment.id,
-          viewer.eventId,
-          operationId,
-          assignment.id,
-          viewer.eventId,
-          viewer.personId,
-          assignment.revision + 1,
-          operationId,
-          conflictId,
-          viewer.eventId,
-          assignment.roundId,
-          assignment.submissionId,
-          assignment.sessionId,
-          viewer.personId,
-          parsed.reason,
-          auditEventId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          origin,
-          assignment.id,
-          operationId,
-        ],
-      ),
-    ]).catch((error: unknown) => {
-      if (isAtomicBatchGuardError(error)) {
-        throw new Error(
-          "The conflict declaration could not record its complete recusal and audit evidence.",
-          { cause: error },
-        );
-      }
-      throw error;
-    });
-    if ((recused.meta.changes ?? 0) !== 1) {
-      throw new EvaluationRevisionConflictError(
-        "This assignment changed before the conflict could be recorded.",
+      [
+        assignment.id,
+        viewer.eventId,
+        operationId,
+        assignment.id,
+        viewer.eventId,
+        viewer.personId,
+        assignment.revision + 1,
+        operationId,
+        conflictId,
+        viewer.eventId,
+        assignment.roundId,
+        assignment.submissionId,
+        assignment.sessionId,
+        viewer.personId,
+        parsed.reason,
+        auditEventId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        origin,
+        assignment.id,
+        operationId,
+      ],
+    ),
+  ]).catch((error: unknown) => {
+    if (isAtomicBatchGuardError(error)) {
+      throw new Error(
+        "The conflict declaration could not record its complete recusal and audit evidence.",
+        { cause: error },
       );
     }
+    throw error;
+  });
+  if ((recused.meta.changes ?? 0) !== 1) {
+    throw new EvaluationRevisionConflictError(
+      "This assignment changed before the conflict could be recorded.",
+    );
   }
 }

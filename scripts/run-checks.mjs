@@ -56,6 +56,11 @@ const coreRuns = await Promise.all([
         label: "design-system adoption",
       },
       {
+        command: "node",
+        args: ["scripts/check-module-boundaries.mjs"],
+        label: "module boundaries",
+      },
+      {
         command: npmCommand,
         args: ["run", "test:scanner"],
         label: "scanner tests",

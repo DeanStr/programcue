@@ -1,7 +1,9 @@
 import type { ComponentProps } from "react";
-
+import {
+  type StatusDomain,
+  statusPresentation,
+} from "~/lib/status-presentation";
 import { StatusBadge } from "./status-badge";
-import { type StatusDomain, statusPresentation } from "./status-presentation";
 
 export {
   STATUS_PRESENTATIONS,
@@ -9,7 +11,7 @@ export {
   type StatusPresentation,
   type StatusTone,
   statusPresentation,
-} from "./status-presentation";
+} from "~/lib/status-presentation";
 
 export type DomainStatusBadgeProps = Omit<
   ComponentProps<typeof StatusBadge>,

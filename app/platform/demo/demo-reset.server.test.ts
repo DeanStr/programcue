@@ -2,12 +2,12 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_EVENT_BRAND_ACCENT } from "~/lib/brand";
+import { eventLocalCalendarDate } from "~/lib/schedule-time";
 import { AiAssistantService } from "~/modules/ai/ai-assistant-service.server";
 import { CommunicationService } from "~/modules/communications/communication-service.server";
 import { EvaluationService } from "~/modules/evaluations/evaluation-service.server";
 import { ProgrammeEmbedService } from "~/modules/programme/programme-embed-service.server";
 import { getValidatedPublishedPublicSite } from "~/modules/public-site/validated-public-site.server";
-import { eventLocalCalendarDate } from "~/modules/schedule/schedule-time";
 import { readSpeakerProfileHistory } from "~/modules/speakers/speaker-profile-revision.server";
 import { SubmissionService } from "~/modules/submissions/submission-service.server";
 import {

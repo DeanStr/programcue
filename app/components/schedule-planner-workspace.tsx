@@ -2,11 +2,11 @@ import { DndContext, DragOverlay, type DragStartEvent } from "@dnd-kit/core";
 import { ExternalLink, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Form } from "react-router";
+import { SessionCopyAction } from "~/components/contextual-ai-actions";
 import { ScheduleContentWorkflows } from "~/components/schedule-content-workflows";
 import { Button, ButtonLink, IconButton } from "~/components/ui/button";
 import { statusPresentation } from "~/components/ui/domain-status-badge";
 import { StatusNotice } from "~/components/ui/status-notice";
-import { SessionCopyAction } from "~/modules/ai/contextual-ai-actions";
 import { ScheduleBreakDialog } from "./schedule-break-dialog";
 import { ScheduleCanvasPanel } from "./schedule-planner-canvas-panel";
 import {

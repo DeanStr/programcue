@@ -5,6 +5,7 @@ import type {
   PublishedSession,
   PublishedSpeaker,
 } from "~/modules/programme/public-programme-service.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { ApiError } from "./api.server";
 import {
   decodePublicCursor,
@@ -146,21 +147,15 @@ async function publicCollectionRevision(
 ) {
   const records =
     resource === "speakers" ? programme.speakers : programme.sessions;
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(
-      JSON.stringify({
-        publication: [programme.version.id, programme.version.versionNumber],
-        resource,
-        filters,
-        timezone: resource === "schedule" ? programme.event.timezone : null,
-        records,
-      }),
-    ),
+  return sha256Hex(
+    JSON.stringify({
+      publication: [programme.version.id, programme.version.versionNumber],
+      resource,
+      filters,
+      timezone: resource === "schedule" ? programme.event.timezone : null,
+      records,
+    }),
   );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 async function publishedSessionPage(

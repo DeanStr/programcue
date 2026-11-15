@@ -131,14 +131,6 @@ export const sessionBulkActionLabels: Record<SessionBulkAction, string> = {
   restore: "Restore sessions",
 };
 
-export function parseSessionBulkJson(value: string, context: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    throw new Error(`${context} contains invalid JSON.`);
-  }
-}
-
 export function sortedSessionValues(values: string[]) {
   return [...values].sort((left, right) => left.localeCompare(right));
 }

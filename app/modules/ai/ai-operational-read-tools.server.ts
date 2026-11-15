@@ -1,11 +1,8 @@
+import { parseJson } from "~/lib/json";
 import { ReadinessService } from "~/modules/readiness/readiness-service.server";
 import { participantResourceTaskAccessSql } from "~/modules/tasks/task-service-foundation.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
-import {
-  distinctEvidence,
-  parseArguments,
-  parseJson,
-} from "./ai-read-tool-shared.server";
+import { distinctEvidence, parseArguments } from "./ai-read-tool-shared.server";
 import { loadReadinessTaskContext } from "./ai-readiness-task.server";
 import {
   boundedLimitSchema,

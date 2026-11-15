@@ -13,7 +13,7 @@ import type {
   AiAssistantResult,
   AiProposalPreview,
   ContextualAiResult,
-} from "./ai-types";
+} from "~/modules/ai/ai-types";
 
 const domainApprovalCopy = {
   propose_form_draft: {

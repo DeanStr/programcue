@@ -8,6 +8,7 @@ import {
   taskConfiguration,
 } from "~/modules/tasks/task-service-foundation.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { assetKindSchema, safeDownloadName } from "./file-policy";
 import { FileAccessError, FileScanPendingError } from "./file-service-errors";
 import { FileUploadCleanupService } from "./file-upload-cleanup-service.server";
@@ -24,21 +25,15 @@ export async function stableLogicalAssetId(
   viewer: { eventId: string; personId: string | null },
   target: UploadTarget,
 ) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(
-      JSON.stringify([
-        viewer.eventId,
-        viewer.personId,
-        target.targetType,
-        target.targetId,
-        target.assetKind,
-      ]),
-    ),
+  const encoded = await sha256Hex(
+    JSON.stringify([
+      viewer.eventId,
+      viewer.personId,
+      target.targetType,
+      target.targetId,
+      target.assetKind,
+    ]),
   );
-  const encoded = Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
   return `file-asset-${encoded}`;
 }
 

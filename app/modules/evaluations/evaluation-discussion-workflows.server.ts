@@ -1,13 +1,17 @@
 import { requireValue } from "~/lib/required-value";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { bytesToBase64Url } from "~/platform/security/bytes";
 import { EvaluationStateError } from "./evaluation-errors";
 import {
   evaluationDiscussionMessageSchema,
   evaluationDiscussionPageSchema,
 } from "./evaluation-schema";
 import {
+  assertViewerEvent,
   type EvaluationApiCommand,
-  EvaluationServiceFoundation,
+  type EvaluationContext,
+  projectCommand,
+  readAuthoritative,
 } from "./evaluation-service-foundation.server";
 
 type DiscussionTarget = {
@@ -55,15 +59,11 @@ type DiscussionCursor = DiscussionTarget & {
 };
 
 function encodeCursor(cursor: Omit<DiscussionCursor, "version">) {
-  const bytes = new TextEncoder().encode(
-    JSON.stringify({ version: 1, ...cursor } satisfies DiscussionCursor),
+  return bytesToBase64Url(
+    new TextEncoder().encode(
+      JSON.stringify({ version: 1, ...cursor } satisfies DiscussionCursor),
+    ),
   );
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
 }
 
 function decodeCursor(value: string | undefined, target: DiscussionTarget) {
@@ -113,19 +113,19 @@ function targetTable(targetType: DiscussionTarget["targetType"]) {
   return targetType === "submission" ? "submissions" : "sessions";
 }
 
-export class EvaluationDiscussionWorkflows extends EvaluationServiceFoundation {
-  async listDiscussion(
-    viewer: Viewer,
-    input: unknown,
-  ): Promise<EvaluationDiscussionPage> {
-    const parsed = evaluationDiscussionPageSchema.parse(input);
-    return this.readAuthoritative(viewer, async () => {
-      const scope = await this.discussionScope(viewer, parsed);
-      this.assertCanRead(scope);
-      const column = targetColumn(parsed.targetType);
-      const cursor = decodeCursor(parsed.cursor, parsed);
-      const messages = await this.env.DB.prepare(
-        `SELECT message.id, message.body, message.created_at AS createdAt,
+export async function listDiscussion(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+): Promise<EvaluationDiscussionPage> {
+  const parsed = evaluationDiscussionPageSchema.parse(input);
+  return readAuthoritative(context, viewer, async () => {
+    const scope = await discussionScope(context, viewer, parsed);
+    assertCanRead(scope);
+    const column = targetColumn(parsed.targetType);
+    const cursor = decodeCursor(parsed.cursor, parsed);
+    const messages = await context.env.DB.prepare(
+      `SELECT message.id, message.body, message.created_at AS createdAt,
                 person.display_name AS authorName,
                 message.author_person_id AS authorPersonId
            FROM evaluation_discussion_messages message
@@ -142,87 +142,89 @@ export class EvaluationDiscussionWorkflows extends EvaluationServiceFoundation {
             )
           ORDER BY message.created_at DESC, message.id DESC
           LIMIT ?`,
+    )
+      .bind(
+        viewer.organisationId,
+        viewer.eventId,
+        parsed.roundId,
+        parsed.targetId,
+        cursor?.createdAt ?? null,
+        cursor?.createdAt ?? null,
+        cursor?.createdAt ?? null,
+        cursor?.id ?? null,
+        DISCUSSION_PAGE_SIZE + 1,
       )
-        .bind(
-          viewer.organisationId,
-          viewer.eventId,
-          parsed.roundId,
-          parsed.targetId,
-          cursor?.createdAt ?? null,
-          cursor?.createdAt ?? null,
-          cursor?.createdAt ?? null,
-          cursor?.id ?? null,
-          DISCUSSION_PAGE_SIZE + 1,
-        )
-        .all<{
-          id: string;
-          body: string | null;
-          createdAt: number;
-          authorName: string;
-          authorPersonId: string;
-        }>();
-      const page = messages.results.slice(0, DISCUSSION_PAGE_SIZE);
-      const oldest = page.at(-1);
-      return {
-        target: {
-          roundId: parsed.roundId,
-          targetType: parsed.targetType,
-          targetId: parsed.targetId,
-        },
-        writable: this.canPost(scope),
-        messages: page
-          .map((message) => ({
-            ...message,
-            body: message.body ?? "[redacted after event retention]",
-          }))
-          .reverse(),
-        earlierCursor:
-          messages.results.length > DISCUSSION_PAGE_SIZE && oldest
-            ? encodeCursor({
-                roundId: parsed.roundId,
-                targetType: parsed.targetType,
-                targetId: parsed.targetId,
-                createdAt: oldest.createdAt,
-                id: oldest.id,
-              })
-            : null,
-        postIntentId: crypto.randomUUID(),
-      };
-    });
-  }
+      .all<{
+        id: string;
+        body: string | null;
+        createdAt: number;
+        authorName: string;
+        authorPersonId: string;
+      }>();
+    const page = messages.results.slice(0, DISCUSSION_PAGE_SIZE);
+    const oldest = page.at(-1);
+    return {
+      target: {
+        roundId: parsed.roundId,
+        targetType: parsed.targetType,
+        targetId: parsed.targetId,
+      },
+      writable: canPost(scope),
+      messages: page
+        .map((message) => ({
+          ...message,
+          body: message.body ?? "[redacted after event retention]",
+        }))
+        .reverse(),
+      earlierCursor:
+        messages.results.length > DISCUSSION_PAGE_SIZE && oldest
+          ? encodeCursor({
+              roundId: parsed.roundId,
+              targetType: parsed.targetType,
+              targetId: parsed.targetId,
+              createdAt: oldest.createdAt,
+              id: oldest.id,
+            })
+          : null,
+      postIntentId: crypto.randomUUID(),
+    };
+  });
+}
 
-  async addDiscussionMessage(
-    viewer: Viewer,
-    input: unknown,
-    command?: EvaluationApiCommand,
-  ) {
-    const parsed = evaluationDiscussionMessageSchema.parse(input);
-    return this.projectCommand(
-      viewer,
-      "evaluation.discussion.add",
-      parsed,
-      command,
-      async () => {
-        const scope = await this.discussionScope(viewer, parsed);
-        this.assertCanRead(scope);
-        const replay = await this.findReplay(viewer, parsed.idempotencyKey);
-        if (replay) return this.replayResult(replay, parsed);
-        if (!this.canPost(scope)) {
-          throw new EvaluationStateError(
-            "Discussion is read-only for this round and review state.",
-          );
-        }
+export async function addDiscussionMessage(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  command?: EvaluationApiCommand,
+) {
+  const parsed = evaluationDiscussionMessageSchema.parse(input);
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.discussion.add",
+    parsed,
+    command,
+    async () => {
+      const scope = await discussionScope(context, viewer, parsed);
+      assertCanRead(scope);
+      const replay = await findReplay(context, viewer, parsed.idempotencyKey);
+      if (replay) return replayResult(replay, parsed);
+      if (!canPost(scope)) {
+        throw new EvaluationStateError(
+          "Discussion is read-only for this round and review state.",
+        );
+      }
 
-        const column = targetColumn(parsed.targetType);
-        const table = targetTable(parsed.targetType);
-        const manager = scope.manager ? 1 : 0;
-        const messageId = crypto.randomUUID();
-        const auditId = crypto.randomUUID();
-        let results: D1Result<unknown>[];
-        try {
-          results = await this.env.DB.batch([
-            this.env.DB.prepare(
-              `INSERT INTO audit_events (
+      const column = targetColumn(parsed.targetType);
+      const table = targetTable(parsed.targetType);
+      const manager = scope.manager ? 1 : 0;
+      const messageId = crypto.randomUUID();
+      const auditId = crypto.randomUUID();
+      let results: D1Result<unknown>[];
+      try {
+        results = await context.env.DB.batch([
+          context.env.DB.prepare(
+            `INSERT INTO audit_events (
                id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
                entity_type, entity_id, metadata_json, created_at
              )
@@ -260,23 +262,23 @@ export class EvaluationDiscussionWorkflows extends EvaluationServiceFoundation {
                        AND review.status IN ('submitted','locked')
                   )
                 )`,
-            ).bind(
-              auditId,
-              viewer.organisationId,
-              viewer.personId,
-              messageId,
-              parsed.targetType,
-              parsed.targetId,
-              viewer.organisationId,
-              parsed.roundId,
-              viewer.eventId,
-              parsed.targetId,
-              manager,
-              parsed.targetId,
-              viewer.personId,
-            ),
-            this.env.DB.prepare(
-              `INSERT INTO evaluation_discussion_messages (
+          ).bind(
+            auditId,
+            viewer.organisationId,
+            viewer.personId,
+            messageId,
+            parsed.targetType,
+            parsed.targetId,
+            viewer.organisationId,
+            parsed.roundId,
+            viewer.eventId,
+            parsed.targetId,
+            manager,
+            parsed.targetId,
+            viewer.personId,
+          ),
+          context.env.DB.prepare(
+            `INSERT INTO evaluation_discussion_messages (
                id, event_id, round_id, submission_id, session_id,
                author_person_id, body, idempotency_key, created_at
              )
@@ -288,58 +290,63 @@ export class EvaluationDiscussionWorkflows extends EvaluationServiceFoundation {
                    AND audit.action = 'evaluation.discussion.message.added'
                    AND audit.entity_id = ?
               )`,
-            ).bind(
-              messageId,
-              viewer.eventId,
-              parsed.roundId,
-              parsed.targetType === "submission" ? parsed.targetId : null,
-              parsed.targetType === "session" ? parsed.targetId : null,
-              viewer.personId,
-              parsed.body,
-              parsed.idempotencyKey,
-              auditId,
-              viewer.organisationId,
-              viewer.eventId,
-              messageId,
-            ),
-          ]);
-        } catch (error) {
-          const concurrentReplay = await this.findReplay(
-            viewer,
+          ).bind(
+            messageId,
+            viewer.eventId,
+            parsed.roundId,
+            parsed.targetType === "submission" ? parsed.targetId : null,
+            parsed.targetType === "session" ? parsed.targetId : null,
+            viewer.personId,
+            parsed.body,
             parsed.idempotencyKey,
-          );
-          if (concurrentReplay) {
-            return this.replayResult(concurrentReplay, parsed);
-          }
-          throw error;
+            auditId,
+            viewer.organisationId,
+            viewer.eventId,
+            messageId,
+          ),
+        ]);
+      } catch (error) {
+        const concurrentReplay = await findReplay(
+          context,
+          viewer,
+          parsed.idempotencyKey,
+        );
+        if (concurrentReplay) {
+          return replayResult(concurrentReplay, parsed);
         }
-        const [audit, message] = results;
-        if (
-          (audit.meta.changes ?? 0) !== 1 ||
-          (message.meta.changes ?? 0) !== 1
-        ) {
-          throw new EvaluationStateError(
-            "The round, target, or review state changed before the message could be added.",
-          );
-        }
-        const stored = await this.env.DB.prepare(
-          `SELECT created_at AS createdAt
+        throw error;
+      }
+      const [audit, message] = results;
+      if (
+        (audit.meta.changes ?? 0) !== 1 ||
+        (message.meta.changes ?? 0) !== 1
+      ) {
+        throw new EvaluationStateError(
+          "The round, target, or review state changed before the message could be added.",
+        );
+      }
+      const stored = await context.env.DB.prepare(
+        `SELECT created_at AS createdAt
              FROM evaluation_discussion_messages
             WHERE id = ? AND event_id = ?`,
-        )
-          .bind(messageId, viewer.eventId)
-          .first<{ createdAt: number }>();
-        if (!stored) {
-          throw new Error("The discussion message was not persisted.");
-        }
-        return { id: messageId, createdAt: stored.createdAt, replayed: false };
-      },
-    );
-  }
+      )
+        .bind(messageId, viewer.eventId)
+        .first<{ createdAt: number }>();
+      if (!stored) {
+        throw new Error("The discussion message was not persisted.");
+      }
+      return { id: messageId, createdAt: stored.createdAt, replayed: false };
+    },
+  );
+}
 
-  private async findReplay(viewer: Viewer, idempotencyKey: string) {
-    return this.env.DB.prepare(
-      `SELECT message.id, message.created_at AS createdAt,
+async function findReplay(
+  context: EvaluationContext,
+  viewer: Viewer,
+  idempotencyKey: string,
+) {
+  return context.env.DB.prepare(
+    `SELECT message.id, message.created_at AS createdAt,
               message.round_id AS roundId,
               message.submission_id AS submissionId,
               message.session_id AS sessionId, message.body
@@ -348,45 +355,46 @@ export class EvaluationDiscussionWorkflows extends EvaluationServiceFoundation {
            ON event.id = message.event_id AND event.organisation_id = ?
         WHERE message.event_id = ? AND message.author_person_id = ?
           AND message.idempotency_key = ?`,
+  )
+    .bind(
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      idempotencyKey,
     )
-      .bind(
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        idempotencyKey,
-      )
-      .first<DiscussionReplay>();
-  }
+    .first<DiscussionReplay>();
+}
 
-  private replayResult(
-    replay: DiscussionReplay,
-    input: DiscussionTarget & { body: string },
+function replayResult(
+  replay: DiscussionReplay,
+  input: DiscussionTarget & { body: string },
+) {
+  const targetMatches =
+    input.targetType === "submission"
+      ? replay.submissionId === input.targetId && replay.sessionId === null
+      : replay.sessionId === input.targetId && replay.submissionId === null;
+  if (
+    replay.roundId !== input.roundId ||
+    !targetMatches ||
+    replay.body !== input.body
   ) {
-    const targetMatches =
-      input.targetType === "submission"
-        ? replay.submissionId === input.targetId && replay.sessionId === null
-        : replay.sessionId === input.targetId && replay.submissionId === null;
-    if (
-      replay.roundId !== input.roundId ||
-      !targetMatches ||
-      replay.body !== input.body
-    ) {
-      throw new EvaluationStateError(
-        "This discussion intent was already used for a different message. Refresh before trying again.",
-      );
-    }
-    return { id: replay.id, createdAt: replay.createdAt, replayed: true };
+    throw new EvaluationStateError(
+      "This discussion intent was already used for a different message. Refresh before trying again.",
+    );
   }
+  return { id: replay.id, createdAt: replay.createdAt, replayed: true };
+}
 
-  private async discussionScope(
-    viewer: Viewer,
-    target: DiscussionTarget,
-  ): Promise<DiscussionScope> {
-    await this.assertViewerEvent(viewer);
-    const table = targetTable(target.targetType);
-    const column = targetColumn(target.targetType);
-    const round = await this.env.DB.prepare(
-      `SELECT round.status AS roundStatus, plan.status AS planStatus,
+async function discussionScope(
+  context: EvaluationContext,
+  viewer: Viewer,
+  target: DiscussionTarget,
+): Promise<DiscussionScope> {
+  await assertViewerEvent(context, viewer);
+  const table = targetTable(target.targetType);
+  const column = targetColumn(target.targetType);
+  const round = await context.env.DB.prepare(
+    `SELECT round.status AS roundStatus, plan.status AS planStatus,
               EXISTS (
                 SELECT 1 FROM ${table} target
                  WHERE target.id = ? AND target.event_id = round.event_id
@@ -410,52 +418,51 @@ export class EvaluationDiscussionWorkflows extends EvaluationServiceFoundation {
          JOIN events event
            ON event.id = round.event_id AND event.organisation_id = ?
         WHERE round.id = ? AND round.event_id = ?`,
+  )
+    .bind(
+      target.targetId,
+      target.targetId,
+      viewer.personId,
+      viewer.organisationId,
+      target.roundId,
+      viewer.eventId,
     )
-      .bind(
-        target.targetId,
-        target.targetId,
-        viewer.personId,
-        viewer.organisationId,
-        target.roundId,
-        viewer.eventId,
-      )
-      .first<{
-        roundStatus: string;
-        planStatus: string;
-        targetExists: number;
-        reviewerEligible: number;
-      }>();
-    if (!round?.targetExists) {
-      throw new Response("Evaluation discussion target not found.", {
-        status: 404,
-      });
-    }
-    return {
-      ...target,
-      roundStatus: round.roundStatus,
-      planStatus: round.planStatus,
-      manager:
-        viewer.role === "owner" ||
-        viewer.role === "administrator" ||
-        viewer.role === "committee_chair",
-      reviewerEligible: Boolean(round.reviewerEligible),
-    };
+    .first<{
+      roundStatus: string;
+      planStatus: string;
+      targetExists: number;
+      reviewerEligible: number;
+    }>();
+  if (!round?.targetExists) {
+    throw new Response("Evaluation discussion target not found.", {
+      status: 404,
+    });
   }
+  return {
+    ...target,
+    roundStatus: round.roundStatus,
+    planStatus: round.planStatus,
+    manager:
+      viewer.role === "owner" ||
+      viewer.role === "administrator" ||
+      viewer.role === "committee_chair",
+    reviewerEligible: Boolean(round.reviewerEligible),
+  };
+}
 
-  private assertCanRead(scope: DiscussionScope) {
-    if (!scope.manager && !scope.reviewerEligible) {
-      throw new Response(
-        "Submit your review for this exact round and target before joining its discussion.",
-        { status: 403 },
-      );
-    }
-  }
-
-  private canPost(scope: DiscussionScope) {
-    if (!scope.manager && !scope.reviewerEligible) return false;
-    return (
-      (scope.roundStatus === "active" || scope.roundStatus === "closed") &&
-      (scope.planStatus === "active" || scope.planStatus === "closed")
+function assertCanRead(scope: DiscussionScope) {
+  if (!scope.manager && !scope.reviewerEligible) {
+    throw new Response(
+      "Submit your review for this exact round and target before joining its discussion.",
+      { status: 403 },
     );
   }
+}
+
+function canPost(scope: DiscussionScope) {
+  if (!scope.manager && !scope.reviewerEligible) return false;
+  return (
+    (scope.roundStatus === "active" || scope.roundStatus === "closed") &&
+    (scope.planStatus === "active" || scope.planStatus === "closed")
+  );
 }

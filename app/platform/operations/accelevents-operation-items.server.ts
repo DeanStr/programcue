@@ -45,6 +45,8 @@ export class AcceleventsOperationItemService {
         `UPDATE operation_jobs
             SET status = 'queued', last_error = NULL, completed_at = NULL,
                 claim_token = NULL, claim_expires_at = NULL,
+                recovery_dispatch_count = 0, next_attempt_at = NULL,
+                first_attempt_at = NULL,
                 updated_at = unixepoch()
           WHERE id = ? AND event_id = ? AND organisation_id = ?
             AND type = 'integration.accelevents.export'

@@ -460,10 +460,14 @@ export async function buildEvaluationAdminResultsModel(input: {
              ON event.id = review.event_id AND event.organisation_id = ?
            JOIN people person ON person.id = revision.saved_by_person_id
           WHERE revision.event_id = ?
-            AND revision.review_id IN (${pageReviewIds.map(() => "?").join(",")})
+            AND revision.review_id IN (SELECT value FROM json_each(?))
           ORDER BY revision.review_id, revision.revision_number DESC`,
       )
-        .bind(viewer.organisationId, viewer.eventId, ...pageReviewIds)
+        .bind(
+          viewer.organisationId,
+          viewer.eventId,
+          JSON.stringify(pageReviewIds),
+        )
         .all<{
           id: string;
           reviewId: string;

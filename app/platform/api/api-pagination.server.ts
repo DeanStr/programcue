@@ -1,5 +1,5 @@
 import { type ZodType, z } from "zod";
-
+import { bytesToBase64Url } from "~/platform/security/bytes";
 import { ApiError } from "./api.server";
 
 const privateCursorSchema = z
@@ -22,13 +22,7 @@ const publicCursorSchema = z
   .strict();
 
 function encode(value: unknown) {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
+  return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(value)));
 }
 
 function decode(value: string) {

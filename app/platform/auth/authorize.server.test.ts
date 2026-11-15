@@ -1,9 +1,12 @@
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { serializeSignedCookie } from "better-call";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { EventAdministratorRepository } from "~/modules/events/event-administrator-repository.server";
 import { CANONICAL_EVENT_FILE_POLICY_JSON } from "~/modules/files/file-policy";
 import { ensureDemoData } from "~/platform/demo/seed.server";
 import { evaluationSessionCookie } from "~/platform/evaluation/evaluation-session.server";
+import { createAuth } from "./auth.server";
 import {
   acceptEventInvitation,
   eventRoleAccessMessage,
@@ -727,6 +730,206 @@ describe("event role authorization", () => {
       ),
     ).rejects.toMatchObject({ status: 403 });
   });
+});
+
+function accountEnvironment() {
+  return {
+    ...(env as unknown as CloudflareEnvironment),
+    APP_ENV: "production",
+    DEMO_MODE: "false",
+    EVALUATION_MODE: "false",
+  } as unknown as CloudflareEnvironment;
+}
+
+async function betterAuthCookie(personId: string) {
+  const token = `session-${crypto.randomUUID()}`;
+  await env.DB.prepare(
+    `INSERT INTO auth_sessions (
+       id, person_id, token, expires_at, created_at, updated_at
+     ) VALUES (?, ?, ?, unixepoch() + 3600, unixepoch(), unixepoch())`,
+  )
+    .bind(crypto.randomUUID(), personId, token)
+    .run();
+  return serializeSignedCookie(
+    "better-auth.session_token",
+    token,
+    String((env as unknown as CloudflareEnvironment).BETTER_AUTH_SECRET),
+  );
+}
+
+/**
+ * The state an unverified social sign-up leaves behind: a person keyed by an
+ * address it never proved, a provider login and a live session.
+ */
+async function unprovenIdentity() {
+  const personId = `person-unproven-${crypto.randomUUID()}`;
+  const email = `invitee-${crypto.randomUUID()}@example.com`;
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO people (
+         id, email, display_name, email_verified, profile_status,
+         created_at, updated_at
+       ) VALUES (?, ?, 'Unproven claimant', 0, 'draft', unixepoch(), unixepoch())`,
+    ).bind(personId, email),
+    env.DB.prepare(
+      `INSERT INTO auth_accounts (
+         id, person_id, provider_id, account_id, created_at, updated_at
+       ) VALUES (?, ?, 'microsoft', ?, unixepoch(), unixepoch())`,
+    ).bind(crypto.randomUUID(), personId, `oid-${crypto.randomUUID()}`),
+  ]);
+  return { personId, email, cookie: await betterAuthCookie(personId) };
+}
+
+function acceptanceRequest(cookie: string) {
+  return new Request("http://localhost/events/select", {
+    method: "POST",
+    headers: { origin: "http://localhost", cookie },
+  });
+}
+
+describe("email-verified identity", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("refuses an unverified session at page and API boundaries", async () => {
+    const { cookie } = await unprovenIdentity();
+    const page = await requireAuthenticatedPerson(
+      new Request("http://localhost/sponsor", { headers: { cookie } }),
+      accountEnvironment(),
+    ).catch((error: unknown) => error);
+    expect(page).toBeInstanceOf(Response);
+    expect((page as Response).status).toBe(302);
+    expect((page as Response).headers.get("location")).toBe(
+      "/sign-in?returnTo=%2Fsponsor",
+    );
+
+    const api = await requireAuthenticatedPerson(
+      new Request("http://localhost/api/v1/events/evt-foe-2025/changes", {
+        headers: { cookie },
+      }),
+      accountEnvironment(),
+      "response",
+    ).catch((error: unknown) => error);
+    expect(api).toBeInstanceOf(Response);
+    expect((api as Response).status).toBe(403);
+    await expect((api as Response).text()).resolves.toContain(
+      "Confirm your email address",
+    );
+  });
+
+  it.each([
+    ["administrator", ["owner", "administrator"]],
+    ["evaluator", ["evaluator"]],
+  ] as const)(
+    "does not let an unverified pre-registration accept a %s invitation until the address is proven",
+    async (role, allowedRoles) => {
+      const testEnv = accountEnvironment();
+      const claimant = await unprovenIdentity();
+      let membershipId: string;
+      if (role === "administrator") {
+        ({ membershipId } = await new EventAdministratorRepository(
+          testEnv,
+        ).inviteAdministrator(
+          "org-future-events",
+          eventId,
+          "person-demo-admin",
+          {
+            name: "Expected invitee",
+            email: claimant.email,
+            scope: "event",
+          },
+        ));
+      } else {
+        membershipId = `membership-unproven-${crypto.randomUUID()}`;
+        await env.DB.prepare(
+          `INSERT INTO memberships (
+             id, organisation_id, event_id, person_id, role, invited_at,
+             invitation_expires_at, accepted_at, created_at
+           ) VALUES (?, 'org-future-events', ?, ?, 'evaluator', unixepoch(),
+                     unixepoch() + 300, NULL, unixepoch())`,
+        )
+          .bind(membershipId, eventId, claimant.personId)
+          .run();
+      }
+
+      const refused = await acceptEventInvitation(
+        acceptanceRequest(claimant.cookie),
+        testEnv,
+        eventId,
+        allowedRoles,
+        "response",
+      ).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ status: 403 });
+      await expect(
+        env.DB.prepare(
+          `SELECT accepted_at AS acceptedAt,
+                  (SELECT COUNT(*) FROM audit_events
+                    WHERE entity_id = ? AND action = 'membership.accepted') AS auditCount
+             FROM memberships WHERE id = ?`,
+        )
+          .bind(membershipId, membershipId)
+          .first(),
+      ).resolves.toEqual({ acceptedAt: null, auditCount: 0 });
+
+      const delivery = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ id: "email-proof" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      vi.stubGlobal("fetch", delivery);
+      await createAuth(testEnv).api.signInMagicLink({
+        body: { email: claimant.email, callbackURL: "/events/select" },
+        headers: new Headers({ origin: "http://localhost" }),
+      });
+      const [, init] = delivery.mock.calls[0] as unknown as [
+        string,
+        RequestInit,
+      ];
+      const link = (
+        JSON.parse(String(init.body)) as { text: string }
+      ).text.match(/https?:\/\/\S+/u)?.[0];
+      const verified = await createAuth(testEnv).handler(new Request(link!));
+      expect(verified.status).toBe(302);
+      const provenCookie = verified.headers
+        .getSetCookie()
+        .find((value) => value.startsWith("better-auth.session_token="))
+        ?.split(";", 1)[0];
+      expect(provenCookie).toBeTruthy();
+
+      // Proving the address revokes the unproven provider login and session.
+      await expect(
+        env.DB.prepare(
+          `SELECT email_verified AS emailVerified,
+                  (SELECT COUNT(*) FROM auth_accounts WHERE person_id = people.id) AS accounts
+             FROM people WHERE id = ?`,
+        )
+          .bind(claimant.personId)
+          .first(),
+      ).resolves.toEqual({ emailVerified: 1, accounts: 0 });
+      await expect(
+        requireAuthenticatedPerson(
+          new Request("http://localhost/events/select", {
+            headers: { cookie: claimant.cookie },
+          }),
+          testEnv,
+          "response",
+        ),
+      ).rejects.toMatchObject({ status: 401 });
+
+      await expect(
+        acceptEventInvitation(
+          acceptanceRequest(provenCookie!),
+          testEnv,
+          eventId,
+          allowedRoles,
+          "response",
+        ),
+      ).resolves.toMatchObject({ personId: claimant.personId, role });
+    },
+  );
 });
 
 describe("event role access copy", () => {

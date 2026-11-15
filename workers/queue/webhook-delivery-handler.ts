@@ -1,4 +1,10 @@
 import {
+  exhaustedProviderRetryMessage,
+  isTransientHttpStatus,
+  parseRetryAfterSeconds,
+  providerRetryDelaySeconds,
+} from "../../app/platform/operations/provider-retry";
+import {
   decryptWebhookSecret,
   signWebhookPayload,
 } from "../../app/platform/operations/webhook-crypto.server";
@@ -9,6 +15,8 @@ import {
 } from "../../app/platform/operations/webhook-endpoint-service.server";
 import { webhookDeliveryMessageSchema } from "../../app/platform/operations/webhook-schema";
 import {
+  assertOperationRetryDue,
+  dispatchProviderRetry,
   loadOperationClaim,
   notifyRealtimeAfterCommit,
   QUEUE_CLAIM_LEASE_SECONDS,
@@ -23,6 +31,7 @@ type WebhookEnvironment = CloudflareEnvironment & {
 type WebhookDeliveryRecord = {
   deliveryId: string;
   deliveryStatus: string;
+  attemptCount: number;
   eventType: string;
   payloadJson: string;
   endpointId: string;
@@ -60,7 +69,26 @@ function responseHeaders(response: Response) {
   );
 }
 
-async function finishFailure(input: {
+/** A network failure or timeout while the request was in flight. */
+class WebhookRequestError extends Error {
+  readonly transient = true;
+
+  constructor(cause: unknown) {
+    super(
+      `The webhook endpoint could not be reached: ${cause instanceof Error ? cause.message : String(cause)}`.slice(
+        0,
+        2_000,
+      ),
+      { cause },
+    );
+    this.name =
+      cause instanceof Error && cause.name === "TimeoutError"
+        ? "WEBHOOK_TIMEOUT"
+        : "WEBHOOK_REQUEST_FAILED";
+  }
+}
+
+type WebhookFailureInput = {
   env: WebhookEnvironment;
   message: ReturnType<typeof webhookDeliveryMessageSchema.parse>;
   record: WebhookDeliveryRecord;
@@ -68,23 +96,32 @@ async function finishFailure(input: {
   startedAt: number;
   response?: Response;
   error: unknown;
-}) {
-  const { env, message, record, claimToken, startedAt, response, error } =
-    input;
-  const messageText = (
-    error instanceof Error ? error.message : String(error)
-  ).slice(0, 2_000);
-  const errorCode = (
-    response
+};
+
+function failureDescription(input: WebhookFailureInput) {
+  const { response, error } = input;
+  return {
+    messageText: (error instanceof Error ? error.message : String(error)).slice(
+      0,
+      2_000,
+    ),
+    errorCode: (response
       ? `HTTP_${response.status}`
       : error instanceof Error
         ? error.name
         : "WEBHOOK_REQUEST_FAILED"
-  ).slice(0, 120);
-  const excerpt = response ? await responseExcerpt(response) : null;
-  const results = await env.DB.batch([
-    env.DB.prepare(
-      `
+    ).slice(0, 120),
+  };
+}
+
+function attemptStatement(
+  input: WebhookFailureInput,
+  messageText: string,
+  excerpt: string | null,
+) {
+  const { env, message, claimToken, startedAt, response } = input;
+  return env.DB.prepare(
+    `
       INSERT INTO webhook_delivery_attempts (
         id, delivery_id, attempt_number, request_timestamp, response_status,
         response_headers_json, response_excerpt, error_message, duration_ms,
@@ -100,20 +137,173 @@ async function finishFailure(input: {
               AND o.status = 'running' AND o.claim_token = ?
          )
     `,
+  ).bind(
+    crypto.randomUUID(),
+    message.deliveryId,
+    startedAt,
+    response?.status ?? null,
+    response ? responseHeaders(response) : null,
+    excerpt,
+    messageText,
+    Math.max(0, Date.now() - startedAt * 1_000),
+    message.deliveryId,
+    message.operationId,
+    message.eventId,
+    claimToken,
+  );
+}
+
+/**
+ * A transient failure (network, timeout, HTTP 408/429/5xx) within the retry
+ * budget records the attempt, re-queues the delivery due at `next_attempt_at`,
+ * releases the claim and sends a delayed Queue message. Anything else, or a
+ * spent budget, is final.
+ */
+async function finishFailure(input: WebhookFailureInput) {
+  const { response, error } = input;
+  const transient = response
+    ? isTransientHttpStatus(response.status)
+    : error instanceof WebhookRequestError;
+  const retryAfterSeconds = response
+    ? parseRetryAfterSeconds(response.headers.get("retry-after"))
+    : null;
+  const attempt = input.record.attemptCount + 1;
+  const retryDelay = transient
+    ? providerRetryDelaySeconds(attempt, retryAfterSeconds)
+    : null;
+  if (retryDelay !== null) {
+    await scheduleRetry(input, retryDelay);
+    return;
+  }
+  const description = failureDescription(input);
+  await finishTerminalFailure(input, {
+    ...description,
+    messageText: transient
+      ? exhaustedProviderRetryMessage(
+          description.messageText,
+          attempt,
+          retryAfterSeconds,
+        )
+      : description.messageText,
+  });
+}
+
+async function scheduleRetry(input: WebhookFailureInput, delaySeconds: number) {
+  const { env, message, record, claimToken, response } = input;
+  const { messageText, errorCode } = failureDescription(input);
+  const excerpt = response ? await responseExcerpt(response) : null;
+  const results = await env.DB.batch([
+    attemptStatement(input, messageText, excerpt),
+    env.DB.prepare(
+      `
+      UPDATE webhook_deliveries
+         SET status = 'queued', next_attempt_at = unixepoch() + ?,
+             updated_at = unixepoch()
+       WHERE id = ? AND endpoint_id = ? AND status = 'delivering'
+         AND EXISTS (
+           SELECT 1 FROM operation_jobs o
+            WHERE o.id = ? AND o.event_id = ? AND o.organisation_id = ?
+              AND o.status = 'running' AND o.claim_token = ?
+         )
+    `,
     ).bind(
-      crypto.randomUUID(),
+      delaySeconds,
       message.deliveryId,
-      startedAt,
-      response?.status ?? null,
-      response ? responseHeaders(response) : null,
-      excerpt,
-      messageText,
-      Math.max(0, Date.now() - startedAt * 1_000),
-      message.deliveryId,
+      record.endpointId,
       message.operationId,
+      message.eventId,
+      message.organisationId,
+      claimToken,
+    ),
+    env.DB.prepare(
+      `
+      UPDATE operation_items
+         SET status = 'pending', error_code = ?, error_message = ?,
+             completed_at = NULL, updated_at = unixepoch()
+       WHERE operation_id = ? AND entity_type = 'webhook_delivery'
+         AND entity_id = ? AND status = 'running'
+         AND EXISTS (
+           SELECT 1 FROM operation_jobs o
+            WHERE o.id = operation_items.operation_id AND o.event_id = ?
+              AND o.status = 'running' AND o.claim_token = ?
+         )
+    `,
+    ).bind(
+      errorCode,
+      messageText,
+      message.operationId,
+      message.deliveryId,
       message.eventId,
       claimToken,
     ),
+    env.DB.prepare(
+      `
+      UPDATE operation_jobs
+         SET status = 'queued', last_error = ?, claim_token = NULL,
+             claim_expires_at = NULL, next_attempt_at = unixepoch() + ?,
+             updated_at = unixepoch()
+       WHERE id = ? AND event_id = ? AND organisation_id = ?
+         AND type = 'webhook.deliver' AND status = 'running'
+         AND claim_token = ?
+         AND EXISTS (
+           SELECT 1 FROM webhook_deliveries wd
+            WHERE wd.id = ? AND wd.status = 'queued'
+              AND wd.next_attempt_at IS NOT NULL
+         )
+    `,
+    ).bind(
+      `${messageText} Retrying automatically in ${delaySeconds} seconds.`.slice(
+        0,
+        2_000,
+      ),
+      delaySeconds,
+      message.operationId,
+      message.eventId,
+      message.organisationId,
+      claimToken,
+      message.deliveryId,
+    ),
+    env.DB.prepare(
+      `
+      INSERT INTO event_changes (
+        event_id, entity_type, entity_id, change_type, correlation_id, created_at
+      )
+      SELECT ?, 'operation', ?, 'progress', o.correlation_id, unixepoch()
+        FROM operation_jobs o
+       WHERE o.id = ? AND o.event_id = ? AND o.status = 'queued'
+         AND changes() = 1
+      RETURNING sequence
+    `,
+    ).bind(
+      message.eventId,
+      message.operationId,
+      message.operationId,
+      message.eventId,
+    ),
+  ]);
+  if ((results[3].meta.changes ?? 0) !== 1) {
+    throw new Error(
+      "The webhook retry could not be recorded under the active operation claim.",
+    );
+  }
+  await dispatchProviderRetry(env, message, delaySeconds);
+  await notifyRealtimeAfterCommit(
+    env,
+    { organisationId: message.organisationId, eventId: message.eventId },
+    returnedChangeSequence(results[4]),
+    message.operationId,
+  );
+}
+
+async function finishTerminalFailure(
+  input: WebhookFailureInput,
+  description: { messageText: string; errorCode: string },
+) {
+  const { env, message, record, claimToken, response } = input;
+  const { messageText, errorCode } = description;
+  const excerpt = response ? await responseExcerpt(response) : null;
+  const results = await env.DB.batch([
+    attemptStatement(input, messageText, excerpt),
     env.DB.prepare(
       `
       UPDATE webhook_deliveries
@@ -260,6 +450,7 @@ export async function processWebhookDelivery(
   let record = await env.DB.prepare(
     `
     SELECT wd.id AS deliveryId, wd.status AS deliveryStatus,
+           wd.attempt_count AS attemptCount,
            wd.event_type AS eventType,
            wd.payload_json AS payloadJson, we.id AS endpointId,
            we.status AS endpointStatus, we.url AS endpointUrl,
@@ -316,13 +507,16 @@ export async function processWebhookDelivery(
          SET status = 'running', started_at = COALESCE(started_at, unixepoch()),
              attempt_count = attempt_count + 1, last_error = NULL,
              completed_at = NULL, claim_token = ?,
-             claim_expires_at = unixepoch() + ?, updated_at = unixepoch()
+             claim_expires_at = unixepoch() + ?, next_attempt_at = NULL,
+             updated_at = unixepoch()
        WHERE id = ? AND event_id = ? AND organisation_id = ?
          AND type = 'webhook.deliver' AND idempotency_key = ?
          AND (
            status IN ('queued','received','retrying','queue_failed')
            OR (status = 'running' AND COALESCE(claim_expires_at, 0) <= unixepoch())
          )
+         -- A recorded provider retry is not claimable before it is due.
+         AND COALESCE(next_attempt_at, 0) <= unixepoch()
     `,
     ).bind(
       claimToken,
@@ -394,6 +588,7 @@ export async function processWebhookDelivery(
     ) {
       throw new QueueClaimLeaseBusyError();
     }
+    assertOperationRetryDue(current);
   }
   if (!claims.every((claim) => (claim.meta.changes ?? 0) === 1)) {
     throw new Error(
@@ -485,6 +680,8 @@ export async function processWebhookDelivery(
       },
       body: record.payloadJson,
       signal: AbortSignal.timeout(15_000),
+    }).catch((error: unknown) => {
+      throw new WebhookRequestError(error);
     });
   } catch (error) {
     await finishFailure({

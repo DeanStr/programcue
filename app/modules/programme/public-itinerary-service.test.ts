@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { cloudflareContext } from "~/platform/cloudflare-context";
 import { ensureDemoData } from "~/platform/demo/seed.server";
+import { cookieValue } from "~/platform/http/request-cookie";
 import {
   action as publicProgrammePageAction,
   loader as publicProgrammePageLoader,
@@ -17,7 +18,6 @@ import {
   PublicProgrammeService,
   PublishedProgrammeItineraryNotFoundError,
   PublishedProgrammeSessionNotFoundError,
-  readCookie,
 } from "./public-programme-service.server";
 
 describe("published programme and itinerary", () => {
@@ -1098,7 +1098,7 @@ describe("published programme and itinerary", () => {
       ),
     ).not.toContain("; Secure");
     expect(
-      readCookie(
+      cookieValue(
         new Request("https://programme.example/event", {
           headers: { cookie: "program_cue_itinerary=%not-valid" },
         }),

@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { eventBoundaryCalendarDate } from "~/lib/schedule-time";
 import { publicEventBrandAssetPath } from "~/modules/events/event-branding";
 import { PublicProgrammeService } from "~/modules/programme/public-programme-service.server";
 import type { PublishedProgramme } from "~/modules/programme/public-programme-types";
-import { eventBoundaryCalendarDate } from "~/modules/schedule/schedule-time";
 import { parsePublicApplicationProjection } from "~/modules/submissions/submission-availability";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   PublicRecordingService,
   type PublishedPublicRecording,
@@ -59,13 +60,7 @@ const revisionCommandResponseSchema = z.object({
 });
 
 async function publicSiteContentRevision(event: PublicSiteEvent) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(event)),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(JSON.stringify(event));
 }
 
 type SiteRow = {

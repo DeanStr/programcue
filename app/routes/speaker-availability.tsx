@@ -5,11 +5,11 @@ import { SpeakerActionNotice } from "~/components/speaker-action-notice";
 import { useSpeakerWorkspace } from "~/components/speaker-workspace-context";
 import { Button } from "~/components/ui/button";
 import { useConfirm } from "~/components/ui/confirm-dialog";
-import { ScheduleRevisionConflictError } from "~/modules/schedule/schedule-errors";
 import {
   eventBoundaryCalendarDate,
   formatEventLocalAvailabilityWindow,
-} from "~/modules/schedule/schedule-time";
+} from "~/lib/schedule-time";
+import { ScheduleRevisionConflictError } from "~/modules/schedule/schedule-errors";
 import {
   SpeakerAdminStateError,
   SpeakerService,

@@ -2,7 +2,7 @@ import { Sparkles } from "lucide-react";
 import { Link, useFetcher } from "react-router";
 import { useReviewWorkbenchModel } from "~/components/review-workbench-model";
 import { Button } from "~/components/ui/button";
-import { statusPresentation } from "~/components/ui/status-presentation";
+import { statusPresentation } from "~/lib/status-presentation";
 import { buildUnansweredReviewerAiImport } from "~/modules/evaluations/reviewer-ai-import";
 import type { action } from "~/routes/review-workbench.server";
 

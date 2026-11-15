@@ -1,8 +1,9 @@
 import { env } from "cloudflare:test";
 import { RouterContextProvider } from "react-router";
 import { beforeEach, describe, expect, it } from "vitest";
-
+import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import { cloudflareContext } from "~/platform/cloudflare-context";
+import { sha256Hex } from "~/platform/security/sha256";
 import { action, loader } from "~/routes/programme-preview";
 import {
   ScheduleReviewLinkExpiredError,
@@ -15,10 +16,7 @@ import {
   SCHEDULE_REVIEW_LINK_INACTIVE_LIST_LIMIT,
   ScheduleReviewLinkService,
 } from "./schedule-review-link-service.server";
-import {
-  createScheduleReviewToken,
-  hashScheduleReviewToken,
-} from "./schedule-review-token.server";
+import { createScheduleReviewToken } from "./schedule-review-token.server";
 import { SCHEDULE_REVIEW_LINK_ACKNOWLEDGEMENT } from "./schedule-schema";
 import { ScheduleService } from "./schedule-service.server";
 import {
@@ -27,7 +25,6 @@ import {
   scheduleTestEnv,
   scheduleTestViewer as viewer,
 } from "./schedule-service-test-fixture";
-import { eventLocalTimeEpoch } from "./schedule-time";
 
 beforeEach(prepareScheduleServiceTest);
 
@@ -410,7 +407,7 @@ describe("schedule review links", () => {
         viewer.organisationId,
         viewer.eventId,
         workspace.version!.id,
-        await hashScheduleReviewToken(expiredToken),
+        await sha256Hex(expiredToken),
         viewer.personId,
         crypto.randomUUID(),
       ),
@@ -426,7 +423,7 @@ describe("schedule review links", () => {
         viewer.organisationId,
         viewer.eventId,
         workspace.version!.id,
-        await hashScheduleReviewToken(corruptToken),
+        await sha256Hex(corruptToken),
         viewer.personId,
         crypto.randomUUID(),
       ),
@@ -711,7 +708,7 @@ describe("schedule review links", () => {
         viewer.organisationId,
         viewer.eventId,
         workspace.version!.id,
-        await hashScheduleReviewToken(createScheduleReviewToken()),
+        await sha256Hex(createScheduleReviewToken()),
         viewer.personId,
         crypto.randomUUID(),
       )

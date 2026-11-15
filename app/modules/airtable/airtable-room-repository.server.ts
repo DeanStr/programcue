@@ -1,9 +1,9 @@
 import { z } from "zod";
+import type { Viewer } from "~/platform/auth/authorize.server";
 import {
   decryptIntegrationCredentials,
   encryptIntegrationCredentials,
-} from "~/modules/integrations/integration-credentials.server";
-import type { Viewer } from "~/platform/auth/authorize.server";
+} from "~/platform/security/integration-credentials.server";
 import {
   AirtableClient,
   AirtableProviderError,

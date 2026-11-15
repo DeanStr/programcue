@@ -8,7 +8,7 @@ import {
 import { useEvaluationAdminModel } from "~/components/evaluation-admin-model";
 import { Button, ButtonLink } from "~/components/ui/button";
 import { EventDateTime } from "~/components/ui/event-date-time";
-import { statusPresentation } from "~/components/ui/status-presentation";
+import { statusPresentation } from "~/lib/status-presentation";
 
 type EvaluationResult = ReturnType<
   typeof useEvaluationAdminModel

@@ -1,8 +1,13 @@
 import { env } from "cloudflare:test";
+import { serializeSignedCookie } from "better-call";
+import { RouterContextProvider } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CommunicationService } from "~/modules/communications/communication-service.server";
 import { ensureDemoSpeakerData } from "~/modules/speakers/demo.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { cloudflareContext } from "~/platform/cloudflare-context";
+import { loader as sponsorIndexLoader } from "~/routes/sponsor-index";
+import { loader as sponsorPortalLoader } from "~/routes/sponsor-portal";
 import { type SponsorPerson, SponsorStateError } from "./sponsor-schema";
 import { SponsorService } from "./sponsor-service.server";
 
@@ -138,6 +143,74 @@ describe("company-scoped sponsor workflow", () => {
         .bind(person.personId)
         .first(),
     ).toEqual(before);
+  });
+  it("opens the portal for a matching contact only after the session proves its email", async () => {
+    const email = `contact-${key()}@example.com`;
+    await service.addContact(
+      viewer,
+      sponsorId,
+      { name: "Claimed", email },
+      key(),
+    );
+    const personId = `person-unproven-${key()}`;
+    const token = `session-${key()}`;
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO people (id, email, display_name, email_verified, profile_status, created_at, updated_at)
+         VALUES (?, ?, 'Claimed', 0, 'draft', unixepoch(), unixepoch())`,
+      ).bind(personId, email),
+      env.DB.prepare(
+        `INSERT INTO auth_sessions (id, person_id, token, expires_at, created_at, updated_at)
+         VALUES (?, ?, ?, unixepoch() + 3600, unixepoch(), unixepoch())`,
+      ).bind(key(), personId, token),
+    ]);
+    const cookie = await serializeSignedCookie(
+      "better-auth.session_token",
+      token,
+      String(testEnv.BETTER_AUTH_SECRET),
+    );
+    const accountEnv = {
+      ...testEnv,
+      APP_ENV: "production",
+      DEMO_MODE: "false",
+      EVALUATION_MODE: "false",
+    } as unknown as CloudflareEnvironment;
+    const routeContext = new RouterContextProvider();
+    routeContext.set(cloudflareContext, {
+      env: accountEnv,
+      ctx: {} as ExecutionContext,
+    });
+    const index = () =>
+      sponsorIndexLoader({
+        request: new Request("http://localhost/sponsor", {
+          headers: { cookie },
+        }),
+        params: {},
+        context: routeContext,
+      } as never);
+    const portalPath = `/sponsor/${viewer.eventId}/${sponsorId}`;
+
+    const indexRedirect = (await index().catch((error) => error)) as Response;
+    expect(indexRedirect.status).toBe(302);
+    expect(indexRedirect.headers.get("location")).toBe(
+      "/sign-in?returnTo=%2Fsponsor",
+    );
+    const portalRedirect = (await sponsorPortalLoader({
+      request: new Request(`http://localhost${portalPath}`, {
+        headers: { cookie },
+      }),
+      params: { eventId: viewer.eventId, sponsorId },
+      context: routeContext,
+    } as never).catch((error) => error)) as Response;
+    expect(portalRedirect.status).toBe(302);
+    expect(portalRedirect.headers.get("location")).toBe(
+      `/sign-in?returnTo=${encodeURIComponent(portalPath)}`,
+    );
+
+    await env.DB.prepare("UPDATE people SET email_verified = 1 WHERE id = ?")
+      .bind(personId)
+      .run();
+    expect((await index()).sponsors.map((s) => s.id)).toContain(sponsorId);
   });
   it("enforces an atomic quota, idempotent draft saves and withdrawal releasing the slot", async () => {
     await accepted();

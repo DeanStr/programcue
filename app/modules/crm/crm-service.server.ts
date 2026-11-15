@@ -1,14 +1,16 @@
 import { z } from "zod";
+import {
+  existingPersonOrganisationRelationshipSql,
+  organisationRelationshipBindings,
+  unavailableExistingEmails,
+} from "~/modules/people/person-organisation-relationship.server";
 import type { OrganisationAdministrator } from "~/platform/auth/organisation.server";
 import {
   CONTACT_IDENTITY_INVARIANT_MESSAGE,
   CONTACT_RELATIONSHIP_REQUIRED_MESSAGE,
   contactScopeBindings,
   contactScopeCte,
-  existingPersonOrganisationRelationshipSql,
   isContactRelationshipConstraint,
-  organisationRelationshipBindings,
-  unavailableExistingEmails,
 } from "./crm-contact-scope.server";
 import { CrmStateError } from "./crm-errors";
 import { CrmImportService } from "./crm-import-service.server";
@@ -268,7 +270,6 @@ export class CrmService {
       ...new Set(z.array(crmPersonIdSchema).max(500).parse(rawPersonIds)),
     ];
     if (!personIds.length) return [];
-    const placeholders = personIds.map(() => "?").join(",");
     const rows = await this.env.DB.prepare(
       `${contactScopeCte}
        SELECT person.id AS personId,
@@ -278,11 +279,11 @@ export class CrmService {
          FROM organisation_contact_ids scoped
          JOIN people person ON person.id = scoped.person_id
          LEFT JOIN scoped_contact_profiles profile ON profile.person_id = person.id
-        WHERE person.id IN (${placeholders})
+        WHERE person.id IN (SELECT value FROM json_each(?))
         ORDER BY COALESCE(profile.display_name, person.display_name) COLLATE NOCASE,
                  person.id`,
     )
-      .bind(...contactScopeBindings(viewer), ...personIds)
+      .bind(...contactScopeBindings(viewer), JSON.stringify(personIds))
       .all<{
         personId: string;
         name: string;

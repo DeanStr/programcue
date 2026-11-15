@@ -1,3 +1,10 @@
+import {
+  eventCalendarDayBoundaries,
+  eventDayUsableScheduleSlots,
+  eventLocalTimeEpoch,
+  SCHEDULE_DAY_END_HOUR,
+} from "~/lib/schedule-time";
+import { sha256Hex } from "~/platform/security/sha256";
 import { ScheduleConfigurationError } from "./schedule-errors";
 import {
   detectScheduleConflicts,
@@ -5,12 +12,6 @@ import {
   type ScheduledItem,
 } from "./schedule-rules";
 import type { ScheduleWorkspace } from "./schedule-service.server";
-import {
-  eventCalendarDayBoundaries,
-  eventDayUsableScheduleSlots,
-  eventLocalTimeEpoch,
-  SCHEDULE_DAY_END_HOUR,
-} from "./schedule-time";
 
 export const AUTO_ENTRY_PREFIX = "auto:";
 
@@ -461,11 +462,5 @@ export async function autoPlacementRequestHash(value: unknown) {
             : value;
         })()
       : value;
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(stableValue(canonicalValue))),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256Hex(JSON.stringify(stableValue(canonicalValue)));
 }

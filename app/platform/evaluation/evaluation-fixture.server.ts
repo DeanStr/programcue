@@ -33,6 +33,7 @@ import {
   findPeopleLinkedOutsideEvaluationOrganisation,
   findPersonLinkedOutsideEvaluationOrganisation,
 } from "~/platform/evaluation/evaluation-identity-isolation.server";
+import { EVALUATION_FIXTURE_EMAIL_PEOPLE } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import { requireRuntimeMode } from "~/platform/runtime-environment.server";
 
 const EVALUATION_SENDER_ID = "sender-production-evaluation-fixture";
@@ -40,14 +41,6 @@ const EVALUATION_ORGANISATION_SLUG = "future-events-association";
 const EVALUATION_EVENT_SLUG = "future-of-events-2027";
 const EVALUATION_ORGANIZER_MEMBERSHIP_ID =
   "membership-production-evaluation-organizer-org";
-const EVALUATION_FIXTURE_EMAIL_PEOPLE = {
-  organizer: SBEK_FIXTURE_PEOPLE.organizer,
-  speaker: SBEK_FIXTURE_PEOPLE.speaker,
-  speaker2: SBEK_FIXTURE_PEOPLE.speaker2,
-  reviewer: SBEK_FIXTURE_PEOPLE.reviewer,
-  showcaseSubmitter: DEMO_IDENTITIES.submitter,
-  showcaseSpeaker: DEMO_IDENTITIES.speaker,
-} as const;
 const deliverableEmailSchema = z
   .email()
   .transform((value) => value.trim().toLowerCase())

@@ -21,6 +21,7 @@ import {
   correlationId,
   readJson,
   requireIdempotencyKey,
+  requireSameOrigin,
 } from "~/platform/api/api.server";
 import { ApiParticipantService } from "~/platform/api/api-participant-service.server";
 import { requireEventRole } from "~/platform/auth/authorize.server";
@@ -84,16 +85,6 @@ const inviteCoSpeakerSchema = acceptedCoSpeakerInvitationSchema
   .omit({ submissionId: true })
   .extend({ confirmed: z.literal(true) })
   .strict();
-
-function requireSameOrigin(request: Request) {
-  if (request.headers.get("origin") !== new URL(request.url).origin) {
-    throw new ApiError(
-      403,
-      "SAME_ORIGIN_REQUIRED",
-      "Participant mutations require an exact same-origin request",
-    );
-  }
-}
 
 function participantCommandError(error: unknown) {
   if (error instanceof ZodError) {
@@ -177,7 +168,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
         "Participant submission commands require POST",
       );
     }
-    requireSameOrigin(request);
+    requireSameOrigin(
+      request,
+      "Participant mutations require an exact same-origin request",
+    );
     if (!params.eventId || !params.submissionId) {
       throw new ApiError(404, "SUBMISSION_NOT_FOUND", "Submission not found");
     }

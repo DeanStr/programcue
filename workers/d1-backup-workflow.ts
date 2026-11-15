@@ -14,6 +14,7 @@ import {
   sourceRevisionForLog,
 } from "../app/platform/observability/source-revision.server";
 import { requireRuntimeMode } from "../app/platform/runtime-environment.server";
+import { bytesToHex } from "../app/platform/security/bytes";
 
 export const D1_BACKUP_CRON = "17 2 * * *";
 export const D1_BACKUP_MONITOR_CRON = "47 3 * * *";
@@ -173,13 +174,6 @@ function isFetchTimeout(error: unknown) {
   );
 }
 
-function digestHex(value: ArrayBuffer | Uint8Array) {
-  const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
-}
-
 async function digestReadableStream(source: ReadableStream<Uint8Array>) {
   const digestStream = new (crypto as CloudflareStreamingCrypto).DigestStream(
     "SHA-256",
@@ -203,7 +197,7 @@ async function digestReadableStream(source: ReadableStream<Uint8Array>) {
   }
   return {
     bytes: typeof written === "bigint" ? Number(written) : written,
-    sha256: digestHex(await digest),
+    sha256: bytesToHex(await digest),
   };
 }
 
@@ -245,7 +239,7 @@ function startIncrementalDigestPipe(
         );
       }
       await writer.close();
-      return { bytes, sha256: digestHex(hasher.digest()) };
+      return { bytes, sha256: bytesToHex(hasher.digest()) };
     } catch (error) {
       await abort(error);
       throw error;

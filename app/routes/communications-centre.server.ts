@@ -46,8 +46,8 @@ import {
   missingStarterCategories,
 } from "~/modules/communications/starter-templates.server";
 import { EventService } from "~/modules/events/event-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import type { Viewer } from "~/platform/auth/authorize.server";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import type { Route } from "./+types/communications-centre";
 
 export type ActionResult = {
@@ -92,17 +92,11 @@ function senderDnsRecords(records: ReadonlyArray<unknown>): SenderDnsRecordSet {
   return { readable, unreadable };
 }
 
-async function viewerFor(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  return requireCurrentEventRole(request, env, ["owner", "administrator"]);
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const search = new URL(request.url).searchParams;
   const activeFilter =
     search.get("filter") === "failed" ? ("failed" as const) : null;
@@ -291,11 +285,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
 export type CommunicationsCentreLoaderData = Awaited<ReturnType<typeof loader>>;
 
-type CommunicationsViewer = Awaited<ReturnType<typeof viewerFor>>;
-
 type CommunicationsIntentContext = {
   env: CloudflareEnvironment;
-  viewer: CommunicationsViewer;
+  viewer: Viewer;
   service: CommunicationService;
   form: FormData;
   intent: string;
@@ -595,8 +587,10 @@ async function handleCalendarCommunicationIntent({
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await viewerFor(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const service = new CommunicationService(env);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");

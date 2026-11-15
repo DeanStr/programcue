@@ -13,7 +13,9 @@ import {
   assertEvaluationPeopleAreDedicated,
   EvaluationIdentityIsolationError,
 } from "~/platform/evaluation/evaluation-identity-isolation.server";
+import { cookieValue } from "~/platform/http/request-cookie";
 import { requireRuntimeMode } from "~/platform/runtime-environment.server";
+import { bytesToBase64Url } from "~/platform/security/bytes";
 
 export const EVALUATION_SESSION_COOKIE = "__Host-program_cue_evaluation";
 const SESSION_SECONDS = 60 * 60 * 8;
@@ -236,15 +238,6 @@ function configuredAccessCode(env: CloudflareEnvironment) {
   return value;
 }
 
-function base64UrlEncode(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
 function base64UrlDecode(value: string) {
   if (!/^[A-Za-z0-9_-]+$/u.test(value)) throw new Error("Invalid encoding.");
   const padded = value.replaceAll("-", "+").replaceAll("_", "/");
@@ -268,18 +261,17 @@ async function sign(payload: string, secret: string) {
     await signingKey(secret),
     new TextEncoder().encode(payload),
   );
-  return base64UrlEncode(new Uint8Array(signature));
+  return bytesToBase64Url(new Uint8Array(signature));
 }
 
-function cookieValue(request: Request) {
-  for (const item of (request.headers.get("cookie") ?? "").split(";")) {
-    const [key, ...value] = item.trim().split("=");
-    if (key !== EVALUATION_SESSION_COOKIE) continue;
-    try {
-      return decodeURIComponent(value.join("="));
-    } catch {}
-  }
-  return null;
+/**
+ * The root document renders the selected evaluation persona whenever this
+ * cookie verifies, so any response to a request carrying it is personalised.
+ * Presence alone is enough to opt out of shared caching; verification is not
+ * needed to make that conservative choice.
+ */
+export function requestCarriesEvaluationSessionCookie(request: Request) {
+  return cookieValue(request, EVALUATION_SESSION_COOKIE) !== null;
 }
 
 export function isEvaluationIdentityKey(
@@ -337,7 +329,7 @@ async function signedEvaluationSessionCookie(
     fixtureGeneration,
     expiresAt: now + SESSION_SECONDS,
   };
-  const encodedPayload = base64UrlEncode(
+  const encodedPayload = bytesToBase64Url(
     new TextEncoder().encode(JSON.stringify(payload)),
   );
   const signature = await sign(encodedPayload, configuredSecret(env));
@@ -380,7 +372,7 @@ export async function readEvaluationSession(
   env: CloudflareEnvironment,
   now = Math.floor(Date.now() / 1000),
 ): Promise<EvaluationSessionPayload | null> {
-  const value = cookieValue(request);
+  const value = cookieValue(request, EVALUATION_SESSION_COOKIE);
   if (!value || value.length > 1_024) return null;
   const [encodedPayload, encodedSignature, ...rest] = value.split(".");
   if (!encodedPayload || !encodedSignature || rest.length) return null;

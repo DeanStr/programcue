@@ -5,6 +5,7 @@ import {
   FileScanDispatchQueueError,
 } from "~/modules/files/file-scan-dispatch.server";
 import { FileAccessError } from "~/modules/files/file-service.server";
+import { multipartMethodNotAllowed } from "~/modules/files/multipart-request.server";
 import {
   type ApplicantMultipartActor,
   FileMultipartConflictError,
@@ -76,15 +77,8 @@ function response(body: unknown, status = 200, headers?: HeadersInit) {
   });
 }
 
-function methodNotAllowed() {
-  return new Response("Method not allowed", {
-    status: 405,
-    headers: { allow: "POST", "cache-control": "no-store" },
-  });
-}
-
 export async function action({ request, params, context }: Route.ActionArgs) {
-  if (request.method !== "POST") return methodNotAllowed();
+  if (request.method !== "POST") return multipartMethodNotAllowed();
   if (!params.slug || !params.operation || !OPERATIONS.has(params.operation))
     return response({ error: "That upload step is not supported." }, 404);
   const { env } = getCloudflareContext(context);
@@ -252,5 +246,5 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 }
 
 export function loader() {
-  return methodNotAllowed();
+  return multipartMethodNotAllowed();
 }

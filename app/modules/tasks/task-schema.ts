@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { isCredentialFreeHttpsUrl } from "~/modules/events/https-url";
+import { isCredentialFreeHttpsUrl } from "~/lib/https-url";
 
 export function taskHasParticipantOwner(task: {
   ownerPersonId: string | null;

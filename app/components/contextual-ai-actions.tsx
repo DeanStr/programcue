@@ -1,7 +1,10 @@
 import { Sparkles } from "lucide-react";
 import { useFetcher } from "react-router";
 import { Button } from "~/components/ui/button";
-import type { AiProposalPreview, ContextualAiResult } from "./ai-types";
+import type {
+  AiProposalPreview,
+  ContextualAiResult,
+} from "~/modules/ai/ai-types";
 import {
   ContextualAiResultPanel,
   ProposalApproval,
@@ -23,7 +26,7 @@ function ContextAction({
   description,
   focusLabel,
 }: {
-  kind: "review_aid" | "readiness_summary" | "schedule_conflict_explanation";
+  kind: "readiness_summary" | "schedule_conflict_explanation";
   fields?: Record<string, string>;
   buttonLabel: string;
   pendingLabel: string;
@@ -66,19 +69,6 @@ function ContextAction({
         </p>
       ) : null}
     </div>
-  );
-}
-
-export function ReviewAidAction({ assignmentId }: { assignmentId: string }) {
-  return (
-    <ContextAction
-      kind="review_aid"
-      fields={{ assignmentId }}
-      buttonLabel="Generate advisory review aid"
-      pendingLabel="Comparing source with rubric…"
-      focusLabel="Review focus"
-      description="AI can map the submission to this rubric and identify missing evidence. It cannot score, submit or change your review."
-    />
   );
 }
 

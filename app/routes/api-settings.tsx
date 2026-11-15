@@ -23,9 +23,9 @@ import {
   ApiKeyService,
 } from "~/platform/api/api-key-service.server";
 import { apiKeyLifecycleState } from "~/platform/api/api-key-state";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
 import { requireRecentAuthentication } from "~/platform/auth/recent-authentication.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { EVALUATION_CREDENTIALS_UNAVAILABLE_MESSAGE } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import { outboundWebhookEventTypes } from "~/platform/operations/webhook-schema";
 import {
   WebhookEndpointCredentialsErasedError,
@@ -37,33 +37,41 @@ import type { Route } from "./+types/api-settings";
 
 export const meta = () => [{ title: "API & webhooks · Program Cue" }];
 
-async function administrator(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-  recentAuthentication = false,
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  if (recentAuthentication) requireRecentAuthentication(request, viewer);
-  return { env, viewer };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   return {
     keys: await new ApiKeyService(env).list(viewer),
     webhooks: await new WebhookService(env).list(viewer),
     webhookEventTypes: outboundWebhookEventTypes,
     scopes: API_KEY_SCOPES,
     generatedAt: Math.floor(Date.now() / 1_000),
+    credentialsUnavailable: viewer.evaluation
+      ? EVALUATION_CREDENTIALS_UNAVAILABLE_MESSAGE
+      : null,
   };
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
-  const { env, viewer } = await administrator(request, context, true);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
+  if (viewer.evaluation) {
+    return data(
+      {
+        ok: false as const,
+        message: EVALUATION_CREDENTIALS_UNAVAILABLE_MESSAGE,
+        token: null,
+        webhookSecret: null,
+        operationId: null,
+      },
+      { status: 403 },
+    );
+  }
+  requireRecentAuthentication(request, viewer);
   const form = await request.formData();
   const service = new ApiKeyService(env);
   const webhookService = new WebhookService(env);
@@ -325,6 +333,15 @@ export default function ApiSettings({ loaderData }: Route.ComponentProps) {
           <ButtonLink to="/api/docs">API reference</ButtonLink>
         </div>
       </div>
+      {loaderData.credentialsUnavailable && !actionData ? (
+        <div className="pc-status-notice" role="status">
+          <AlertTriangle aria-hidden size={18} />
+          <div className="pc-status-notice-copy">
+            <strong>Unavailable in evaluation</strong>
+            <div>{loaderData.credentialsUnavailable}</div>
+          </div>
+        </div>
+      ) : null}
       {actionData ? (
         <div
           className={`pc-status-notice ${actionData.ok ? "is-success" : "is-danger"}`}

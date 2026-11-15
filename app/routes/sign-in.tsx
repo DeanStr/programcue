@@ -11,6 +11,7 @@ import { TurnstileWidget } from "~/components/turnstile-widget";
 import { Button, ButtonAnchor } from "~/components/ui/button";
 import {
   createAuth,
+  EMAIL_NOT_VERIFIED_ERROR,
   ParticipantOAuthConfigurationError,
   participantOAuthConfiguration,
 } from "~/platform/auth/auth.server";
@@ -102,32 +103,48 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const session = await createAuth(env).api.getSession({
     headers: request.headers,
   });
-  if (session?.user && !requestedLinkProvider && !reauthentication) {
+  const verifiedSession =
+    session?.user && session.user.emailVerified === true ? session : null;
+  // An unverified session cannot open private workspaces, so returning it to
+  // returnTo would loop. It must prove its email with a link first.
+  const emailVerificationRequired = Boolean(session?.user && !verifiedSession);
+  if (verifiedSession && !requestedLinkProvider && !reauthentication) {
     return redirect(returnTo);
   }
   return {
     returnTo,
     reauthentication,
-    sessionEmail: reauthentication ? (session?.user.email ?? null) : null,
+    emailVerificationRequired,
+    sessionEmail:
+      reauthentication || emailVerificationRequired
+        ? (session?.user.email ?? null)
+        : null,
     oauthError: oauthError !== null,
+    oauthEmailNotVerified: oauthError === EMAIL_NOT_VERIFIED_ERROR,
     microsoftNeedsEmailProof:
       oauthProvider === "microsoft" &&
-      oauthError === MICROSOFT_ACCOUNT_NOT_LINKED,
+      (oauthError === MICROSOFT_ACCOUNT_NOT_LINKED ||
+        oauthError === EMAIL_NOT_VERIFIED_ERROR),
     linkRequest:
-      session?.user && requestedLinkProvider === "microsoft"
+      verifiedSession && requestedLinkProvider === "microsoft"
         ? {
             provider: "microsoft" as const,
-            email: session.user.email,
+            email: verifiedSession.user.email,
             failed: url.searchParams.has("linkError"),
           }
         : null,
-    socialProviders: {
-      // Google documents account selection and consent prompts, but neither
-      // proves a fresh authentication event. Keep Google for ordinary sign-in;
-      // privileged confirmation uses the email link or Microsoft's login prompt.
-      google: !reauthentication && participantOAuth.google !== null,
-      microsoft: participantOAuth.microsoft !== null,
-    },
+    socialProviders: emailVerificationRequired
+      ? // A provider sign-in would not revoke the unproven login methods that
+        // an email link removes, so only the email link is offered.
+        { google: false, microsoft: false }
+      : {
+          // Google documents account selection and consent prompts, but
+          // neither proves a fresh authentication event. Keep Google for
+          // ordinary sign-in; privileged confirmation uses the email link or
+          // Microsoft's login prompt.
+          google: !reauthentication && participantOAuth.google !== null,
+          microsoft: participantOAuth.microsoft !== null,
+        },
     turnstileSiteKey: publicAbuseClientConfiguration(env).turnstileSiteKey,
   };
 }
@@ -272,7 +289,7 @@ async function beginSocialLink(
   }
   const auth = createAuth(env);
   const session = await auth.api.getSession({ headers: request.headers });
-  if (!session?.user) {
+  if (session?.user.emailVerified !== true) {
     return data(
       {
         ok: false,
@@ -517,11 +534,19 @@ export default function SignIn({ loaderData }: Route.ComponentProps) {
           <BrandMark />
           <span>Program Cue</span>
         </div>
-        <h1>{loaderData.reauthentication ? "Sign in again" : "Sign in"}</h1>
+        <h1>
+          {loaderData.emailVerificationRequired
+            ? "Confirm your email"
+            : loaderData.reauthentication
+              ? "Sign in again"
+              : "Sign in"}
+        </h1>
         <p className="subtle">
-          {loaderData.reauthentication
-            ? "Confirm your identity before changing API keys or webhook credentials."
-            : "Sign in or create an account. Email links expire after five minutes."}
+          {loaderData.emailVerificationRequired
+            ? `Your sign-in provider did not confirm ${loaderData.sessionEmail ?? "this email address"}. Open a one-time email link to prove you control it before using Program Cue workspaces.`
+            : loaderData.reauthentication
+              ? "Confirm your identity before changing API keys or webhook credentials."
+              : "Sign in or create an account. Email links expire after five minutes."}
         </p>
         {actionData ? (
           <p
@@ -534,8 +559,13 @@ export default function SignIn({ loaderData }: Route.ComponentProps) {
         {!actionData && loaderData.microsoftNeedsEmailProof ? (
           <p className="validation-item error" role="alert">
             Microsoft needs a one-time email check before it can be linked.
-            Enter your invited email below; after opening the link, you will
+            Enter the same email address below; after opening the link, you will
             return here to finish Microsoft setup.
+          </p>
+        ) : !actionData && loaderData.oauthEmailNotVerified ? (
+          <p className="validation-item error" role="alert">
+            Your sign-in provider did not confirm your email address. Use an
+            email sign-in link instead.
           </p>
         ) : !actionData && loaderData.oauthError ? (
           <p className="validation-item error" role="alert">

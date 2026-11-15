@@ -103,7 +103,6 @@ export class PublishedHeadshotService {
       ? personIds.filter((personId) => BUNDLED_FIXTURE_HEADSHOTS[personId])
       : [];
     if (!bundledHeadshotPersonIds.length) return new Set<string>();
-    const placeholders = bundledHeadshotPersonIds.map(() => "?").join(", ");
     const rows = await this.env.DB.prepare(
       `
       SELECT DISTINCT person.id AS personId
@@ -134,10 +133,10 @@ export class PublishedHeadshotService {
          AND relation.visibility = 'public'
          AND relation.participation_status = 'confirmed'
          AND person.profile_status = 'published'
-         AND person.id IN (${placeholders})
+         AND person.id IN (SELECT value FROM json_each(?))
     `,
     )
-      .bind(versionId, eventId, ...bundledHeadshotPersonIds)
+      .bind(versionId, eventId, JSON.stringify(bundledHeadshotPersonIds))
       .all<{ personId: string }>();
     return new Set(rows.results.map((row) => row.personId));
   }
@@ -179,7 +178,6 @@ export class PublishedHeadshotService {
     speakers: PublishedSpeakerPreview[],
   ) {
     if (!speakers.length) return [];
-    const placeholders = speakers.map(() => "?").join(", ");
     const rows = await this.env.DB.prepare(
       `
       SELECT DISTINCT person.id AS personId
@@ -221,10 +219,14 @@ export class PublishedHeadshotService {
          AND version.replaced_at IS NULL AND version.deleted_at IS NULL
          AND version.object_etag IS NOT NULL
          AND version.detected_content_type IN ('image/jpeg', 'image/png', 'image/webp')
-         AND person.id IN (${placeholders})
+         AND person.id IN (SELECT value FROM json_each(?))
     `,
     )
-      .bind(version.id, event.id, ...speakers.map((speaker) => speaker.id))
+      .bind(
+        version.id,
+        event.id,
+        JSON.stringify(speakers.map((speaker) => speaker.id)),
+      )
       .all<{ personId: string }>();
     const personIds = new Set(rows.results.map((row) => row.personId));
     const assetPersonIds = await this.currentPublicHeadshotPersonIds(
@@ -248,7 +250,6 @@ export class PublishedHeadshotService {
     speakers: PublishedSpeaker[],
   ) {
     if (!speakers.length) return [];
-    const placeholders = speakers.map(() => "?").join(", ");
     const rows = await this.env.DB.prepare(
       `
       SELECT DISTINCT person.id AS personId
@@ -291,10 +292,14 @@ export class PublishedHeadshotService {
          AND file_version.deleted_at IS NULL
          AND file_version.object_etag IS NOT NULL
          AND file_version.detected_content_type IN ('image/jpeg', 'image/png', 'image/webp')
-         AND person.id IN (${placeholders})
+         AND person.id IN (SELECT value FROM json_each(?))
     `,
     )
-      .bind(version.id, event.id, ...speakers.map((speaker) => speaker.id))
+      .bind(
+        version.id,
+        event.id,
+        JSON.stringify(speakers.map((speaker) => speaker.id)),
+      )
       .all<{ personId: string }>();
     const personIds = new Set(rows.results.map((row) => row.personId));
     const assetPersonIds = await this.currentPublicHeadshotPersonIds(

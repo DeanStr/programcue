@@ -15,8 +15,8 @@ import { shortReference } from "~/lib/short-reference";
 import { slugify } from "~/lib/slug";
 import { isAirtableRepositoryError } from "~/modules/airtable/airtable-room-repository.server";
 import { EventRepositoryProvisioningError } from "~/modules/events/event-repository-provisioning.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
-import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
+import { EvaluationCredentialPermissionError } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import {
   EventCloneConfigurationError,
   EventCloneService,
@@ -25,20 +25,11 @@ import {
 import "~/styles/workspace-event-create.css";
 import type { Route } from "./+types/admin-event-clone";
 
-async function administrator(
-  request: Request,
-  context: Route.LoaderArgs["context"],
-) {
-  const { env } = getCloudflareContext(context);
-  const viewer = await requireCurrentEventRole(request, env, [
-    "owner",
-    "administrator",
-  ]);
-  return { env, viewer };
-}
-
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   return new EventCloneService(env).prepare(viewer);
 }
 
@@ -49,7 +40,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       headers: { allow: "POST" },
     });
   }
-  const { env, viewer } = await administrator(request, context);
+  const { env, viewer } = await requireCurrentEventAdministrator(
+    request,
+    context,
+  );
   const form = await request.formData();
   if (form.get("intent") !== "clone") {
     return data(
@@ -81,6 +75,12 @@ export async function action({ request, context }: Route.ActionArgs) {
       result,
     });
   } catch (error) {
+    if (error instanceof EvaluationCredentialPermissionError) {
+      return data(
+        { ok: false as const, message: error.message, result: null },
+        { status: 403 },
+      );
+    }
     if (error instanceof EventCloneConfigurationError) {
       return data(
         { ok: false as const, message: error.message, result: null },

@@ -53,6 +53,7 @@ export {
   FileMultipartStateError,
 } from "./multipart-upload-errors";
 
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   expectedPartCount,
   MULTIPART_EXPIRY_SECONDS,
@@ -66,7 +67,6 @@ import {
   normalizedManifest,
   REQUEST_CLAIM_SECONDS,
   REVOKED_COMPLETION_REASON,
-  sha256,
   type TaskEvidenceFilePolicy,
 } from "./multipart-upload-contract";
 
@@ -963,7 +963,7 @@ export class MultipartUploadService {
     let row = await this.access.loadByVersion(actor, input.versionId);
     const parts = normalizedManifest(input.parts, expectedPartCount(row));
     const manifestJson = JSON.stringify(parts);
-    const manifestHash = await sha256(manifestJson);
+    const manifestHash = await sha256Hex(manifestJson);
     if (
       row.status === "failed" &&
       row.lastError === REVOKED_COMPLETION_REASON

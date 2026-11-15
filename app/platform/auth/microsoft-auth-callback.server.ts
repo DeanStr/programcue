@@ -1,5 +1,7 @@
 import type { BetterAuthPlugin } from "better-auth";
 import { requireValue } from "~/lib/required-value";
+import { bytesToBase64Url } from "~/platform/security/bytes";
+import { sha256Bytes } from "~/platform/security/sha256";
 
 export const MICROSOFT_AUTH_CALLBACK_PATH = "/api/auth/callback/microsoft";
 
@@ -83,15 +85,6 @@ function requireRelaySecret(environment: CloudflareEnvironment) {
   return secret;
 }
 
-function encodeBase64Url(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
 function decodeBase64Url(value: string) {
   if (!/^[A-Za-z0-9_-]+$/u.test(value)) {
     throw new MicrosoftCallbackRelayError();
@@ -104,9 +97,8 @@ function decodeBase64Url(value: string) {
 }
 
 async function relayEncryptionKey(secret: string) {
-  const keyMaterial = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`${RELAY_ENCRYPTION_CONTEXT}:${secret}`),
+  const keyMaterial = await sha256Bytes(
+    `${RELAY_ENCRYPTION_CONTEXT}:${secret}`,
   );
   return crypto.subtle.importKey(
     "raw",
@@ -135,8 +127,8 @@ async function encryptRelayPayload(
   );
   return JSON.stringify({
     version: 1,
-    initializationVector: encodeBase64Url(initializationVector),
-    ciphertext: encodeBase64Url(new Uint8Array(ciphertext)),
+    initializationVector: bytesToBase64Url(initializationVector),
+    ciphertext: bytesToBase64Url(new Uint8Array(ciphertext)),
   } satisfies EncryptedRelayValue);
 }
 
@@ -180,7 +172,7 @@ async function decryptRelayPayload(
 }
 
 function randomRelayId() {
-  return encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+  return bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 }
 
 function boundedCallbackPayload(body: URLSearchParams, relayId: string) {

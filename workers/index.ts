@@ -31,6 +31,7 @@ import {
   requireSourceRevision,
   sourceRevisionForLog,
 } from "../app/platform/observability/source-revision.server";
+import { recoverStalledOperations } from "../app/platform/operations/operation-recovery.server";
 import { WebhookService } from "../app/platform/operations/webhook-service.server";
 import { EventRealtimeService } from "../app/platform/realtime/event-realtime.server";
 import {
@@ -439,13 +440,17 @@ export default {
   },
 
   async queue(batch, env) {
+    // Every message is backed by a durable D1 operation. While the runtime
+    // cannot process work, acknowledge without touching D1 instead of burning
+    // retries into the dead-letter queue: stalled-operation recovery
+    // re-dispatches the saved operations once the scheduler runs again, however
+    // long the window lasts.
+    let maintenance: boolean;
     try {
       requireRuntimeMode(env);
       requireSourceRevision(env);
       requireProductionRuntimeReadiness(env);
-      if (requireMaintenanceMode(env)) {
-        throw new Error("Production maintenance is in progress.");
-      }
+      maintenance = requireMaintenanceMode(env);
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -454,10 +459,28 @@ export default {
           subsystem: "runtime-configuration",
           event: "queue-validation-failed",
           errorName: error instanceof Error ? error.name : "UnknownError",
-          message: "Queue runtime configuration validation failed.",
+          deferredMessages: batch.messages.length,
+          message:
+            "Queue runtime configuration validation failed; messages were acknowledged unprocessed and their durable operations await recovery.",
         }),
       );
-      throw error;
+      batch.ackAll();
+      return;
+    }
+    if (maintenance) {
+      console.warn(
+        JSON.stringify({
+          level: "warning",
+          sourceRevision: sourceRevisionForLog(env),
+          subsystem: "maintenance",
+          event: "queue-work-deferred",
+          deferredMessages: batch.messages.length,
+          message:
+            "Queue work was acknowledged unprocessed during production maintenance; its durable operations await recovery.",
+        }),
+      );
+      batch.ackAll();
+      return;
     }
     await processWithConcurrency(batch.messages, 4, async (message) => {
       const body = message.body as { type?: unknown } | null;
@@ -485,18 +508,28 @@ export default {
       requireRuntimeMode(env);
       sourceRevision = requireSourceRevision(env);
       requireProductionRuntimeReadiness(env);
-      if (requireMaintenanceMode(env)) {
-        console.info(
-          JSON.stringify({
-            level: "info",
-            sourceRevision,
-            subsystem: "maintenance",
-            event: "scheduled-task-suppressed",
-            trigger: controller.cron,
-            message:
-              "Scheduled work was suppressed during production maintenance.",
-          }),
-        );
+      // The backup monitor only reads private R2, so it keeps running and
+      // reports a backup that maintenance prevented. Everything else touches
+      // D1 or providers and stays quiet until maintenance ends.
+      if (
+        requireMaintenanceMode(env) &&
+        controller.cron !== D1_BACKUP_MONITOR_CRON
+      ) {
+        const skippedBackup = controller.cron === D1_BACKUP_CRON;
+        const log = JSON.stringify({
+          level: skippedBackup ? "error" : "info",
+          sourceRevision,
+          subsystem: "maintenance",
+          event: skippedBackup
+            ? "d1-backup-skipped"
+            : "scheduled-task-suppressed",
+          trigger: controller.cron,
+          message: skippedBackup
+            ? "The daily D1 backup was not scheduled because production maintenance is active; the backup monitor will report it missing."
+            : "Scheduled work was suppressed during production maintenance.",
+        });
+        if (skippedBackup) console.error(log);
+        else console.info(log);
         return;
       }
     } catch (error) {
@@ -563,6 +596,9 @@ export default {
           "outbound-webhook-dispatch",
           new WebhookService(env).dispatchPendingEvents(),
         ),
+      );
+      ctx.waitUntil(
+        observe("stalled-operation-recovery", recoverStalledOperations(env)),
       );
       ctx.waitUntil(
         observe("communication-automation", runCommunicationAutomation(env)),

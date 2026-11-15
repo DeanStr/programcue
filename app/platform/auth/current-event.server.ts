@@ -1,4 +1,6 @@
-import { redirect } from "react-router";
+import { type RouterContextProvider, redirect } from "react-router";
+import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { cookieValue } from "~/platform/http/request-cookie";
 import { requireRuntimeMode } from "~/platform/runtime-environment.server";
 import {
   eventRoleAccessMessage,
@@ -33,17 +35,6 @@ export type AuthorisedEvent = {
 
 const EVENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 14;
-
-function cookieValue(request: Request, name: string) {
-  for (const item of (request.headers.get("cookie") ?? "").split(";")) {
-    const [key, ...value] = item.trim().split("=");
-    if (key !== name) continue;
-    try {
-      return decodeURIComponent(value.join("="));
-    } catch {}
-  }
-  return null;
-}
 
 function shouldUseLocalCookie(env: CloudflareEnvironment) {
   return requireRuntimeMode(env).appEnvironment !== "production";
@@ -330,6 +321,19 @@ export async function requireCurrentEventRole(
     allowedRoles,
     unauthenticatedBehavior,
   );
+}
+
+/** Shared guard for owner/administrator route modules. */
+export async function requireCurrentEventAdministrator(
+  request: Request,
+  context: Readonly<RouterContextProvider>,
+) {
+  const { env } = getCloudflareContext(context);
+  const viewer = await requireCurrentEventRole(request, env, [
+    "owner",
+    "administrator",
+  ]);
+  return { env, viewer };
 }
 
 export async function recordEventContextSwitch(

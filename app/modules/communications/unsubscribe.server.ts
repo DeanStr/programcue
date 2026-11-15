@@ -1,5 +1,5 @@
 import { z } from "zod";
-
+import { bytesToBase64Url } from "~/platform/security/bytes";
 import {
   type CommunicationCategory,
   communicationCategorySchema,
@@ -73,15 +73,6 @@ function applicationOrigin(env: CloudflareEnvironment) {
   return configured.origin;
 }
 
-function encodeBase64Url(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-}
-
 function decodeBase64Url(value: string) {
   if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new InvalidUnsubscribeTokenError();
   const standard = value.replaceAll("-", "+").replaceAll("_", "/");
@@ -111,7 +102,7 @@ async function signPayload(env: CloudflareEnvironment, encodedPayload: string) {
     await signingKey(requireSigningSecret(env), ["sign"]),
     new TextEncoder().encode(`${tokenPurpose}.${encodedPayload}`),
   );
-  return encodeBase64Url(new Uint8Array(signature));
+  return bytesToBase64Url(new Uint8Array(signature));
 }
 
 async function parseAndVerifyToken(
@@ -181,17 +172,22 @@ async function preferenceForToken(env: CloudflareEnvironment, token: string) {
   } satisfies UnsubscribePreference;
 }
 
+/**
+ * Queue delivery passes the delivery's creation time as `issuedAtSeconds`, so
+ * every provider attempt for one delivery renders the same link and body under
+ * the same idempotency key.
+ */
 export async function createCommunicationUnsubscribeUrl(
   env: CloudflareEnvironment,
   deliveryId: string,
-  nowSeconds = Math.floor(Date.now() / 1_000),
+  issuedAtSeconds = Math.floor(Date.now() / 1_000),
 ) {
   const payload = tokenPayloadSchema.parse({
     version: 1,
     deliveryId,
-    expiresAt: nowSeconds + tokenLifetimeSeconds,
+    expiresAt: issuedAtSeconds + tokenLifetimeSeconds,
   });
-  const encodedPayload = encodeBase64Url(
+  const encodedPayload = bytesToBase64Url(
     new TextEncoder().encode(JSON.stringify(payload)),
   );
   const token = `${encodedPayload}.${await signPayload(env, encodedPayload)}`;

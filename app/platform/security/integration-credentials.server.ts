@@ -1,5 +1,5 @@
 import { z } from "zod";
-
+import { bytesToBase64 } from "~/platform/security/bytes";
 import {
   credentialKeyCandidates,
   RotatingCredentialKeyConfigurationError,
@@ -36,12 +36,6 @@ function bytesFromBase64(value: string) {
       "INTEGRATION_CREDENTIALS_KEY must contain valid base64.",
     );
   }
-}
-
-function bytesToBase64(value: Uint8Array) {
-  let binary = "";
-  for (const byte of value) binary += String.fromCharCode(byte);
-  return btoa(binary);
 }
 
 async function integrationCredentialKeyring(

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseJson } from "~/lib/json";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { DEMO_ORGANISATION_ID } from "~/platform/demo/demo-identities";
 import {
@@ -125,14 +126,6 @@ export type AiProposalLifecycleDependencies = {
     result: AiProposalApprovalResult,
   ) => void | Promise<void>;
 };
-
-function parseJson(value: string, context: string) {
-  try {
-    return JSON.parse(value) as unknown;
-  } catch (error) {
-    throw new Error(`${context} contains invalid JSON.`, { cause: error });
-  }
-}
 
 export class AiProposalLifecycleService {
   private readonly now: () => Date;

@@ -11,82 +11,89 @@ import {
   EvaluationValidationError,
 } from "./evaluation-errors";
 import { moderationSchema, reviewReopenSchema } from "./evaluation-schema";
-import { EvaluationServiceFoundation } from "./evaluation-service-foundation.server";
+import {
+  assertEvaluationManager,
+  assertViewerEvent,
+  type EvaluationContext,
+  projectCommand,
+} from "./evaluation-service-foundation.server";
 import { reviewableSubmissionSql } from "./evaluation-submission-review-eligibility.server";
 
 type ManagerReviewActionOrigin = Extract<AuditOrigin, "admin_ui" | "api">;
 
-export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
-  async moderate(
-    viewer: Viewer,
-    input: unknown,
-    origin: ManagerReviewActionOrigin,
-  ) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.review.moderate",
-      input,
-      undefined,
-      () => this.moderateD1(viewer, input, origin),
+export async function moderate(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ManagerReviewActionOrigin,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.review.moderate",
+    input,
+    undefined,
+    () => moderateD1(context, viewer, input, origin),
+  );
+}
+
+async function moderateD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ManagerReviewActionOrigin,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const parsed = moderationSchema.parse(input);
+  if (parsed.status === "confirmed" && !parsed.confirmed) {
+    throw new EvaluationValidationError(
+      "Confirm the moderation effect before locking it.",
     );
   }
-
-  protected async moderateD1(
-    viewer: Viewer,
-    input: unknown,
-    origin: ManagerReviewActionOrigin,
-  ) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const parsed = moderationSchema.parse(input);
-    if (parsed.status === "confirmed" && !parsed.confirmed) {
-      throw new EvaluationValidationError(
-        "Confirm the moderation effect before locking it.",
-      );
-    }
-    const current = await this.env.DB.prepare(
-      `
+  const current = await context.env.DB.prepare(
+    `
       SELECT id, status FROM review_moderations
        WHERE event_id = ? AND round_id = ? AND submission_id = ?
          AND status IN ('draft','confirmed')
     `,
-    )
-      .bind(viewer.eventId, parsed.roundId, parsed.submissionId)
-      .first<{ id: string; status: "draft" | "confirmed" }>();
-    if ((current?.id ?? null) !== parsed.expectedModerationId) {
-      throw new EvaluationRevisionConflictError(
-        "The moderation changed after it was loaded. Refresh before saving again.",
-      );
-    }
-    if (
-      current?.status === "confirmed" &&
-      (parsed.status !== "confirmed" || !parsed.confirmed)
-    ) {
-      throw new EvaluationStateError(
-        "A confirmed moderation can only be replaced by another explicitly confirmed moderation.",
-      );
-    }
-    const submissionState = await this.env.DB.prepare(
-      `SELECT status, revision FROM submissions WHERE id = ? AND event_id = ?`,
-    )
-      .bind(parsed.submissionId, viewer.eventId)
-      .first<{ status: string; revision: number }>();
-    if (!submissionState) {
-      throw new EvaluationStateError("The moderated submission was not found.");
-    }
-    const advancesSubmission =
-      parsed.status === "confirmed" &&
-      ["submitted", "assigned", "in_review"].includes(submissionState.status);
-    const expectedSubmissionStatus = advancesSubmission
-      ? "decision_ready"
-      : submissionState.status;
-    const expectedSubmissionRevision =
-      submissionState.revision + (advancesSubmission ? 1 : 0);
-    const moderationId = crypto.randomUUID();
-    const operationId = crypto.randomUUID();
-    const auditEventId = crypto.randomUUID();
-    const currentPredicate = current
-      ? `EXISTS (
+  )
+    .bind(viewer.eventId, parsed.roundId, parsed.submissionId)
+    .first<{ id: string; status: "draft" | "confirmed" }>();
+  if ((current?.id ?? null) !== parsed.expectedModerationId) {
+    throw new EvaluationRevisionConflictError(
+      "The moderation changed after it was loaded. Refresh before saving again.",
+    );
+  }
+  if (
+    current?.status === "confirmed" &&
+    (parsed.status !== "confirmed" || !parsed.confirmed)
+  ) {
+    throw new EvaluationStateError(
+      "A confirmed moderation can only be replaced by another explicitly confirmed moderation.",
+    );
+  }
+  const submissionState = await context.env.DB.prepare(
+    `SELECT status, revision FROM submissions WHERE id = ? AND event_id = ?`,
+  )
+    .bind(parsed.submissionId, viewer.eventId)
+    .first<{ status: string; revision: number }>();
+  if (!submissionState) {
+    throw new EvaluationStateError("The moderated submission was not found.");
+  }
+  const advancesSubmission =
+    parsed.status === "confirmed" &&
+    ["submitted", "assigned", "in_review"].includes(submissionState.status);
+  const expectedSubmissionStatus = advancesSubmission
+    ? "decision_ready"
+    : submissionState.status;
+  const expectedSubmissionRevision =
+    submissionState.revision + (advancesSubmission ? 1 : 0);
+  const moderationId = crypto.randomUUID();
+  const operationId = crypto.randomUUID();
+  const auditEventId = crypto.randomUUID();
+  const currentPredicate = current
+    ? `EXISTS (
            SELECT 1 FROM review_moderations current_moderation
             WHERE current_moderation.id = ?
               AND current_moderation.event_id = events.id
@@ -94,19 +101,19 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
               AND current_moderation.submission_id = ?
               AND current_moderation.status IN ('draft','confirmed')
          )`
-      : `NOT EXISTS (
+    : `NOT EXISTS (
            SELECT 1 FROM review_moderations current_moderation
             WHERE current_moderation.event_id = events.id
               AND current_moderation.round_id = ?
               AND current_moderation.submission_id = ?
               AND current_moderation.status IN ('draft','confirmed')
          )`;
-    const currentBindings = current
-      ? [current.id, parsed.roundId, parsed.submissionId]
-      : [parsed.roundId, parsed.submissionId];
-    const [claimed] = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `
+  const currentBindings = current
+    ? [current.id, parsed.roundId, parsed.submissionId]
+    : [parsed.roundId, parsed.submissionId];
+  const [claimed] = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `
         UPDATE events SET last_operation_id = ?, updated_at = unixepoch()
          WHERE id = ? AND organisation_id = ?
            AND EXISTS (
@@ -135,18 +142,18 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
            )
            AND ${currentPredicate}
       `,
-      ).bind(
-        operationId,
-        viewer.eventId,
-        viewer.organisationId,
-        parsed.roundId,
-        parsed.submissionId,
-        parsed.roundId,
-        parsed.submissionId,
-        ...currentBindings,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      operationId,
+      viewer.eventId,
+      viewer.organisationId,
+      parsed.roundId,
+      parsed.submissionId,
+      parsed.roundId,
+      parsed.submissionId,
+      ...currentBindings,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE review_moderations SET status = 'superseded',
                updated_at = unixepoch()
          WHERE event_id = ? AND round_id = ? AND submission_id = ?
@@ -156,16 +163,16 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
               WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
            )
       `,
-      ).bind(
-        viewer.eventId,
-        parsed.roundId,
-        parsed.submissionId,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      viewer.eventId,
+      parsed.roundId,
+      parsed.submissionId,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO review_moderations (
           id, event_id, round_id, submission_id, moderator_person_id,
           status, recommendation, moderated_score, notes,
@@ -178,23 +185,23 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
             WHERE id = ? AND organisation_id = ? AND last_operation_id = ?
          )
       `,
-      ).bind(
-        moderationId,
-        viewer.eventId,
-        parsed.roundId,
-        parsed.submissionId,
-        viewer.personId,
-        parsed.status,
-        parsed.recommendation,
-        parsed.moderatedScore,
-        parsed.notes,
-        parsed.status,
-        viewer.eventId,
-        viewer.organisationId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      moderationId,
+      viewer.eventId,
+      parsed.roundId,
+      parsed.submissionId,
+      viewer.personId,
+      parsed.status,
+      parsed.recommendation,
+      parsed.moderatedScore,
+      parsed.notes,
+      parsed.status,
+      viewer.eventId,
+      viewer.organisationId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE submissions SET status = 'decision_ready',
                revision = revision + 1, updated_at = unixepoch()
          WHERE id = ? AND event_id = ?
@@ -205,15 +212,15 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
               WHERE id = ? AND event_id = ? AND status = 'confirmed'
            )
       `,
-      ).bind(
-        parsed.submissionId,
-        viewer.eventId,
-        parsed.status,
-        moderationId,
-        viewer.eventId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      parsed.submissionId,
+      viewer.eventId,
+      parsed.status,
+      moderationId,
+      viewer.eventId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
           entity_type, entity_id, correlation_id, metadata_json, created_at
@@ -223,29 +230,29 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
            SELECT 1 FROM review_moderations WHERE id = ? AND event_id = ?
          )
       `,
-      ).bind(
-        auditEventId,
-        origin,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        parsed.status === "confirmed"
-          ? "review.moderation.confirmed"
-          : "review.moderation.saved",
-        moderationId,
-        operationId,
-        JSON.stringify({
-          submissionId: parsed.submissionId,
-          roundId: parsed.roundId,
-          recommendation: parsed.recommendation,
-          supersededModerationId: current?.id ?? null,
-        }),
-        moderationId,
-        viewer.eventId,
-      ),
-      atomicBatchGuardStatement(
-        this.env,
-        `EXISTS (
+    ).bind(
+      auditEventId,
+      origin,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      parsed.status === "confirmed"
+        ? "review.moderation.confirmed"
+        : "review.moderation.saved",
+      moderationId,
+      operationId,
+      JSON.stringify({
+        submissionId: parsed.submissionId,
+        roundId: parsed.roundId,
+        recommendation: parsed.recommendation,
+        supersededModerationId: current?.id ?? null,
+      }),
+      moderationId,
+      viewer.eventId,
+    ),
+    atomicBatchGuardStatement(
+      context.env,
+      `EXISTS (
            SELECT 1 FROM events event
             WHERE event.id = ? AND event.organisation_id = ?
               AND event.last_operation_id = ?
@@ -281,83 +288,86 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
                 AND submission.status = ? AND submission.revision = ?
            )
          )`,
-        [
-          viewer.eventId,
-          viewer.organisationId,
-          operationId,
-          moderationId,
-          viewer.eventId,
-          parsed.roundId,
-          parsed.submissionId,
-          viewer.personId,
-          parsed.status,
-          parsed.recommendation,
-          parsed.moderatedScore,
-          parsed.notes,
-          parsed.status,
-          parsed.status,
-          current?.id ?? null,
-          current?.id ?? null,
-          viewer.eventId,
-          parsed.roundId,
-          parsed.submissionId,
-          auditEventId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          origin,
-          parsed.status === "confirmed"
-            ? "review.moderation.confirmed"
-            : "review.moderation.saved",
-          moderationId,
-          operationId,
-          parsed.submissionId,
-          viewer.eventId,
-          expectedSubmissionStatus,
-          expectedSubmissionRevision,
-        ],
-      ),
-    ]).catch((error: unknown) => {
-      if (isAtomicBatchGuardError(error)) {
-        throw new Error(
-          "The moderation could not record its complete state and audit evidence.",
-          { cause: error },
-        );
-      }
-      throw error;
-    });
-    if ((claimed.meta.changes ?? 0) !== 1) {
-      throw new EvaluationRevisionConflictError(
-        "The round, submission, reviews, or moderation changed before the moderation could be saved.",
+      [
+        viewer.eventId,
+        viewer.organisationId,
+        operationId,
+        moderationId,
+        viewer.eventId,
+        parsed.roundId,
+        parsed.submissionId,
+        viewer.personId,
+        parsed.status,
+        parsed.recommendation,
+        parsed.moderatedScore,
+        parsed.notes,
+        parsed.status,
+        parsed.status,
+        current?.id ?? null,
+        current?.id ?? null,
+        viewer.eventId,
+        parsed.roundId,
+        parsed.submissionId,
+        auditEventId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        origin,
+        parsed.status === "confirmed"
+          ? "review.moderation.confirmed"
+          : "review.moderation.saved",
+        moderationId,
+        operationId,
+        parsed.submissionId,
+        viewer.eventId,
+        expectedSubmissionStatus,
+        expectedSubmissionRevision,
+      ],
+    ),
+  ]).catch((error: unknown) => {
+    if (isAtomicBatchGuardError(error)) {
+      throw new Error(
+        "The moderation could not record its complete state and audit evidence.",
+        { cause: error },
       );
     }
-    return moderationId;
-  }
-
-  async reopenReview(
-    viewer: Viewer,
-    input: unknown,
-    origin: ManagerReviewActionOrigin,
-  ) {
-    return this.projectCommand(
-      viewer,
-      "evaluation.review.reopen",
-      input,
-      undefined,
-      () => this.reopenReviewD1(viewer, input, origin),
+    throw error;
+  });
+  if ((claimed.meta.changes ?? 0) !== 1) {
+    throw new EvaluationRevisionConflictError(
+      "The round, submission, reviews, or moderation changed before the moderation could be saved.",
     );
   }
+  return moderationId;
+}
 
-  protected async reopenReviewD1(
-    viewer: Viewer,
-    input: unknown,
-    origin: ManagerReviewActionOrigin,
-  ) {
-    await this.assertViewerEvent(viewer);
-    this.assertEvaluationManager(viewer);
-    const parsed = reviewReopenSchema.parse(input);
-    const state = await this.env.DB.prepare(
-      `
+export async function reopenReview(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ManagerReviewActionOrigin,
+) {
+  return projectCommand(
+    context,
+    viewer,
+    "evaluation.review.reopen",
+    input,
+    undefined,
+    () => reopenReviewD1(context, viewer, input, origin),
+  );
+}
+
+async function reopenReviewD1(
+  context: EvaluationContext,
+  viewer: Viewer,
+  input: unknown,
+  origin: ManagerReviewActionOrigin,
+) {
+  await assertViewerEvent(context, viewer);
+  assertEvaluationManager(viewer);
+  const parsed = reviewReopenSchema.parse(input);
+  const state = await context.env.DB.prepare(
+    `
       SELECT a.id, a.revision AS assignmentRevision,
              a.round_id AS roundId, a.submission_id AS submissionId,
              r.id AS reviewId, r.revision AS reviewRevision,
@@ -399,29 +409,29 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
            ))
          )
     `,
-    )
-      .bind(parsed.assignmentId, viewer.eventId)
-      .first<{
-        id: string;
-        assignmentRevision: number;
-        roundId: string;
-        submissionId: string | null;
-        reviewId: string;
-        reviewRevision: number;
-        aiSuggestionId: string | null;
-        recommendation: string | null;
-        confidence: number | null;
-        submitterFeedback: string | null;
-        privateNotes: string | null;
-        conflictAffirmedAt: number | null;
-      }>();
-    if (!state) {
-      throw new EvaluationStateError(
-        "Only a submitted review for an eligible target in the current active round can be reopened.",
-      );
-    }
-    const scorecard = await this.env.DB.prepare(
-      `SELECT round.scorecard_id AS scorecardId,
+  )
+    .bind(parsed.assignmentId, viewer.eventId)
+    .first<{
+      id: string;
+      assignmentRevision: number;
+      roundId: string;
+      submissionId: string | null;
+      reviewId: string;
+      reviewRevision: number;
+      aiSuggestionId: string | null;
+      recommendation: string | null;
+      confidence: number | null;
+      submitterFeedback: string | null;
+      privateNotes: string | null;
+      conflictAffirmedAt: number | null;
+    }>();
+  if (!state) {
+    throw new EvaluationStateError(
+      "Only a submitted review for an eligible target in the current active round can be reopened.",
+    );
+  }
+  const scorecard = await context.env.DB.prepare(
+    `SELECT round.scorecard_id AS scorecardId,
               round.scorecard_version AS scorecardVersion,
               COALESCE((
                 SELECT json_group_array(json(ordered.snapshot))
@@ -447,38 +457,38 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
          JOIN events event
            ON event.id = round.event_id AND event.organisation_id = ?
         WHERE round.id = ? AND round.event_id = ?`,
-    )
-      .bind(viewer.organisationId, state.roundId, viewer.eventId)
-      .first<{
-        scorecardId: string;
-        scorecardVersion: number;
-        criteriaSnapshotJson: string;
-      }>();
-    if (!scorecard) {
-      throw new EvaluationStateError(
-        "The review scorecard is no longer available.",
-      );
-    }
-    const operationId = crypto.randomUUID();
-    const nextRevision = state.reviewRevision + 1;
-    const auditEventId = crypto.randomUUID();
-    const reviewRevisionId = crypto.randomUUID();
-    const webhookService = new WebhookService(this.env);
-    const preparedWebhook = await webhookService.prepareEventForAudit(
-      viewer,
-      {
-        eventType: "review.reopened",
-        entityType: "review",
-        entityId: state.reviewId,
-        idempotencyKey: `review.reopened:${state.reviewId}:${nextRevision}`,
-        correlationId: operationId,
-        data: { assignmentId: state.id, revision: nextRevision },
-      },
-      auditEventId,
+  )
+    .bind(viewer.organisationId, state.roundId, viewer.eventId)
+    .first<{
+      scorecardId: string;
+      scorecardVersion: number;
+      criteriaSnapshotJson: string;
+    }>();
+  if (!scorecard) {
+    throw new EvaluationStateError(
+      "The review scorecard is no longer available.",
     );
-    const [assignmentUpdated, reviewUpdated] = await this.env.DB.batch([
-      this.env.DB.prepare(
-        `
+  }
+  const operationId = crypto.randomUUID();
+  const nextRevision = state.reviewRevision + 1;
+  const auditEventId = crypto.randomUUID();
+  const reviewRevisionId = crypto.randomUUID();
+  const webhookService = new WebhookService(context.env);
+  const preparedWebhook = await webhookService.prepareEventForAudit(
+    viewer,
+    {
+      eventType: "review.reopened",
+      entityType: "review",
+      entityId: state.reviewId,
+      idempotencyKey: `review.reopened:${state.reviewId}:${nextRevision}`,
+      correlationId: operationId,
+      data: { assignmentId: state.id, revision: nextRevision },
+    },
+    auditEventId,
+  );
+  const [assignmentUpdated, reviewUpdated] = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `
         UPDATE evaluator_assignments
            SET status = 'reopened', revision = revision + 1,
                last_operation_id = ?
@@ -513,16 +523,16 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
              ))
            )
       `,
-      ).bind(
-        operationId,
-        state.id,
-        viewer.eventId,
-        state.assignmentRevision,
-        state.roundId,
-        viewer.eventId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      operationId,
+      state.id,
+      viewer.eventId,
+      state.assignmentRevision,
+      state.roundId,
+      viewer.eventId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE reviews SET status = 'reopened', revision = revision + 1,
                locked_at = NULL, conflict_affirmed_at = NULL,
                last_operation_id = ?, updated_at = unixepoch()
@@ -534,17 +544,17 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
                 AND last_operation_id = ?
            )
       `,
-      ).bind(
-        operationId,
-        state.reviewId,
-        viewer.eventId,
-        state.reviewRevision,
-        state.id,
-        viewer.eventId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      operationId,
+      state.reviewId,
+      viewer.eventId,
+      state.reviewRevision,
+      state.id,
+      viewer.eventId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO review_revisions (
           id, event_id, review_id, revision_number, scores_json,
           content_json, save_kind, saved_by_person_id, idempotency_key,
@@ -563,29 +573,29 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
            AND review.status = 'reopened'
            AND review.revision = ? AND review.last_operation_id = ?
       `,
-      ).bind(
-        reviewRevisionId,
-        nextRevision,
-        JSON.stringify({
-          recommendation: state.recommendation,
-          confidence: state.confidence,
-          submitterFeedback: state.submitterFeedback,
-          privateNotes: state.privateNotes,
-          priorConflictAffirmedAt: state.conflictAffirmedAt,
-          reopenReason: parsed.reason,
-        }),
-        viewer.personId,
-        operationId,
-        scorecard.scorecardId,
-        scorecard.scorecardVersion,
-        scorecard.criteriaSnapshotJson,
-        state.reviewId,
-        viewer.eventId,
-        nextRevision,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      reviewRevisionId,
+      nextRevision,
+      JSON.stringify({
+        recommendation: state.recommendation,
+        confidence: state.confidence,
+        submitterFeedback: state.submitterFeedback,
+        privateNotes: state.privateNotes,
+        priorConflictAffirmedAt: state.conflictAffirmedAt,
+        reopenReason: parsed.reason,
+      }),
+      viewer.personId,
+      operationId,
+      scorecard.scorecardId,
+      scorecard.scorecardVersion,
+      scorecard.criteriaSnapshotJson,
+      state.reviewId,
+      viewer.eventId,
+      nextRevision,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE review_moderations SET status = 'superseded',
                updated_at = unixepoch()
          WHERE event_id = ? AND round_id = ? AND submission_id = ?
@@ -596,16 +606,16 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
                 AND last_operation_id = ?
            )
       `,
-      ).bind(
-        viewer.eventId,
-        state.roundId,
-        state.submissionId,
-        state.reviewId,
-        viewer.eventId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      viewer.eventId,
+      state.roundId,
+      state.submissionId,
+      state.reviewId,
+      viewer.eventId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         UPDATE submissions SET status = 'in_review',
                revision = revision + 1, updated_at = unixepoch()
          WHERE id = ? AND event_id = ? AND status = 'decision_ready'
@@ -615,15 +625,15 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
                 AND last_operation_id = ?
            )
       `,
-      ).bind(
-        state.submissionId,
-        viewer.eventId,
-        state.reviewId,
-        viewer.eventId,
-        operationId,
-      ),
-      this.env.DB.prepare(
-        `
+    ).bind(
+      state.submissionId,
+      viewer.eventId,
+      state.reviewId,
+      viewer.eventId,
+      operationId,
+    ),
+    context.env.DB.prepare(
+      `
         INSERT INTO audit_events (
           id, actor_kind, origin, metadata_version, organisation_id, event_id, actor_person_id, action,
           entity_type, entity_id, correlation_id, metadata_json, created_at
@@ -635,27 +645,27 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
               AND last_operation_id = ?
          )
       `,
-      ).bind(
-        auditEventId,
-        origin,
-        viewer.organisationId,
-        viewer.eventId,
-        viewer.personId,
-        state.reviewId,
-        operationId,
-        JSON.stringify({
-          assignmentId: state.id,
-          reason: parsed.reason,
-          revision: nextRevision,
-        }),
-        state.reviewId,
-        viewer.eventId,
-        operationId,
-      ),
-      ...preparedWebhook.statements,
-      atomicBatchGuardStatement(
-        this.env,
-        `(EXISTS (
+    ).bind(
+      auditEventId,
+      origin,
+      viewer.organisationId,
+      viewer.eventId,
+      viewer.personId,
+      state.reviewId,
+      operationId,
+      JSON.stringify({
+        assignmentId: state.id,
+        reason: parsed.reason,
+        revision: nextRevision,
+      }),
+      state.reviewId,
+      viewer.eventId,
+      operationId,
+    ),
+    ...preparedWebhook.statements,
+    atomicBatchGuardStatement(
+      context.env,
+      `(EXISTS (
             SELECT 1 FROM evaluator_assignments assignment
              WHERE assignment.id = ? AND assignment.event_id = ?
                AND assignment.last_operation_id = ?
@@ -714,70 +724,69 @@ export class EvaluationReviewerWorkflows extends EvaluationServiceFoundation {
               )
             )
           )`,
-        [
-          state.id,
-          viewer.eventId,
-          operationId,
-          state.reviewId,
-          viewer.eventId,
-          operationId,
-          reviewRevisionId,
-          auditEventId,
-          state.id,
-          viewer.eventId,
-          state.assignmentRevision + 1,
-          operationId,
-          state.reviewId,
-          viewer.eventId,
-          nextRevision,
-          operationId,
-          reviewRevisionId,
-          viewer.eventId,
-          state.reviewId,
-          nextRevision,
-          operationId,
-          auditEventId,
-          viewer.organisationId,
-          viewer.eventId,
-          viewer.personId,
-          origin,
-          state.reviewId,
-          operationId,
-          state.aiSuggestionId,
-          state.aiSuggestionId,
-          viewer.eventId,
-          state.submissionId,
-          viewer.eventId,
-          state.roundId,
-          state.submissionId,
-          state.submissionId,
-          state.submissionId,
-          viewer.eventId,
-        ],
-      ),
-    ]).catch((error: unknown) => {
-      if (isAtomicBatchGuardError(error)) {
-        throw new Error(
-          "The reopened review could not record its complete revision, audit, and delivery evidence.",
-          { cause: error },
-        );
-      }
-      throw error;
-    });
-    if (
-      (assignmentUpdated.meta.changes ?? 0) !== 1 ||
-      (reviewUpdated.meta.changes ?? 0) !== 1
-    ) {
-      throw new EvaluationRevisionConflictError(
-        "The review or assignment changed before it could be reopened.",
+      [
+        state.id,
+        viewer.eventId,
+        operationId,
+        state.reviewId,
+        viewer.eventId,
+        operationId,
+        reviewRevisionId,
+        auditEventId,
+        state.id,
+        viewer.eventId,
+        state.assignmentRevision + 1,
+        operationId,
+        state.reviewId,
+        viewer.eventId,
+        nextRevision,
+        operationId,
+        reviewRevisionId,
+        viewer.eventId,
+        state.reviewId,
+        nextRevision,
+        operationId,
+        auditEventId,
+        viewer.organisationId,
+        viewer.eventId,
+        viewer.personId,
+        origin,
+        state.reviewId,
+        operationId,
+        state.aiSuggestionId,
+        state.aiSuggestionId,
+        viewer.eventId,
+        state.submissionId,
+        viewer.eventId,
+        state.roundId,
+        state.submissionId,
+        state.submissionId,
+        state.submissionId,
+        viewer.eventId,
+      ],
+    ),
+  ]).catch((error: unknown) => {
+    if (isAtomicBatchGuardError(error)) {
+      throw new Error(
+        "The reopened review could not record its complete revision, audit, and delivery evidence.",
+        { cause: error },
       );
     }
-    const webhookDeliveries =
-      await webhookService.dispatchPreparedEvent(preparedWebhook);
-    return {
-      reviewId: state.reviewId,
-      revision: nextRevision,
-      webhookDeliveries,
-    };
+    throw error;
+  });
+  if (
+    (assignmentUpdated.meta.changes ?? 0) !== 1 ||
+    (reviewUpdated.meta.changes ?? 0) !== 1
+  ) {
+    throw new EvaluationRevisionConflictError(
+      "The review or assignment changed before it could be reopened.",
+    );
   }
+  const webhookDeliveries =
+    await webhookService.dispatchPreparedEvent(preparedWebhook);
+  return {
+    reviewId: state.reviewId,
+    revision: nextRevision,
+    webhookDeliveries,
+  };
 }

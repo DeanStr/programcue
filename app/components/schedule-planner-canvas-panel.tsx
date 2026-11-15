@@ -9,15 +9,15 @@ import {
 } from "react";
 import { ScheduleReadOnlyMarker } from "~/components/schedule-content-editor-shared";
 import { ScheduleStandardCalendar } from "~/components/schedule-standard-calendar";
+import {
+  eventBoundaryCalendarDate,
+  eventLocalCalendarDate,
+} from "~/lib/schedule-time";
 import type { ScheduleEditLock } from "~/modules/schedule/schedule-edit-lock";
 import type {
   ScheduleSession,
   ScheduleWorkspace,
 } from "~/modules/schedule/schedule-service.server";
-import {
-  eventBoundaryCalendarDate,
-  eventLocalCalendarDate,
-} from "~/modules/schedule/schedule-time";
 import type {
   ScheduleEntry,
   ScheduleFetcher,

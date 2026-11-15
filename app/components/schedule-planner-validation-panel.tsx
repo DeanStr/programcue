@@ -1,5 +1,5 @@
+import { ScheduleConflictExplanationAction } from "~/components/contextual-ai-actions";
 import { Button } from "~/components/ui/button";
-import { ScheduleConflictExplanationAction } from "~/modules/ai/contextual-ai-actions";
 import type {
   ScheduleFetcher,
   SchedulePlannerWorkspaceData,

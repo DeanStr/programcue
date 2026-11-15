@@ -1,5 +1,10 @@
 import type { z } from "zod";
 import { requireValue } from "~/lib/required-value";
+import {
+  existingPersonOrganisationRelationshipSql,
+  organisationRelationshipBindings,
+  unavailableExistingEmails,
+} from "~/modules/people/person-organisation-relationship.server";
 import type { OrganisationAdministrator } from "~/platform/auth/organisation.server";
 import {
   CsvParseError,
@@ -8,10 +13,7 @@ import {
 } from "~/platform/operations/csv";
 import {
   CONTACT_RELATIONSHIP_REQUIRED_MESSAGE,
-  existingPersonOrganisationRelationshipSql,
   isContactRelationshipConstraint,
-  organisationRelationshipBindings,
-  unavailableExistingEmails,
 } from "./crm-contact-scope.server";
 import { CrmStateError } from "./crm-errors";
 import { createCrmContactSchema } from "./crm-schema";
@@ -125,18 +127,17 @@ export class CrmImportService {
         422,
       );
     }
-    const placeholders = preview.valid.map(() => "?").join(",");
     const merged = await this.env.DB.prepare(
       `SELECT person.email
          FROM organisation_contacts contact
          JOIN people person ON person.id = contact.person_id
         WHERE contact.organisation_id = ? AND contact.status = 'merged'
-          AND lower(person.email) IN (${placeholders})
+          AND person.email IN (SELECT value FROM json_each(?))
         LIMIT 1`,
     )
       .bind(
         viewer.organisationId,
-        ...preview.valid.map((row) => row.email.toLowerCase()),
+        JSON.stringify(preview.valid.map((row) => row.email.toLowerCase())),
       )
       .first<{ email: string }>();
     if (merged) {

@@ -2,7 +2,7 @@ import {
   eventBoundaryCalendarDate,
   eventLocalExclusiveEndEpoch,
   formatEventLocalInterval,
-} from "./schedule-time";
+} from "~/lib/schedule-time";
 
 export type ConflictPolicy = "ignore" | "warn" | "block";
 

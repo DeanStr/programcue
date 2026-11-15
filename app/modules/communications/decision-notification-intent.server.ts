@@ -1,4 +1,5 @@
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import { communicationDeliveryIdempotencyKey } from "./communication-service-shared";
 import {
   type DecisionNotificationReadiness,
@@ -43,16 +44,6 @@ export function decisionNotificationIntentStorageError(input: {
     return DECISION_NOTIFICATION_INTENT_TOO_LARGE_MESSAGE;
   }
   return null;
-}
-
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 export type DecisionNotificationIntent = {
@@ -277,7 +268,7 @@ async function intentFromReadiness(
     }),
     sourceValuesJson: JSON.stringify(sourceValues),
     renderedSubject,
-    renderedBodySha256: await sha256(renderedBody),
+    renderedBodySha256: await sha256Hex(renderedBody),
     eventName: input.event.name,
     eventBrandAccent: input.event.brandAccent,
     eventStartsAt: input.event.startsAt,

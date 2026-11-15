@@ -1,7 +1,9 @@
 import { env } from "cloudflare:test";
+import { RouterContextProvider } from "react-router";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { CANONICAL_EVENT_FILE_POLICY_JSON } from "~/modules/files/file-policy";
+import { cloudflareContext } from "~/platform/cloudflare-context";
 import { ensureDemoData } from "~/platform/demo/seed.server";
 import { evaluationSessionCookie } from "~/platform/evaluation/evaluation-session.server";
 import {
@@ -10,6 +12,7 @@ import {
   listAuthorisedEvents,
   loadCurrentEventAdminShellContext,
   recordEventContextSwitch,
+  requireCurrentEventAdministrator,
   requireCurrentEventRole,
   resolveCurrentEventId,
 } from "./current-event.server";
@@ -273,6 +276,37 @@ describe("current event context", () => {
       organisationId: "org-future-events",
       role: "administrator",
     });
+  });
+
+  it("resolves owner and administrator route guards from the router context", async () => {
+    const context = new RouterContextProvider();
+    context.set(cloudflareContext, {
+      env: workerEnv,
+      ctx: {} as ExecutionContext,
+    });
+    const administrator = await requireCurrentEventAdministrator(
+      demoRequest(
+        "program_cue_demo_identity=administrator; program_cue_event=evt-current-context-two",
+      ),
+      context,
+    );
+    expect(administrator.env).toBe(workerEnv);
+    expect(administrator.viewer).toMatchObject({
+      eventId: "evt-current-context-two",
+      role: "administrator",
+    });
+    await expect(
+      requireCurrentEventAdministrator(
+        demoRequest("program_cue_demo_identity=owner"),
+        context,
+      ),
+    ).resolves.toMatchObject({ viewer: { role: "owner" } });
+    await expect(
+      requireCurrentEventAdministrator(
+        demoRequest("program_cue_demo_identity=evaluator"),
+        context,
+      ),
+    ).rejects.toBeInstanceOf(Response);
   });
 
   it("omits inactive events and rejects a stale selection for one", async () => {

@@ -9,15 +9,77 @@ import {
   EVALUATION_FIXTURE_RESET_OPERATION_TYPE,
 } from "~/platform/evaluation/evaluation-fixture-reset-lock.server";
 import { requireRuntimeMode } from "~/platform/runtime-environment.server";
-import { AiAssistantBusyError } from "./ai-assistant-errors";
+import { AiAssistantBusyError, AiUsageLimitError } from "./ai-assistant-errors";
 import type { SafeAiErrorMetadata } from "./ai-error-metadata";
 
 const AI_OPERATION_LEASE_SECONDS = 5 * 60;
 
+/**
+ * Plain usage ceilings for AI runs that call the deployment-wide model
+ * provider. They are counted from the durable operation_jobs rows every run
+ * already writes, including failed attempts that may have incurred cost; there
+ * is no separate quota store and no per-organisation configuration.
+ */
+export const AI_PROVIDER_RUN_TYPES = [
+  "ai.assistant.run",
+  "ai.context.run",
+] as const;
+export const AI_CONCURRENT_RUNS_PER_PERSON = 1;
+export const AI_RUNS_PER_ORGANISATION_PER_24_HOURS = 200;
+const AI_USAGE_WINDOW_SECONDS = 24 * 60 * 60;
+const providerRunTypesSql = AI_PROVIDER_RUN_TYPES.map(
+  (type) => `'${type}'`,
+).join(", ");
+
 export type AiOperationType =
-  | "ai.assistant.run"
-  | "ai.context.run"
+  | (typeof AI_PROVIDER_RUN_TYPES)[number]
   | "ai.proposal.revision";
+
+function isProviderRun(type: AiOperationType) {
+  return (AI_PROVIDER_RUN_TYPES as readonly string[]).includes(type);
+}
+
+const runningProviderRunsSql = `
+  SELECT COUNT(*) FROM operation_jobs active_run
+   WHERE active_run.organisation_id = ?
+     AND active_run.requested_by_person_id = ?
+     AND active_run.type IN (${providerRunTypesSql})
+     AND active_run.status = 'running'
+     AND active_run.claim_expires_at > unixepoch()`;
+
+const recentProviderRunsSql = `
+  SELECT COUNT(*) FROM operation_jobs recent_run
+   WHERE recent_run.organisation_id = ?
+     AND recent_run.type IN (${providerRunTypesSql})
+     AND recent_run.created_at > unixepoch() - ?`;
+
+async function aiUsageLimitError(env: CloudflareEnvironment, viewer: Viewer) {
+  const usage = await env.DB.prepare(
+    `SELECT (${runningProviderRunsSql}) AS running,
+            (${recentProviderRunsSql}) AS recent`,
+  )
+    .bind(
+      viewer.organisationId,
+      viewer.personId,
+      viewer.organisationId,
+      AI_USAGE_WINDOW_SECONDS,
+    )
+    .first<{ running: number; recent: number }>();
+  if (!usage) {
+    throw new Error("AI usage could not be read after the run claim failed.");
+  }
+  if (usage.running >= AI_CONCURRENT_RUNS_PER_PERSON) {
+    return new AiUsageLimitError(
+      `You already have an AI request running. Wait for it to finish before starting another; an abandoned request is released within ${AI_OPERATION_LEASE_SECONDS / 60} minutes.`,
+    );
+  }
+  if (usage.recent >= AI_RUNS_PER_ORGANISATION_PER_24_HOURS) {
+    return new AiUsageLimitError(
+      `This organisation has reached its limit of ${AI_RUNS_PER_ORGANISATION_PER_24_HOURS} AI requests in the last 24 hours. Try again later.`,
+    );
+  }
+  return null;
+}
 
 export type AiOperationLease = {
   id: string;
@@ -191,6 +253,7 @@ export async function startAiOperationLease(
   const guardEvaluationReset =
     requireRuntimeMode(env).evaluation &&
     viewer.organisationId === DEMO_ORGANISATION_ID;
+  const limitUsage = isProviderRun(input.type);
   const startStatement = env.DB.prepare(
     `INSERT INTO operation_jobs (
        id, organisation_id, event_id, requested_by_person_id, type,
@@ -200,11 +263,15 @@ export async function startAiOperationLease(
        updated_at
      ) SELECT ?, ?, ?, ?, ?, ?, ?, 'running', ?, 1, 0, 0, 1, 0, ?,
               unixepoch() + ?, unixepoch(), unixepoch(), unixepoch()
-        WHERE ? = 0 OR NOT EXISTS (
+        WHERE (? = 0 OR NOT EXISTS (
           SELECT 1 FROM operation_jobs fixture_reset
            WHERE fixture_reset.id = ? AND fixture_reset.type = ?
              AND fixture_reset.status = 'running'
-        )`,
+        ))
+          AND (? = 0 OR (
+            (${runningProviderRunsSql}) < ?
+            AND (${recentProviderRunsSql}) < ?
+          ))`,
   ).bind(
     input.id,
     viewer.organisationId,
@@ -219,6 +286,13 @@ export async function startAiOperationLease(
     guardEvaluationReset ? 1 : 0,
     EVALUATION_FIXTURE_RESET_OPERATION_ID,
     EVALUATION_FIXTURE_RESET_OPERATION_TYPE,
+    limitUsage ? 1 : 0,
+    viewer.organisationId,
+    viewer.personId,
+    AI_CONCURRENT_RUNS_PER_PERSON,
+    viewer.organisationId,
+    AI_USAGE_WINDOW_SECONDS,
+    AI_RUNS_PER_ORGANISATION_PER_24_HOURS,
   );
   const auditId = crypto.randomUUID();
   try {
@@ -258,11 +332,15 @@ export async function startAiOperationLease(
     if (guardEvaluationReset && (await evaluationResetIsRunning(env))) {
       throw new AiAssistantBusyError();
     }
+    const limited = limitUsage ? await aiUsageLimitError(env, viewer) : null;
+    if (limited) throw limited;
     throw error;
   }
   if (guardEvaluationReset && (await evaluationResetIsRunning(env))) {
     throw new AiAssistantBusyError();
   }
+  const limited = limitUsage ? await aiUsageLimitError(env, viewer) : null;
+  if (limited) throw limited;
   throw new Error(
     `AI operation ${input.id} and its audit could not be started.`,
   );

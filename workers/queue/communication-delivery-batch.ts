@@ -1,5 +1,5 @@
 import { z } from "zod";
-
+import { sha256Hex } from "~/platform/security/sha256";
 import { templateContentSchema } from "../../app/modules/communications/communication-schema";
 import { formatMailbox } from "../../app/modules/communications/email-deliverability";
 import {
@@ -11,10 +11,21 @@ import {
   formatEventDateMarkers,
   renderMergeTemplate,
 } from "../../app/modules/communications/merge-template";
+import {
+  RESEND_IDEMPOTENCY_CONFLICT_CODE,
+  ResendDeliveryError,
+} from "../../app/modules/communications/resend.server";
 import { createCommunicationUnsubscribeUrl } from "../../app/modules/communications/unsubscribe.server";
 import { isSubmissionManagementUrl } from "../../app/modules/submissions/submission-management-url.server";
+import { assertEvaluationRecipientAllowed } from "../../app/platform/evaluation/evaluation-outbound-policy.server";
+import {
+  exhaustedProviderRetryMessage,
+  providerRetryDelaySeconds,
+  transientProviderFailure,
+} from "../../app/platform/operations/provider-retry";
 import { requiresProductionSecurity } from "../../app/platform/runtime-environment.server";
 import {
+  assertEmailRetryWindowOpen,
   assertOperationClaim,
   errorDetails,
   renewOperationClaim,
@@ -84,6 +95,7 @@ type ClaimedCommunication = {
   fromName: string;
   fromEmail: string;
   replyToEmail: string | null;
+  operationFirstAttemptAt: number | null;
 };
 
 type CommunicationDelivery = {
@@ -96,22 +108,24 @@ type CommunicationDelivery = {
   sourceValuesJson: string;
   renderedSubject: string | null;
   renderedBodySha256: string | null;
+  attemptCount: number;
+  createdAt: number;
 };
+
+function deliveryFailureDetails(error: unknown) {
+  if (
+    error instanceof ResendDeliveryError &&
+    error.code === RESEND_IDEMPOTENCY_CONFLICT_CODE
+  ) {
+    return { code: "provider_idempotency_conflict", message: error.message };
+  }
+  return errorDetails(error);
+}
 
 const sourceMergeValuesSchema = z.record(
   z.string(),
   z.union([z.string(), z.number(), z.null()]),
 );
-
-async function sha256(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 export async function deliverCommunicationBatch(input: {
   env: CloudflareEnvironment;
@@ -278,7 +292,8 @@ export async function deliverCommunicationBatch(input: {
         `
       UPDATE communication_deliveries
          SET status = 'sending', attempt_count = attempt_count + 1,
-             failure_code = NULL, failure_message = NULL, updated_at = unixepoch()
+             failure_code = NULL, failure_message = NULL, next_attempt_at = NULL,
+             updated_at = unixepoch()
        WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','failed','sending')
          AND NOT EXISTS (
              SELECT 1 FROM communication_unsubscribes u
@@ -360,6 +375,12 @@ export async function deliverCommunicationBatch(input: {
       );
     }
     try {
+      assertEmailRetryWindowOpen(communication.operationFirstAttemptAt);
+      await assertEvaluationRecipientAllowed(
+        env,
+        message.organisationId,
+        delivery.address,
+      );
       const sourceValues = sourceMergeValuesSchema.parse(
         JSON.parse(delivery.sourceValuesJson),
       );
@@ -409,7 +430,7 @@ export async function deliverCommunicationBatch(input: {
       }
       if (
         delivery.renderedBodySha256 !== null &&
-        delivery.renderedBodySha256 !== (await sha256(body))
+        delivery.renderedBodySha256 !== (await sha256Hex(body))
       ) {
         throw new Error(
           "The pinned communication body no longer matches its render contract.",
@@ -424,9 +445,16 @@ export async function deliverCommunicationBatch(input: {
         physicalAddress: snapshot.content.physicalAddress,
         buttonText: snapshot.content.buttonText,
         buttonUrl: snapshot.content.buttonUrl,
+        // The token is derived from the durable delivery, not the attempt time,
+        // so every attempt renders the same body under the same provider
+        // idempotency key.
         unsubscribeUrl:
           communication.kind === "optional"
-            ? await createCommunicationUnsubscribeUrl(env, delivery.id)
+            ? await createCommunicationUnsubscribeUrl(
+                env,
+                delivery.id,
+                delivery.createdAt,
+              )
             : undefined,
       });
       const result = await provider.send({
@@ -502,11 +530,29 @@ export async function deliverCommunicationBatch(input: {
         );
       }
     } catch (error) {
-      const failure = errorDetails(error);
+      const failure = deliveryFailureDetails(error);
+      const transient = transientProviderFailure(error);
+      const attempt = delivery.attemptCount + 1;
+      // A transient provider failure re-queues the delivery with a due time;
+      // anything else, or a spent retry budget, is a final failure.
+      const retryDelay = transient
+        ? providerRetryDelaySeconds(attempt, transient.retryAfterSeconds)
+        : null;
+      const failureMessage =
+        transient && retryDelay === null
+          ? exhaustedProviderRetryMessage(
+              failure.message,
+              attempt,
+              transient.retryAfterSeconds,
+            )
+          : failure.message;
       const failureResults = await env.DB.batch([
         env.DB.prepare(
-          `UPDATE communication_deliveries SET status = 'failed', failure_code = ?, failure_message = ?,
-        next_attempt_at = unixepoch() + 60, updated_at = unixepoch()
+          `UPDATE communication_deliveries
+        SET status = CASE WHEN ? IS NULL THEN 'failed' ELSE 'queued' END,
+            failure_code = ?, failure_message = ?,
+            next_attempt_at = CASE WHEN ? IS NULL THEN NULL ELSE unixepoch() + ? END,
+            updated_at = unixepoch()
         WHERE id = ? AND communication_id = ? AND event_id = ? AND status = 'sending'
           AND EXISTS (
             SELECT 1 FROM communications claimed_communication
@@ -521,8 +567,11 @@ export async function deliverCommunicationBatch(input: {
                AND claimed_operation.claim_token = ?
           )`,
         ).bind(
+          retryDelay,
           failure.code,
-          failure.message,
+          failureMessage,
+          retryDelay,
+          retryDelay,
           delivery.id,
           message.communicationId,
           message.eventId,
@@ -530,8 +579,11 @@ export async function deliverCommunicationBatch(input: {
           claimToken,
         ),
         env.DB.prepare(
-          `UPDATE operation_items SET status = 'failed', error_code = ?, error_message = ?,
-        completed_at = unixepoch(), updated_at = unixepoch()
+          `UPDATE operation_items
+        SET status = CASE WHEN ? IS NULL THEN 'failed' ELSE 'pending' END,
+            error_code = ?, error_message = ?,
+            completed_at = CASE WHEN ? IS NULL THEN unixepoch() ELSE NULL END,
+            updated_at = unixepoch()
         WHERE operation_id = ? AND entity_id = ? AND status = 'running'
           AND EXISTS (
             SELECT 1 FROM communication_deliveries failed_delivery
@@ -539,17 +591,21 @@ export async function deliverCommunicationBatch(input: {
              WHERE failed_delivery.id = operation_items.entity_id
                AND failed_delivery.communication_id = ?
                AND failed_delivery.event_id = ?
-               AND failed_delivery.status = 'failed'
+               AND failed_delivery.status =
+                   CASE WHEN ? IS NULL THEN 'failed' ELSE 'queued' END
                AND claimed_operation.status = 'running'
                AND claimed_operation.claim_token = ?
           )`,
         ).bind(
+          retryDelay,
           failure.code,
-          failure.message,
+          failureMessage,
+          retryDelay,
           message.operationId,
           delivery.id,
           message.communicationId,
           message.eventId,
+          retryDelay,
           claimToken,
         ),
       ]);
@@ -567,6 +623,9 @@ export async function deliverCommunicationBatch(input: {
           "The communication operation item could not record the delivery failure consistently.",
         );
       }
+      // The provider is rate limiting or unavailable. Stop this pass so the
+      // remaining recipients wait for the same backoff instead of adding load.
+      if (retryDelay !== null) break;
     }
   }
 }

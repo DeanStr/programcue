@@ -1,6 +1,7 @@
 import type { z } from "zod";
 
 import type { Viewer } from "~/platform/auth/authorize.server";
+import { sha256Hex } from "~/platform/security/sha256";
 import {
   EvaluationRevisionConflictError,
   EvaluationStateError,
@@ -13,16 +14,6 @@ import {
 } from "./evaluation-review-plan";
 import type { reviewDraftSchema } from "./evaluation-schema";
 import { reviewableSubmissionSql } from "./evaluation-submission-review-eligibility.server";
-
-async function reviewSourceSnapshotHash(value: string) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 export async function loadEvaluationReviewSaveContext(input: {
   env: CloudflareEnvironment;
@@ -110,9 +101,7 @@ export async function loadEvaluationReviewSaveContext(input: {
   const recommendationChoicesSnapshotJson = JSON.stringify(
     recommendationChoices,
   );
-  const sourceSnapshotHash = await reviewSourceSnapshotHash(
-    assignment.sourceSnapshotJson,
-  );
+  const sourceSnapshotHash = await sha256Hex(assignment.sourceSnapshotJson);
   const criteria = await env.DB.prepare(
     `SELECT criterion.id, criterion.name, criterion.description,
             criterion.input_type AS inputType,

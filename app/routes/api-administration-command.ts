@@ -11,6 +11,7 @@ import {
   correlationId,
   readJson,
   requireIdempotencyKey,
+  requireSameOrigin,
 } from "~/platform/api/api.server";
 import { ApiAdministrationCommandService } from "~/platform/api/api-administration-command-service.server";
 import { apiAdministrationFamilySchema } from "~/platform/api/api-command-contract";
@@ -20,18 +21,9 @@ import {
   recentAuthenticationLocation,
 } from "~/platform/auth/recent-authentication.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { EVALUATION_CREDENTIALS_UNAVAILABLE_MESSAGE } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import { WebhookEndpointCredentialsErasedError } from "~/platform/operations/webhook-errors";
 import type { Route } from "./+types/api-administration-command";
-
-function requireSameOrigin(request: Request) {
-  if (request.headers.get("origin") !== new URL(request.url).origin) {
-    throw new ApiError(
-      403,
-      "SAME_ORIGIN_REQUIRED",
-      "Authenticated administration commands require an exact same-origin request",
-    );
-  }
-}
 
 function commandError(error: unknown) {
   if (error instanceof ZodError) {
@@ -112,7 +104,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
         "Administration commands require POST",
       );
     }
-    requireSameOrigin(request);
+    requireSameOrigin(
+      request,
+      "Authenticated administration commands require an exact same-origin request",
+    );
     if (!params.eventId) {
       throw new ApiError(404, "EVENT_NOT_FOUND", "Event not found");
     }
@@ -128,6 +123,17 @@ export async function action({ request, params, context }: Route.ActionArgs) {
       [...roles],
       "response",
     );
+    if (
+      viewer.evaluation &&
+      (family === "webhook-endpoints" ||
+        (family === "integration-connections" && params.command === "connect"))
+    ) {
+      throw new ApiError(
+        403,
+        "EVALUATION_CREDENTIALS_UNAVAILABLE",
+        EVALUATION_CREDENTIALS_UNAVAILABLE_MESSAGE,
+      );
+    }
     if (
       family === "webhook-endpoints" &&
       (params.command === "save" || params.command === "rotate-secret") &&

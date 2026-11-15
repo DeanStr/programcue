@@ -1,12 +1,14 @@
 import { z } from "zod";
 import { processFileScanDispatch } from "../app/modules/files/file-scan-dispatch.server";
 import { sourceRevisionForLog } from "../app/platform/observability/source-revision.server";
+import { failUnclaimedOperation } from "../app/platform/operations/operation-recovery.server";
 import { processAcceleventsExport } from "./queue/accelevents-export-handler";
 import { processCalendarSync } from "./queue/calendar-sync-handler";
 import {
   errorDetails,
   QUEUE_CLAIM_LEASE_SECONDS,
   QueueClaimLeaseBusyError,
+  QueueRetryNotDueError,
 } from "./queue/claim-infrastructure";
 import {
   COMMUNICATION_SEND_BATCH_SIZE,
@@ -41,7 +43,9 @@ const operationalIdentifierSchema = z
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 
 // Wrangler allows the initial delivery plus three retries before the DLQ.
-// Keep pre-claim infrastructure failures recoverable until that last attempt.
+// Keep pre-claim infrastructure failures recoverable until that last attempt,
+// then record the outcome in D1 and acknowledge: the DLQ is never the
+// terminal state of a durable operation.
 export const PROGRAM_CUE_QUEUE_MAX_ATTEMPTS = 4;
 
 const queueFailureIdentitySchema = z
@@ -128,88 +132,12 @@ async function finishUnclaimedQueueFailure(
       .run();
     return;
   }
-  await env.DB.batch([
-    env.DB.prepare(
-      `UPDATE operation_jobs
-      SET status = 'failed', progress_completed = progress_total,
-          progress_failed = progress_total, attempt_count = attempt_count + 1,
-          last_error = ?, completed_at = unixepoch(), claim_token = NULL,
-          claim_expires_at = NULL, updated_at = unixepoch()
-      WHERE id = ? AND event_id = ? AND organisation_id = ? AND type = ?
-        AND status IN ('queued','queue_failed','received','retrying')
-        AND claim_token IS NULL`,
-    ).bind(
-      failure,
-      identity.data.operationId,
-      identity.data.eventId,
-      identity.data.organisationId,
-      identity.data.type,
-    ),
-    env.DB.prepare(
-      `UPDATE communication_deliveries
-      SET status = 'failed', failure_code = ?, failure_message = ?, next_attempt_at = NULL,
-          updated_at = unixepoch()
-      WHERE event_id = ? AND status IN ('queued','sending','failed')
-        AND EXISTS (
-          SELECT 1 FROM communications c
-          JOIN operation_jobs failed_operation ON failed_operation.id = c.operation_id
-           WHERE c.id = communication_deliveries.communication_id
-             AND c.operation_id = ? AND c.event_id = ?
-             AND failed_operation.organisation_id = ?
-             AND failed_operation.type = ? AND failed_operation.status = 'failed'
-             AND failed_operation.last_error = ?
-        )`,
-    ).bind(
-      details.code,
-      details.message,
-      identity.data.eventId,
-      identity.data.operationId,
-      identity.data.eventId,
-      identity.data.organisationId,
-      identity.data.type,
-      failure,
-    ),
-    env.DB.prepare(
-      `UPDATE communications
-      SET status = 'failed', updated_at = unixepoch()
-      WHERE operation_id = ? AND event_id = ? AND status IN ('queued','sending','failed')
-        AND EXISTS (
-          SELECT 1 FROM operation_jobs failed_operation
-           WHERE failed_operation.id = communications.operation_id
-             AND failed_operation.organisation_id = ?
-             AND failed_operation.type = ? AND failed_operation.status = 'failed'
-             AND failed_operation.last_error = ?
-        )`,
-    ).bind(
-      identity.data.operationId,
-      identity.data.eventId,
-      identity.data.organisationId,
-      identity.data.type,
-      failure,
-    ),
-    env.DB.prepare(
-      `UPDATE operation_items
-      SET status = 'failed', error_code = ?, error_message = ?, completed_at = unixepoch(),
-          updated_at = unixepoch()
-      WHERE operation_id = ? AND status IN ('pending','running','failed')
-        AND EXISTS (
-          SELECT 1 FROM operation_jobs failed_operation
-           WHERE failed_operation.id = operation_items.operation_id
-             AND failed_operation.event_id = ? AND failed_operation.organisation_id = ?
-             AND failed_operation.type = ? AND failed_operation.status = 'failed'
-             AND failed_operation.last_error = ?
-        )`,
-    ).bind(
-      details.code,
-      details.message,
-      identity.data.operationId,
-      identity.data.eventId,
-      identity.data.organisationId,
-      identity.data.type,
-      failure,
-    ),
-  ]);
+  await failUnclaimedOperation(env, identity.data, {
+    code: details.code,
+    message: failure,
+  });
 }
+
 export async function handleProgramCueQueueMessage(
   message: Message,
   env: CloudflareEnvironment,
@@ -249,11 +177,16 @@ export async function handleProgramCueQueueMessage(
   } catch (error) {
     const identity = queueFailureIdentitySchema.safeParse(body);
     const leaseBusy = error instanceof QueueClaimLeaseBusyError;
+    const retryNotDue = error instanceof QueueRetryNotDueError;
     const failureLog = JSON.stringify({
-      level: leaseBusy ? "warning" : "error",
+      level: leaseBusy || retryNotDue ? "warning" : "error",
       sourceRevision: sourceRevisionForLog(env),
       subsystem: "operations-queue",
-      event: leaseBusy ? "claim-busy" : "handler-failed",
+      event: leaseBusy
+        ? "claim-busy"
+        : retryNotDue
+          ? "retry-not-due"
+          : "handler-failed",
       type: body.type,
       ...(identity.success
         ? {
@@ -265,12 +198,22 @@ export async function handleProgramCueQueueMessage(
       errorName: error instanceof Error ? error.name : "UnknownError",
       message: leaseBusy
         ? "The Queue operation is already held by an active claim and will retry."
-        : "The Queue operation handler failed.",
+        : retryNotDue
+          ? "The Queue operation's provider retry is not due yet and will wait."
+          : "The Queue operation handler failed.",
     });
-    if (leaseBusy) console.warn(failureLog);
+    if (leaseBusy || retryNotDue) console.warn(failureLog);
     else console.error(failureLog);
-    if (leaseBusy) {
-      message.retry({ delaySeconds: error.retryAfterSeconds });
+    const finalAttempt = message.attempts >= PROGRAM_CUE_QUEUE_MAX_ATTEMPTS;
+    if (
+      error instanceof QueueClaimLeaseBusyError ||
+      error instanceof QueueRetryNotDueError
+    ) {
+      // The active holder finishes the work, the delayed retry message arrives
+      // when the backoff ends, or stalled-operation recovery re-dispatches the
+      // operation. A final duplicate is acknowledged, not dead-lettered.
+      if (finalAttempt) message.ack();
+      else message.retry({ delaySeconds: error.retryAfterSeconds });
     } else {
       try {
         await finishUnclaimedQueueFailure(
@@ -278,8 +221,12 @@ export async function handleProgramCueQueueMessage(
           body,
           message.id,
           error,
-          message.attempts >= PROGRAM_CUE_QUEUE_MAX_ATTEMPTS,
+          finalAttempt,
         );
+        if (finalAttempt) {
+          message.ack();
+          return true;
+        }
       } catch (failureError) {
         console.error(
           JSON.stringify({

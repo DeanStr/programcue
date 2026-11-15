@@ -2,9 +2,9 @@ import { md5 } from "@noble/hashes/legacy.js";
 import AwsS3, { type AwsS3Part } from "@uppy/aws-s3";
 import Uppy from "@uppy/core";
 import { requireValue } from "~/lib/required-value";
-
+import { bytesToHex } from "~/platform/security/bytes";
+import { sha256Hex } from "~/platform/security/sha256";
 import { UserFacingError } from "~/platform/user-facing-error";
-
 import { DIRECT_MULTIPART_PART_SIZE_BYTES } from "./file-policy";
 
 export type ProgramCueMultipartOperation =
@@ -162,18 +162,6 @@ export async function readProgramCueMultipartResponse<T>(
   return parseProgramCueMultipartResponse<T>(operation, payload);
 }
 
-function hex(bytes: ArrayBuffer | Uint8Array) {
-  return Array.from(
-    bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-async function sha256(parts: BlobPart[]) {
-  const bytes = await new Blob(parts).arrayBuffer();
-  return hex(await crypto.subtle.digest("SHA-256", bytes));
-}
-
 export async function resumableUploadFingerprint(
   scope: string,
   assetKind: string,
@@ -183,7 +171,7 @@ export async function resumableUploadFingerprint(
     FINGERPRINT_SAMPLE_BYTES,
     file.size - FINGERPRINT_SAMPLE_BYTES,
   );
-  return sha256([
+  const sample = new Blob([
     JSON.stringify({
       scope,
       assetKind,
@@ -195,6 +183,7 @@ export async function resumableUploadFingerprint(
     file.slice(0, Math.min(file.size, FINGERPRINT_SAMPLE_BYTES)),
     file.size > FINGERPRINT_SAMPLE_BYTES ? file.slice(tailStart) : new Blob(),
   ]);
+  return sha256Hex(await sample.arrayBuffer());
 }
 
 export async function resumableUploadStorageKey(
@@ -344,7 +333,7 @@ async function validateResumedParts(file: File, parts: AwsS3Part[]) {
       throw new MultipartResponseContractError(
         "A stored part falls outside the selected file's layout.",
       );
-    const selectedPartEtag = hex(
+    const selectedPartEtag = bytesToHex(
       md5(new Uint8Array(await file.slice(start, end).arrayBuffer())),
     );
     if (part.ETag.replace(/^"|"$/g, "").toLowerCase() !== selectedPartEtag)
