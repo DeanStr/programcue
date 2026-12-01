@@ -153,7 +153,12 @@ export async function previewAutoPlacement(
   context: ScheduleWorkflowContext,
   viewer: ScheduleEventScope,
 ): Promise<AutoPlacementPreview> {
-  const workspace = await context.getWorkspace(viewer);
+  return previewWorkspaceAutoPlacement(await context.getWorkspace(viewer));
+}
+
+export function previewWorkspaceAutoPlacement(
+  workspace: ScheduleWorkspace,
+): AutoPlacementPreview {
   if (workspace.version?.status !== "draft") {
     throw new ScheduleNotFoundError(
       "Auto-place assistance requires an active draft schedule. Create the next draft before placing sessions.",

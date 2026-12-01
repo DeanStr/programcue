@@ -5,7 +5,7 @@ import {
   canonicalAutoPlacementSessionRevisions,
   computeAutoPlacements,
 } from "./schedule-auto-placement";
-import { previewAutoPlacement } from "./schedule-auto-placement-workflow.server";
+import { previewWorkspaceAutoPlacement } from "./schedule-auto-placement-workflow.server";
 import {
   ScheduleConfigurationError,
   ScheduleNotFoundError,
@@ -213,7 +213,7 @@ export async function createScenario(
       "Schedule scenarios require an active draft schedule.",
     );
   }
-  const preview = await previewAutoPlacement(context, viewer);
+  const preview = previewWorkspaceAutoPlacement(workspace);
   if (!preview.placements.length) {
     throw new ScheduleConfigurationError(
       "There are no eligible unscheduled sessions to include in a scenario.",
