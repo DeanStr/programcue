@@ -167,8 +167,7 @@ test("a fresh evaluation event starts without showcase review assignments", asyn
   await page.locator("#event-new-timezone").fill("Asia/Kathmandu");
   await page.getByLabel("Public slug").fill(`devflow-review-setup-${suffix}`);
   await page.getByRole("button", { name: "Create blank event" }).click();
-  await acceptConfirm(page);
-  await page.getByRole("button", { name: "Open new event" }).click();
+  await expect(page).toHaveURL(/\/admin\/command$/);
   await expect(page.locator(".event-switcher strong")).toHaveText(name);
   expect((await page.goto("/admin/review"))?.status()).toBe(200);
   await expect(

@@ -445,9 +445,33 @@ export async function stageReminderSendProposal(
   const versionAuditId = crypto.randomUUID();
   const proposalAuditId = crypto.randomUUID();
   const contentJson = JSON.stringify(content);
-  const metadataJson = JSON.stringify(metadata);
+  const auditSummary = JSON.stringify({
+    version: 1,
+    runId: input.runId,
+    toolName: metadata.toolName,
+    snapshotOperationId: saveOperationId,
+    deliverable: reminder.recipients.deliverable.length,
+    suppressed: reminder.recipients.suppressed.length,
+    invalid: reminder.recipients.invalid.length,
+  });
   const mutation: AiOperationAtomicMutation = {
     statements: [
+      env.DB.prepare(
+        `INSERT INTO operation_jobs (
+           id, organisation_id, event_id, requested_by_person_id, type, status,
+           idempotency_key, correlation_id, payload_json, result_json, completed_at
+         ) SELECT ?, organisation_id, id, ?, 'ai.reminder.preview', 'completed',
+                  ?, ?, '{}', ?, unixepoch() FROM events
+            WHERE id = ? AND organisation_id = ? AND participant_retention_completed_at IS NULL`,
+      ).bind(
+        saveOperationId,
+        viewer.personId,
+        proposalId,
+        saveOperationId,
+        JSON.stringify(metadata),
+        viewer.eventId,
+        viewer.organisationId,
+      ),
       env.DB.prepare(
         `INSERT INTO communication_templates (
            id, event_id, name, category, status, last_operation_id,
@@ -548,14 +572,14 @@ export async function stageReminderSendProposal(
         viewer.personId,
         proposalId,
         input.runId,
-        metadataJson,
+        auditSummary,
         versionId,
         viewer.eventId,
         templateId,
         versionAuditId,
       ),
     ],
-    failurePredicateSql: `NOT EXISTS (
+    failurePredicateSql: `NOT EXISTS (SELECT 1 FROM operation_jobs WHERE id = ?) OR NOT EXISTS (
        SELECT 1 FROM communication_template_versions version
         WHERE version.id = ? AND version.event_id = ?
           AND version.template_id = ? AND version.version_number = ?
@@ -566,6 +590,7 @@ export async function stageReminderSendProposal(
        SELECT 1 FROM audit_events audit WHERE audit.id = ?
      )`,
     bindings: [
+      saveOperationId,
       versionId,
       viewer.eventId,
       templateId,

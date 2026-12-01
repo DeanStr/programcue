@@ -332,12 +332,9 @@ describe("published pages", () => {
 
   test("dropping the sign-in action is rejected", () => {
     const issues = brokenSite(({ read, write }) =>
-      write(
-        "index.html",
-        read("index.html").replaceAll("Sign in or create an account", "Log in"),
-      ),
+      write("index.html", read("index.html").replaceAll("Sign in", "Log in")),
     );
-    assert.ok(reports(issues, "Sign in or create an account"));
+    assert.ok(reports(issues, "Sign in"));
   });
 
   test("losing the social sharing image is rejected", () => {

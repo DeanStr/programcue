@@ -58,6 +58,16 @@ describe("applicantVideoFieldSources", () => {
 
 describe("applicantVideoUploadDisplayState", () => {
   it("reports ready or rejected from the loader version, not a previous scan", () => {
+    expect(
+      applicantVideoUploadDisplayState({
+        ...readyUpload,
+        status: "scan_failed",
+      }),
+    ).toEqual({
+      status: "error",
+      message:
+        "We couldn’t finish scanning pitch.mp4. Upload a replacement or use an HTTPS link.",
+    });
     expect(applicantVideoUploadDisplayState(readyUpload, null)).toMatchObject({
       status: "ready",
     });

@@ -368,6 +368,13 @@ describe("file scan queue dispatch", () => {
     await expect(
       processFileScanDispatch(message, env as unknown as CloudflareEnvironment),
     ).rejects.toBeInstanceOf(ResponseBodyTooLargeError);
+    await expect(
+      env.DB.prepare(
+        "SELECT scan_status AS status, released_at AS released FROM file_versions WHERE id = ?",
+      )
+        .bind(versionId)
+        .first(),
+    ).resolves.toEqual({ status: "failed", released: null });
     expect(scanner).toHaveBeenCalledTimes(1);
     await expect(
       env.DB.prepare(
@@ -377,6 +384,30 @@ describe("file scan queue dispatch", () => {
         .bind(message.operationId)
         .first(),
     ).resolves.toEqual({ status: "failed", claimToken: null });
+    await new FileService(
+      env as unknown as CloudflareEnvironment,
+    ).recordScanResult({
+      jobId: message.operationId,
+      attempt: 1,
+      organisationId: message.organisationId,
+      eventId: message.eventId,
+      versionId,
+      assetId,
+      objectKey,
+      objectEtag: message.objectEtag,
+      sizeBytes: bytes.byteLength,
+      provider: "test-scanner",
+      callbackId: `late-${versionId}`,
+      status: "clean",
+      result: { verdict: "clean" },
+    });
+    await expect(
+      env.DB.prepare(
+        "SELECT scan_status AS status, released_at IS NOT NULL AS released FROM file_versions WHERE id = ?",
+      )
+        .bind(versionId)
+        .first(),
+    ).resolves.toEqual({ status: "clean", released: 1 });
     await expect(env.FILES.delete(objectKey)).resolves.toBeUndefined();
   });
 

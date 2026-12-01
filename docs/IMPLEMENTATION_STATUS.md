@@ -1,6 +1,18 @@
 # Verified implementation status
 
-Evidence recorded through **14 November 2026**, including the repository review fixes and service structure pass, editing session speakers, changing released decisions from the queue, the starter email review fixes, the dependency advisory overrides, the Better Auth and zod security upgrade, starter emails for new events, phone Applications filters and the form builder palette, review fixes for typed fields and live filters, typed application answer fields, live list filters and the planner chrome pass, the shared workbench title follow-up, the navigation and page header pass, the local interface consistency pass and its visual review follow-up, the interface refinement and visual evaluation pass, assistant request presentation and partial task coverage, readiness source links, the sponsor/deliverables release, application/scanner releases, a controlled live invited-speaker journey and autonomous backup acceptance.
+## 1 December 2026 — Privacy containment
+
+Aggregate production inspection of the October release found three assistant reminder audit rows with recipient lists, zero current released clean headshots on active assets and zero unrevoked pending administrator memberships. These point-in-time counts do not measure prior access. Historical audit rows were left intact. The candidate changes profile reads, public image delivery and reminder persistence without a database migration. Release and validation evidence is recorded separately from this inspection.
+
+## 1 December 2026 — Organiser first run and job recovery
+
+A local Chromium walkthrough created an empty event as an organisation owner, followed the command centre to the form builder, added the required programme track, saved and published a call for speakers, and opened its application page in a separate anonymous browser context. A separate Chromium test checked the pointer resize against a fresh schedule load before undoing it. The tablet axe check passed. The walkthrough uses a local owner identity. An independent organiser and a live event are still required for pilot acceptance.
+
+Worker tests on local D1 cover a recovered campaign with ten permanent recipient errors followed by two successful deliveries, late scan results for the current failed dispatch, an approved reminder with 300 candidate recipients, and retention redaction of the saved reminder snapshot. Pending membership and accepted membership are checked on both the collection and item routes. Published headshots are re-encoded in the Images binding. Historical audit rows remain subject to a separate remediation decision.
+
+
+
+Earlier evidence through **14 November 2026** includes the repository review fixes and service structure pass, editing session speakers, changing released decisions from the queue, the starter email review fixes, the dependency advisory overrides, the Better Auth and zod security upgrade, starter emails for new events, phone Applications filters and the form builder palette, review fixes for typed fields and live filters, typed application answer fields, live list filters and the planner chrome pass, the shared workbench title follow-up, the navigation and page header pass, the local interface consistency pass and its visual review follow-up, the interface refinement and visual evaluation pass, assistant request presentation and partial task coverage, readiness source links, the sponsor/deliverables release, application/scanner releases, a controlled live invited-speaker journey and autonomous backup acceptance.
 This is the current capability,
 requirements and acceptance index; consolidation does not constitute a new
 verification or deployment. The [product specification](../sessionboard-replacement-full-scope-implementation-specification-with-competition-ux.md)

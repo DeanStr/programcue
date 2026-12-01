@@ -66,7 +66,7 @@ const REQUIRED_PRODUCT_CAPABILITIES = Object.freeze([
 const CONNECTED_WORKFLOW_MINIMUM_STAGES = 3;
 const REQUIRED_PRODUCT_TERMINOLOGY = /\bcall(?:\s+|-)for(?:\s+|-)speakers\b/i;
 const REJECTED_PRODUCT_TERMINOLOGY = /\bcalls?(?:\s+|-)for(?:\s+|-)papers\b/i;
-const ACCOUNT_ACTION = "Sign in or create an account";
+const ACCOUNT_ACTION = "Sign in";
 const SOCIAL_CARD = "social-card.png";
 const BRAND_MARK = "brand-mark.svg";
 const OFFICIAL_BRAND_PATHS = Object.freeze([
@@ -701,7 +701,10 @@ export function validateSitePages(assetRoot = ASSET_ROOT) {
     const html = sources.get(file);
     for (const [, href] of html.matchAll(/href="([^"]+)"/g)) {
       if (href.startsWith("mailto:")) {
-        if (href !== `mailto:${CONTACT_EMAIL}`)
+        if (
+          href !== `mailto:${CONTACT_EMAIL}` &&
+          href !== `mailto:${CONTACT_EMAIL}?subject=Organiser%20access`
+        )
           add(`${file} links to an unexpected mailbox: ${href}.`);
         continue;
       }

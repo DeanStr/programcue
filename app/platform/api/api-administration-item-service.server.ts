@@ -229,6 +229,7 @@ export class ApiAdministrationItemService {
                     membership.event_id IS NULL
                     AND membership.role IN ('owner','administrator')
                   ))
+                  AND membership.accepted_at IS NOT NULL
                   AND membership.revoked_at IS NULL
              )`;
       return this.env.DB.prepare(

@@ -31,9 +31,13 @@ test("published pages and the account journey are reachable", {
   }
 
   await openReady(page, "/");
-  const accountAction = page
-    .getByRole("link", { name: "Sign in or create an account" })
-    .first();
+  await expect(
+    page.getByRole("link", { name: "Request organiser access" }).first(),
+  ).toHaveAttribute(
+    "href",
+    "mailto:support@programcue.com?subject=Organiser%20access",
+  );
+  const accountAction = page.getByRole("link", { name: "Sign in" }).first();
   await expect(accountAction).toHaveAttribute(
     "href",
     "https://app.programcue.com/sign-in",

@@ -714,23 +714,40 @@ export async function processFileScanDispatch(
     }
     return { duplicate: false, awaitingCallback: true };
   } catch (error) {
-    await env.DB.prepare(
-      `UPDATE operation_jobs
-          SET status = 'failed', progress_failed = 1,
-              last_error = ?, claim_token = NULL, claim_expires_at = NULL,
-              completed_at = unixepoch(), updated_at = unixepoch()
-        WHERE id = ? AND event_id = ? AND claim_token = ? AND status = 'running'`,
-    )
-      .bind(
-        (error instanceof Error ? error.message : String(error)).slice(
-          0,
-          2_000,
-        ),
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE file_versions SET scan_status = 'failed',
+            scan_error = 'The scanner could not finish checking this file.'
+          WHERE id = ? AND asset_id = ? AND event_id = ? AND object_key = ?
+            AND object_etag = ? AND scan_status = 'pending'
+            AND released_at IS NULL AND replaced_at IS NULL AND deleted_at IS NULL
+            AND EXISTS (SELECT 1 FROM operation_jobs job WHERE job.id = ?
+              AND job.organisation_id = ? AND job.event_id = file_versions.event_id
+              AND job.status = 'running' AND job.claim_token = ?)`,
+      ).bind(
+        message.versionId,
+        message.assetId,
+        message.eventId,
+        message.objectKey,
+        message.objectEtag,
         message.operationId,
+        message.organisationId,
+        claimToken,
+      ),
+      env.DB.prepare(
+        `UPDATE operation_jobs
+            SET status = 'failed', progress_failed = 1, last_error = ?,
+                claim_token = NULL, claim_expires_at = NULL,
+                completed_at = unixepoch(), updated_at = unixepoch()
+          WHERE id = ? AND organisation_id = ? AND event_id = ? AND claim_token = ? AND status = 'running'`,
+      ).bind(
+        (error instanceof Error ? error.message : String(error)).slice(0, 2000),
+        message.operationId,
+        message.organisationId,
         message.eventId,
         claimToken,
-      )
-      .run();
+      ),
+    ]);
     throw error;
   }
 }

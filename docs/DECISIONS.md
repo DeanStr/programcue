@@ -1,5 +1,12 @@
 # Product and engineering decisions
 
+## 1 December 2026 — Participant privacy
+
+People API profiles require an accepted event membership or an accepted organisation administrator/owner relationship. Pending administrator and reviewer lists display the invitation email. Public uploaded headshots are rendered as bounded single-frame WebP derivatives on demand and publication eligibility is checked again after rendering. The original remains private.
+
+Assistant reminder approval snapshots are completed, actor-scoped operation records written atomically with the template and audit summary. Event participant retention redacts the operation result. The append-only summary records counts and identifiers. Three pre-fix production summaries contained recipient lists at the aggregate check on 1 December. Retain the originals under restricted administrative access pending an authorised historical audit remediation and backup-retention decision. New writes do not increase that set.
+
+
 This file records durable decisions. It does not imply that every decided capability is implemented; verified delivery status lives in `IMPLEMENTATION_STATUS.md`.
 
 ## Repository review fixes — 14 November 2026

@@ -1,6 +1,13 @@
-import { Database, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useState } from "react";
-import { data, Form, useActionData, useNavigation } from "react-router";
+import {
+  data,
+  Form,
+  redirect,
+  useActionData,
+  useNavigation,
+  useSubmit,
+} from "react-router";
 import { ZodError } from "zod";
 import { Button, ButtonLink } from "~/components/ui/button";
 import { useConfirm } from "~/components/ui/confirm-dialog";
@@ -20,7 +27,10 @@ import {
   EventCreationSlugConflictError,
 } from "~/modules/events/event-creation-service.server";
 import { EventRepositoryProvisioningError } from "~/modules/events/event-repository-provisioning.server";
-import { requireCurrentEventAdministrator } from "~/platform/auth/current-event.server";
+import {
+  currentEventCookie,
+  requireCurrentEventAdministrator,
+} from "~/platform/auth/current-event.server";
 import { EvaluationCredentialPermissionError } from "~/platform/evaluation/evaluation-outbound-policy.server";
 import "~/styles/workspace-event-create.css";
 import type { Route } from "./+types/admin-event-new";
@@ -86,17 +96,9 @@ export async function action({ request, context }: Route.ActionArgs) {
       baseId: form.get("baseId") ?? undefined,
       tableName: form.get("tableName") ?? undefined,
     });
-    const senderOutcome = reuseSenderProfileId
-      ? " The selected verified sender is ready for this event."
-      : " Configure a sender in Communications before sending email.";
-    const starterOutcome = result.starterEmails
-      ? " Its submission confirmation and decision emails use starter wording; review them in Communications."
-      : "";
-    return data<ActionResponse>({
-      ok: true,
-      committed: true,
-      message: `Blank event created. ${result.repositoryProvider === "airtable" ? "Airtable" : "Program Cue"} holds its event data.${senderOutcome}${starterOutcome}`,
-      result,
+    return redirect("/admin/command", {
+      status: 303,
+      headers: { "Set-Cookie": currentEventCookie(result.eventId, env) },
     });
   } catch (error) {
     if (error instanceof EventRepositoryProvisioningError)
@@ -167,6 +169,7 @@ export const meta = () => [{ title: "New event · Program Cue" }];
 export default function AdminEventNew({ loaderData }: Route.ComponentProps) {
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
+  const submit = useSubmit();
   const { confirm, dialog } = useConfirm();
   const [repositoryProvider, setRepositoryProvider] = useState<
     "d1" | "airtable"
@@ -210,19 +213,17 @@ export default function AdminEventNew({ loaderData }: Route.ComponentProps) {
       />
       {actionData ? (
         <div
-          className={`pc-status-notice ${actionData.ok ? "is-success" : actionData.inProgress ? "" : "is-danger"} mb`}
-          role={actionData.ok || actionData.inProgress ? "status" : "alert"}
+          className={`pc-status-notice ${actionData.inProgress ? "" : "is-danger"} mb`}
+          role={actionData.inProgress ? "status" : "alert"}
         >
           <Plus aria-hidden size={18} />
           <div className="pc-status-notice-copy">
             <strong>
-              {actionData.ok
-                ? "Event created"
-                : actionData.inProgress
-                  ? "Event creation in progress"
-                  : actionData.committed
-                    ? "Airtable provisioning failed"
-                    : "Event creation blocked"}
+              {actionData.inProgress
+                ? "Event creation in progress"
+                : actionData.committed
+                  ? "Airtable provisioning failed"
+                  : "Event creation blocked"}
             </strong>
             <div>{actionData.message}</div>
             {actionData.result ? (
@@ -231,49 +232,14 @@ export default function AdminEventNew({ loaderData }: Route.ComponentProps) {
                   Event reference{" "}
                   <code>{shortReference(actionData.result.eventId)}</code>
                 </p>
-                {actionData.ok ? (
-                  <>
-                    <Form method="post" action="/events/select">
-                      <input
-                        type="hidden"
-                        name="eventId"
-                        value={actionData.result.eventId}
-                      />
-                      <input
-                        type="hidden"
-                        name="returnTo"
-                        value={`/admin/operations?operation=${encodeURIComponent(actionData.result.operationId)}`}
-                      />
-                      <Button size="small" type="submit">
-                        View creation operation
-                      </Button>
-                    </Form>
-                    <Form method="post" action="/events/select">
-                      <input
-                        type="hidden"
-                        name="eventId"
-                        value={actionData.result.eventId}
-                      />
-                      <input
-                        type="hidden"
-                        name="returnTo"
-                        value="/admin/event"
-                      />
-                      <Button size="small" type="submit">
-                        Open new event
-                      </Button>
-                    </Form>
-                  </>
-                ) : (
-                  <ButtonLink
-                    size="small"
-                    to={`/admin/events/${encodeURIComponent(actionData.result.eventId)}/repository-recovery`}
-                  >
-                    {actionData.inProgress
-                      ? "View provisioning status"
-                      : "Recover incomplete event"}
-                  </ButtonLink>
-                )}
+                <ButtonLink
+                  size="small"
+                  to={`/admin/events/${encodeURIComponent(actionData.result.eventId)}/repository-recovery`}
+                >
+                  {actionData.inProgress
+                    ? "View provisioning status"
+                    : "Recover incomplete event"}
+                </ButtonLink>
               </>
             ) : null}
           </div>
@@ -284,7 +250,26 @@ export default function AdminEventNew({ loaderData }: Route.ComponentProps) {
           <header className="event-setup-surface-head">
             <h3>Event identity</h3>
           </header>
-          <Form method="post" className="stack">
+          <Form
+            method="post"
+            className="stack"
+            onSubmit={(event) => {
+              if (repositoryProvider === "d1" && !selectedSender) return;
+              event.preventDefault();
+              const form = event.currentTarget;
+              confirm(
+                {
+                  title: "Create this blank event?",
+                  description: `${repositoryProvider === "airtable" ? "Airtable" : "Program Cue"} will hold this event's data.${selectedSender ? ` The verified sender ${selectedSender.fromName} <${selectedSender.fromEmail}> is copied from ${selectedSender.sourceEventName}.` : " No sender is copied, so email sending stays blocked until you configure one."}${loaderData.starterEmailsAvailable ? " Submission confirmation and decision emails are published in starter wording." : ""} Changing this later means reviewing and confirming a full list of changes.`,
+                  confirmLabel: "Create blank event",
+                  tone: "primary",
+                },
+                () => {
+                  void submit(form, { method: "post" });
+                },
+              );
+            }}
+          >
             <input type="hidden" name="intent" value="create" />
             <input
               type="hidden"
@@ -327,40 +312,43 @@ export default function AdminEventNew({ loaderData }: Route.ComponentProps) {
               initialEndDate={loaderData.endDate}
               error={fieldErrors.endDate?.[0] ?? fieldErrors.startDate?.[0]}
             />
-            <fieldset className="event-setup-create-choices pc-plain-fieldset">
-              <legend className="label">Event-data repository</legend>
-              <label className="pc-repository-choice">
-                <input
-                  type="radio"
-                  name="repositoryProvider"
-                  value="d1"
-                  checked={repositoryProvider === "d1"}
-                  onChange={() => setRepositoryProvider("d1")}
-                />
-                <span>
-                  <strong>Program Cue — recommended</strong>
-                </span>
-              </label>
-              <label className="pc-repository-choice mt">
-                <input
-                  type="radio"
-                  name="repositoryProvider"
-                  value="airtable"
-                  checked={repositoryProvider === "airtable"}
-                  onChange={() => {
-                    setRepositoryProvider("airtable");
-                    setReuseSenderProfileId("");
-                  }}
-                />
-                <span>
-                  <strong>Airtable</strong>
-                  <small>
-                    Creates the event here first, then checks your Airtable
-                    base, copies the event into it and hands over.
-                  </small>
-                </span>
-              </label>
-            </fieldset>
+            <details className="event-setup-create-choices">
+              <summary>Advanced storage settings</summary>
+              <fieldset className="event-setup-create-choices pc-plain-fieldset">
+                <legend className="label">Event-data repository</legend>
+                <label className="pc-repository-choice">
+                  <input
+                    type="radio"
+                    name="repositoryProvider"
+                    value="d1"
+                    checked={repositoryProvider === "d1"}
+                    onChange={() => setRepositoryProvider("d1")}
+                  />
+                  <span>
+                    <strong>Program Cue — recommended</strong>
+                  </span>
+                </label>
+                <label className="pc-repository-choice mt">
+                  <input
+                    type="radio"
+                    name="repositoryProvider"
+                    value="airtable"
+                    checked={repositoryProvider === "airtable"}
+                    onChange={() => {
+                      setRepositoryProvider("airtable");
+                      setReuseSenderProfileId("");
+                    }}
+                  />
+                  <span>
+                    <strong>Airtable</strong>
+                    <small>
+                      Creates the event here first, then checks your Airtable
+                      base, copies the event into it and hands over.
+                    </small>
+                  </span>
+                </label>
+              </fieldset>
+            </details>
             {repositoryProvider === "d1" ? (
               <fieldset className="event-setup-create-choices pc-plain-fieldset stack">
                 <legend className="label">Email sender</legend>
@@ -445,22 +433,9 @@ export default function AdminEventNew({ loaderData }: Route.ComponentProps) {
             )}
             <Button
               variant="primary"
-              type="button"
+              type="submit"
               pending={navigation.state !== "idle"}
               pendingLabel="Creating event…"
-              onClick={(event) => {
-                const form = event.currentTarget.form;
-                if (!form?.reportValidity()) return;
-                confirm(
-                  {
-                    title: "Create this blank event?",
-                    description: `${repositoryProvider === "airtable" ? "Airtable" : "Program Cue"} will hold this event's data.${selectedSender ? ` The verified sender ${selectedSender.fromName} <${selectedSender.fromEmail}> is copied from ${selectedSender.sourceEventName}.` : " No sender is copied, so email sending stays blocked until you configure one."}${loaderData.starterEmailsAvailable ? " Submission confirmation and decision emails are published in starter wording." : ""} Changing this later means reviewing and confirming a full list of changes.`,
-                    confirmLabel: "Create blank event",
-                    tone: "primary",
-                  },
-                  () => form.requestSubmit(),
-                );
-              }}
             >
               <Plus aria-hidden size={14} /> Create blank event
             </Button>
@@ -470,8 +445,8 @@ export default function AdminEventNew({ loaderData }: Route.ComponentProps) {
           <h2>Starting state</h2>
           <h3>Included</h3>
           <p>
-            Canonical session formats, private-file limits, schedule conflict
-            policy, secure submission defaults and complete creation audit.
+            Session formats, upload limits and scheduling rules are ready to
+            use.
           </p>
           {loaderData.starterEmailsAvailable ? (
             <p>
@@ -495,16 +470,6 @@ export default function AdminEventNew({ loaderData }: Route.ComponentProps) {
             publication state. Sender profiles also begin empty unless you
             explicitly reuse the verified identity selected above.
           </p>
-          <div className="pc-status-notice mt">
-            <Database aria-hidden size={18} />
-            <div className="pc-status-notice-copy">
-              <strong>Repository choice is consequential</strong>
-              <div>
-                Changing it later requires the existing preview, reconciliation
-                and confirmation workflow.
-              </div>
-            </div>
-          </div>
         </aside>
       </div>
     </div>

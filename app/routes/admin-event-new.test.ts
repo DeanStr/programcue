@@ -78,19 +78,16 @@ describe("new event route", () => {
         context: context(),
       }) as never;
     const response = await action(args());
-    if (response instanceof Response)
-      throw new Error("New event action returned a raw response.");
-
-    expect(response.data).toMatchObject({
-      ok: true,
-      committed: true,
-      result: { repositoryProvider: "d1" },
-    });
+    if (!(response instanceof Response))
+      throw new Error("Expected an event redirect");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/admin/command");
     const replay = await action(args());
-    if (replay instanceof Response)
-      throw new Error("New event replay returned a raw response.");
-    expect(replay.data).toEqual(response.data);
-    expect(replay.data.result?.operationId).toBe(creationIntentId);
+    if (!(replay instanceof Response))
+      throw new Error("Expected a replay redirect");
+    expect(replay.headers.get("set-cookie")).toBe(
+      response.headers.get("set-cookie"),
+    );
     expect(
       await env.DB.prepare(
         `SELECT repository_provider AS provider,
@@ -145,13 +142,13 @@ describe("new event route", () => {
       params: {},
       context: context(),
     } as never);
-    if (response instanceof Response)
-      throw new Error("New event action returned a raw response.");
-    expect(response.data).toMatchObject({
-      ok: true,
-      committed: true,
-      message: expect.stringContaining("verified sender is ready"),
-    });
+    if (!(response instanceof Response))
+      throw new Error("Expected an event redirect");
+    const created = await env.DB.prepare("SELECT id FROM events WHERE slug = ?")
+      .bind(`route-sender-event-${token}`)
+      .first<string>("id");
+    expect(created).toBeTruthy();
+    expect(response.headers.get("set-cookie")).toContain(created!);
     expect(
       await env.DB.prepare(
         `SELECT sender.from_name AS fromName, sender.from_email AS fromEmail,
@@ -163,7 +160,7 @@ describe("new event route", () => {
            FROM sender_profiles sender
           WHERE sender.event_id = ?`,
       )
-        .bind(response.data.result?.eventId)
+        .bind(created)
         .first(),
     ).toEqual({
       fromName: "Program Cue Events",

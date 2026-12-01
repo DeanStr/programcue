@@ -89,8 +89,17 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         <p className="subtle">
           {evaluation
             ? "Return to the evaluation guide to switch persona. A published application link will not grant reviewer access."
-            : "Open an event invitation or a published application link to join the relevant workspace. Signing up alone never grants private access."}
+            : "Open the invitation from your organiser, or use the application link to submit a proposal."}
         </p>
+        {!evaluation && (
+          <p>
+            Organising a new event?{" "}
+            <a href="mailto:support@programcue.com?subject=Organiser%20access">
+              Request organiser access
+            </a>
+            .
+          </p>
+        )}
         <ButtonLink to="/sponsor">Sponsor invitations</ButtonLink>
         <Form method="post" action="/sign-out">
           {evaluation ? null : (

@@ -38,7 +38,6 @@ type CommunicationSendMessage = {
   eventId: string;
   organisationId: string;
   idempotencyKey: string;
-  includeFailed?: boolean;
 };
 
 export function communicationContentSnapshotSchemaForEnvironment(
@@ -160,7 +159,7 @@ export async function deliverCommunicationBatch(input: {
                   failure_message = 'Speaker invitation is no longer pending.',
                   next_attempt_at = NULL, updated_at = unixepoch()
             WHERE id = ? AND communication_id = ? AND event_id = ?
-              AND status IN ('queued','failed','sending')
+              AND status IN ('queued','sending')
               AND NOT EXISTS (
                 SELECT 1 FROM memberships membership
                  WHERE membership.id = communication_deliveries.source_id
@@ -233,7 +232,7 @@ export async function deliverCommunicationBatch(input: {
          SET status = 'suppressed', failure_code = 'recipient_unsubscribed',
              failure_message = 'Recipient unsubscribed before provider delivery.',
              next_attempt_at = NULL, updated_at = unixepoch()
-       WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','failed','sending')
+       WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','sending')
          AND EXISTS (
            SELECT 1 FROM communication_unsubscribes u
             WHERE u.event_id = communication_deliveries.event_id
@@ -294,7 +293,7 @@ export async function deliverCommunicationBatch(input: {
          SET status = 'sending', attempt_count = attempt_count + 1,
              failure_code = NULL, failure_message = NULL, next_attempt_at = NULL,
              updated_at = unixepoch()
-       WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','failed','sending')
+       WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','sending')
          AND NOT EXISTS (
              SELECT 1 FROM communication_unsubscribes u
               WHERE u.event_id = communication_deliveries.event_id

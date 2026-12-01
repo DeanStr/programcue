@@ -375,6 +375,15 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
           </div>
         </div>
 
+        {loaderData.routingTracks.length === 0 && !input.id ? (
+          <p className="validation-item mb" role="status">
+            <Link to="/admin/event#event-setup-structure">
+              Add a programme track
+            </Link>{" "}
+            in Event settings, then return here to save your first call for
+            speakers.
+          </p>
+        ) : null}
         {publishedClosingDateChanged ? (
           <div className="validation-item warn mb" role="status">
             <strong>The closing-date change is still a draft</strong>

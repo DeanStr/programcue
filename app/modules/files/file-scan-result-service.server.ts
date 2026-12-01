@@ -147,17 +147,17 @@ export class FileScanResultService {
          WHERE version.id = ? AND version.event_id = ?
            AND version.asset_id = ? AND version.object_key = ?
            AND version.object_etag = ? AND version.size_bytes = ?
-           AND version.scan_status = 'pending'
+           AND (version.scan_status = 'pending' OR (version.scan_status = 'failed' AND version.scan_result_json IS NULL AND version.scan_provider IS NULL))
            AND version.upload_status = 'uploaded'
            AND version.signature_status = 'valid'
-           AND version.deleted_at IS NULL
+           AND version.deleted_at IS NULL AND version.replaced_at IS NULL
            AND EXISTS (
              SELECT 1 FROM operation_jobs operation
               WHERE operation.id = ?
                 AND operation.organisation_id = event.organisation_id
                 AND operation.event_id = version.event_id
                 AND operation.type = 'file.scan.dispatch'
-                AND operation.status = 'running'
+                AND (operation.status = 'running' OR (operation.status = 'failed' AND json_extract(operation.result_json, '$.dispatchStarted') = 1))
                 AND operation.attempt_count = ?
                 AND json_extract(operation.result_json, '$.scanAttempt') = ?
                 AND json_extract(operation.payload_json, '$.objectKey') = version.object_key
@@ -191,9 +191,9 @@ export class FileScanResultService {
                scan_error = ?, scanned_at = unixepoch(),
                released_at = CASE WHEN ? = 'clean' THEN unixepoch() ELSE NULL END
          WHERE id = ? AND event_id = ? AND asset_id = ?
-           AND object_etag = ? AND size_bytes = ? AND scan_status = 'pending'
+           AND object_etag = ? AND size_bytes = ? AND (scan_status = 'pending' OR (scan_status = 'failed' AND scan_result_json IS NULL AND scan_provider IS NULL))
            AND upload_status = 'uploaded' AND signature_status = 'valid'
-           AND deleted_at IS NULL
+           AND deleted_at IS NULL AND replaced_at IS NULL
            AND EXISTS (
              SELECT 1 FROM audit_events verdict_audit
               WHERE verdict_audit.id = ?
@@ -208,7 +208,7 @@ export class FileScanResultService {
               WHERE operation.id = ? AND operation.event_id = file_versions.event_id
                 AND operation.organisation_id = ?
                 AND operation.type = 'file.scan.dispatch'
-                AND operation.status = 'running'
+                AND (operation.status = 'running' OR (operation.status = 'failed' AND json_extract(operation.result_json, '$.dispatchStarted') = 1))
                 AND operation.attempt_count = ?
                 AND json_extract(operation.result_json, '$.scanAttempt') = ?
                 AND (
@@ -277,7 +277,7 @@ export class FileScanResultService {
                updated_at = unixepoch()
          WHERE id = ? AND event_id = ? AND organisation_id = ?
            AND type = 'file.scan.dispatch'
-           AND status = 'running'
+           AND (status = 'running' OR (status = 'failed' AND json_extract(result_json, '$.dispatchStarted') = 1))
            AND attempt_count = ?
            AND json_extract(result_json, '$.scanAttempt') = ?
            AND (
@@ -618,7 +618,15 @@ export class FileScanResultService {
         "The scanner callback belongs to a stale dispatch attempt.",
       );
     }
-    if (row.scanStatus !== "pending") {
+    // A dispatch response can be lost after the scanner accepts the object.
+    // Only the current attempt, without a recorded provider verdict, may settle it.
+    const lateVerdict =
+      dispatch.status === "failed" &&
+      dispatch.dispatchStarted === 1 &&
+      row.scanStatus === "failed" &&
+      row.scanProvider === null &&
+      row.scanResultJson === null;
+    if (row.scanStatus !== "pending" && !lateVerdict) {
       const expectedDispatchStatus =
         row.scanStatus === "failed" ? "failed" : "completed";
       if (dispatch.status !== expectedDispatchStatus) {
@@ -629,7 +637,7 @@ export class FileScanResultService {
       return classifyScanReplay(row, input, scanResultJson);
     }
     if (
-      dispatch.status !== "running" ||
+      (dispatch.status !== "running" && !lateVerdict) ||
       !(
         (dispatch.claimToken === null && dispatch.accepted === 1) ||
         dispatch.dispatchStarted === 1

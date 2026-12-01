@@ -32,7 +32,6 @@ const communicationQueueMessageSchema = z.object({
   eventId: z.string().min(1),
   organisationId: z.string().min(1),
   idempotencyKey: z.string().min(8),
-  includeFailed: z.boolean().optional(),
 });
 
 export const COMMUNICATION_SEND_BATCH_SIZE = 10;
@@ -44,28 +43,12 @@ class UnresolvedTemplateContentError extends Error {
   }
 }
 
-function communicationQueuePayload(
-  message: z.infer<typeof communicationQueueMessageSchema>,
-  includeFailed: boolean,
-) {
-  return JSON.stringify({
-    type: message.type,
-    operationId: message.operationId,
-    communicationId: message.communicationId,
-    eventId: message.eventId,
-    organisationId: message.organisationId,
-    idempotencyKey: message.idempotencyKey,
-    ...(includeFailed ? { includeFailed: true } : {}),
-  });
-}
-
 function durableOperationPayload(
   operation: { type: string; payloadJson: string },
   message: z.infer<typeof communicationQueueMessageSchema>,
-  includeFailed: boolean,
 ) {
   return operation.type === "communication.send"
-    ? communicationQueuePayload(message, includeFailed)
+    ? JSON.stringify(message)
     : operation.payloadJson;
 }
 async function finishOwnedCommunicationFailure(
@@ -243,11 +226,6 @@ export async function processCommunicationSend(
     if (completedAggregate) return;
     recoverOwnedFailure = true;
   }
-  const includeFailed =
-    !recoverOwnedFailure &&
-    (message.includeFailed === true ||
-      ["retrying", "running"].includes(operation.status));
-
   const communication = await env.DB.prepare(
     `
     SELECT c.id, c.status, c.kind, c.recipient_count AS recipientCount,
@@ -469,8 +447,7 @@ export async function processCommunicationSend(
              d.attempt_count AS attemptCount, d.created_at AS createdAt
         FROM communication_deliveries d
        WHERE d.communication_id = ? AND d.event_id = ?
-         AND d.status IN ('queued','failed','sending')
-         AND (? = 1 OR d.status <> 'failed')
+         AND d.status IN ('queued','sending')
          -- A transient provider failure re-queues its delivery with a due
          -- time. That backoff pauses the whole communication until it is due.
          AND NOT EXISTS (
@@ -487,7 +464,6 @@ export async function processCommunicationSend(
       .bind(
         message.communicationId,
         message.eventId,
-        includeFailed ? 1 : 0,
         COMMUNICATION_SEND_BATCH_SIZE,
       )
       .all<CommunicationDelivery>();
@@ -584,17 +560,9 @@ export async function processCommunicationSend(
         message.eventId,
         claimToken,
       );
-      const continuationQueuePayload = communicationQueuePayload(
-        message,
-        includeFailed,
-      );
       const continuationOperationPayload = durableOperationPayload(
         operation,
         message,
-        includeFailed,
-      );
-      const continuationMessage = communicationQueueMessageSchema.parse(
-        JSON.parse(continuationQueuePayload),
       );
       const continuationResults = await env.DB.batch([
         env.DB.prepare(
@@ -654,11 +622,11 @@ export async function processCommunicationSend(
         if (!env.OPERATIONS_QUEUE)
           throw new Error("Required OPERATIONS_QUEUE binding is unavailable.");
         if (retryDelaySeconds > 0) {
-          await env.OPERATIONS_QUEUE.send(continuationMessage, {
+          await env.OPERATIONS_QUEUE.send(message, {
             delaySeconds: retryDelaySeconds,
           });
         } else {
-          await env.OPERATIONS_QUEUE.send(continuationMessage);
+          await env.OPERATIONS_QUEUE.send(message);
         }
       } catch (error) {
         const failure = errorDetails(error);
@@ -760,7 +728,7 @@ export async function processCommunicationSend(
         total,
         succeeded + failed,
         failed,
-        durableOperationPayload(operation, message, failed > 0),
+        durableOperationPayload(operation, message),
         failed,
         failed ? `${failed} of ${total} deliveries failed.` : null,
         message.operationId,

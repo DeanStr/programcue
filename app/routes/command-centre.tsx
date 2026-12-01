@@ -340,6 +340,15 @@ function CommandReadinessCommand() {
   );
 }
 
+const emptyWorkflowLabels = {
+  content: "No submissions yet",
+  review: "No assignments yet",
+  schedule: "No sessions yet",
+  speakers: "No speaker tasks yet",
+  communications: "No messages yet",
+  operations: "No jobs yet",
+} as const;
+
 const blockerGroupLabels = {
   must_resolve: "Must resolve",
   due_soon: "Due soon",
@@ -355,6 +364,12 @@ export default function CommandCentre({ loaderData }: Route.ComponentProps) {
   const completedWorkflowPhases = workflowPhases.filter(
     (phase) => phase.complete,
   ).length;
+  const startingSetup =
+    loaderData.workflows.every(
+      (workflow) => workflow.key === "operations" || workflow.total === 0,
+    ) &&
+    loaderData.readiness.criticalConditionCount === 0 &&
+    loaderData.readiness.warningConditionCount === 0;
   const readinessLabel =
     loaderData.readiness.status === "ready"
       ? "Ready"
@@ -523,27 +538,46 @@ export default function CommandCentre({ loaderData }: Route.ComponentProps) {
           <h2 className="command-section-head command-score-kicker">
             Overall readiness
           </h2>
-          <p className="command-score-reading">
-            <strong className="pc-num">
-              {loaderData.readiness.percentage}
-              <span className="command-score-unit">%</span>
-            </strong>
-            <span className="command-score-state">{readinessLabel}</span>
-          </p>
-          {readinessConditionLabel ? (
-            <p className="command-score-condition">{readinessConditionLabel}</p>
-          ) : null}
-          <div className="command-score-track" aria-hidden>
-            <span style={{ width: `${loaderData.readiness.percentage}%` }} />
-          </div>
-          <details className="command-score-method">
-            <summary>How this is scored</summary>
-            <p>{loaderData.readiness.explanation}</p>
+          {startingSetup ? (
             <p>
-              Task readiness inside a workflow is{" "}
-              <a href="/admin/tasks#readiness-weighting">weighted by impact</a>.
+              Start programme setup.{" "}
+              <Link to="/admin/submissions/form">
+                Prepare the call for speakers
+              </Link>
+              .
             </p>
-          </details>
+          ) : (
+            <>
+              <p className="command-score-reading">
+                <strong className="pc-num">
+                  {loaderData.readiness.percentage}
+                  <span className="command-score-unit">%</span>
+                </strong>
+                <span className="command-score-state">{readinessLabel}</span>
+              </p>
+              {readinessConditionLabel ? (
+                <p className="command-score-condition">
+                  {readinessConditionLabel}
+                </p>
+              ) : null}
+              <div className="command-score-track" aria-hidden>
+                <span
+                  style={{ width: `${loaderData.readiness.percentage}%` }}
+                />
+              </div>
+              <details className="command-score-method">
+                <summary>How this is scored</summary>
+                <p>{loaderData.readiness.explanation}</p>
+                <p>
+                  Task readiness inside a workflow is{" "}
+                  <a href="/admin/tasks#readiness-weighting">
+                    weighted by impact
+                  </a>
+                  .
+                </p>
+              </details>
+            </>
+          )}
         </section>
 
         {remainingBlockers.length ? (
@@ -607,19 +641,29 @@ export default function CommandCentre({ loaderData }: Route.ComponentProps) {
               className="command-workflow-row"
               to={workflow.href}
               key={workflow.key}
-              aria-label={`${workflow.label}: ${workflow.score}% ready`}
+              aria-label={
+                workflow.total
+                  ? `${workflow.label}: ${workflow.score}% ready`
+                  : `${workflow.label}: ${emptyWorkflowLabels[workflow.key]}`
+              }
             >
               <strong>{workflow.label}</strong>
               <small className="command-workflow-detail">
                 {workflow.detail}
               </small>
-              <div
-                className={`command-meter ${progressTone(workflow.score)}${workflow.score === 0 ? " is-zero" : ""}`}
-                aria-hidden
-              >
-                <span style={{ width: `${workflow.score}%` }} />
-              </div>
-              <b className="pc-num">{workflow.score}%</b>
+              {workflow.total > 0 ? (
+                <>
+                  <div
+                    className={`command-meter ${progressTone(workflow.score)}${workflow.score === 0 ? " is-zero" : ""}`}
+                    aria-hidden
+                  >
+                    <span style={{ width: `${workflow.score}%` }} />
+                  </div>
+                  <b className="pc-num">{workflow.score}%</b>
+                </>
+              ) : (
+                <span>{emptyWorkflowLabels[workflow.key]}</span>
+              )}
             </Link>
           ))}
         </div>

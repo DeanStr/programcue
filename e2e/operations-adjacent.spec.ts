@@ -5,6 +5,7 @@ import {
   dismissConfirm,
 } from "./support/confirm-dialog";
 import { e2eOrigin } from "./support/e2e-origin";
+import { openRecordPanel } from "./support/open-record-panel";
 import { resetDemoEvent } from "./support/reset-demo-event";
 import { resetDemoSubmissions } from "./support/reset-demo-submissions";
 
@@ -50,9 +51,7 @@ test("event cloning shows its copy boundary and records a clean event", async ({
   await page.getByLabel("Event name").fill(`Browser clone source ${unique}`);
   await page.getByLabel("Public slug").fill(`browser-clone-source-${unique}`);
   await page.getByRole("button", { name: "Create blank event" }).click();
-  await acceptConfirm(page);
-  await expect(page.getByText("Event created", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Open new event" }).click();
+  await expect(page).toHaveURL(/\/admin\/command$/);
   await expect(page.locator(".event-switcher strong")).toHaveText(
     `Browser clone source ${unique}`,
   );
@@ -106,6 +105,7 @@ test("blank event creation publishes starter emails and makes repository authori
       name: "None — configure later",
     }),
   ).toHaveCount(1);
+  await page.getByText("Advanced storage settings", { exact: true }).click();
   await expect(
     page.getByRole("radio", { name: /Program Cue — recommended/ }),
   ).toBeChecked();
@@ -126,18 +126,13 @@ test("blank event creation publishes starter emails and makes repository authori
   await page.getByLabel("Public slug").fill(`custom-event-${unique}`);
   await expect(page.getByText("Public slug is available.")).toBeVisible();
   await page.getByRole("button", { name: "Create blank event" }).click();
-  await acceptConfirm(page);
-  await expect(page.getByText("Event created", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/command$/);
   await expect(
-    page.getByText(
-      "Its submission confirmation and decision emails use starter wording",
-      { exact: false },
-    ),
+    page.getByText("No submissions yet", { exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "View creation operation" }),
+    page.getByRole("link", { name: "Prepare the call for speakers" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Open new event" }).click();
   await expect(page.locator(".event-switcher strong")).toHaveText(
     `Browser blank event ${unique}`,
   );
@@ -157,6 +152,61 @@ test("blank event creation publishes starter emails and makes repository authori
   await expect(
     page.getByRole("link", { name: /Publish an application form/ }),
   ).toHaveAttribute("href", "/admin/submissions/form");
+
+  await page
+    .getByRole("link", { name: "Prepare the call for speakers" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Form builder" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Add a programme track" }).click();
+  await openRecordPanel(page, "Programme tracks");
+  await page.getByLabel("New track").fill("Community");
+  await page.getByRole("button", { name: "Add track", exact: true }).click();
+  await page.getByRole("button", { name: "Save event" }).click();
+  await expect(
+    page.getByText("Event settings saved.", { exact: true }),
+  ).toBeVisible();
+  await waitForInterface(page, "/admin/command");
+  await page
+    .getByRole("link", { name: "Prepare the call for speakers" })
+    .click();
+  await page.getByText("Form properties", { exact: true }).click();
+  await page.getByLabel("Form name").fill(`Pilot CFP ${unique}`);
+  const publicSlug = `pilot-cfp-${unique}`;
+  await page.getByLabel("Public URL slug").fill(publicSlug);
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page).toHaveURL(/[?&]form=/);
+  await page.getByRole("button", { name: "Publish version" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Confirm publication" })
+    .click();
+  await expect(
+    page.getByText(/Published a new immutable form version/),
+  ).toBeVisible();
+  const published = page.getByRole("link", { name: /Open public form/ });
+  await expect(published).toHaveAttribute("href", `/apply/${publicSlug}`);
+  const guest = await page.context().browser()!.newContext();
+  try {
+    const publicPage = await guest.newPage();
+    const response = await publicPage.goto(
+      new URL(`/apply/${publicSlug}`, page.url()).href,
+    );
+    expect(response?.status()).toBe(200);
+    await expect(
+      publicPage.getByRole("heading", {
+        name: `Browser blank event ${unique}`,
+        level: 1,
+      }),
+    ).toBeVisible();
+    await expect(publicPage).toHaveTitle(new RegExp(`Pilot CFP ${unique}`));
+    await expect(
+      publicPage.getByRole("button", { name: "Start application" }),
+    ).toBeVisible();
+  } finally {
+    await guest.close();
+  }
 
   await waitForInterface(page, "/admin/communications");
   for (const template of ["Submission confirmation", "Proposal decision"]) {

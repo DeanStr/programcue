@@ -52,7 +52,7 @@ test("the evaluator guide exposes honest identities, a walkthrough and a complet
     walkthrough.getByText("Technical evidence", { exact: true }),
   ).toHaveCount(3);
   await expect(
-    page.getByText("No success is simulated.").first(),
+    page.getByText("Connect this provider to run the live workflow.").first(),
   ).toBeVisible();
 
   const formBuilder = page.locator("li.pc-demo-step").filter({
@@ -107,9 +107,7 @@ test("the evaluator guide exposes honest identities, a walkthrough and a complet
   await expect(draftComposer.getByLabel("Published template")).toHaveValue(
     "1c48c2c6-868a-4ca5-8b32-4cc4c51d33cd",
   );
-  await draftComposer
-    .getByRole("button", { name: "Create durable draft" })
-    .click();
+  await draftComposer.getByRole("button", { name: "Save draft" }).click();
   await page.getByRole("button", { name: "Generate current preview" }).click();
   await expect(
     page.getByRole("heading", { name: "2. Verify the authoritative preview" }),

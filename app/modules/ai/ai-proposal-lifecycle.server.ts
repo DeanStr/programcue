@@ -27,6 +27,7 @@ import {
   startAiOperationLease,
 } from "./ai-operation-lease.server";
 import { stageReminderSendProposal } from "./ai-proposal-executor-foundation.server";
+import { proposalMetadataSql } from "./ai-proposal-metadata-sql";
 import {
   prepareTaskProposal,
   taskProposalStatement,
@@ -577,7 +578,7 @@ export class AiProposalLifecycleService {
     }
     const proposalId = identifierSchema.parse(rawProposalId);
     const proposal = await this.env.DB.prepare(
-      `SELECT a.metadata_json AS metadataJson, a.created_at AS createdAt
+      `SELECT ${proposalMetadataSql("a")} AS metadataJson, a.created_at AS createdAt
          FROM audit_events a
          JOIN events event ON event.id = a.event_id AND event.organisation_id = ?
         WHERE a.event_id = ? AND a.actor_person_id = ?
@@ -726,7 +727,7 @@ export class AiProposalLifecycleService {
     });
     try {
       const proposal = await this.env.DB.prepare(
-        `SELECT proposal.metadata_json AS metadataJson,
+        `SELECT ${proposalMetadataSql("proposal")} AS metadataJson,
               proposal.created_at AS createdAt
          FROM audit_events proposal
          JOIN events event
@@ -857,7 +858,7 @@ export class AiProposalLifecycleService {
     if (input.decision === "reject" && !input.confirmed)
       throw new AiProposalStateError("Explicit rejection is required.");
     const row = await this.env.DB.prepare(
-      `SELECT metadata_json AS metadataJson, created_at AS createdAt FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND entity_id = ? AND action = 'assistant.proposal.previewed' ORDER BY created_at DESC, id DESC LIMIT 1`,
+      `SELECT ${proposalMetadataSql("audit_events")} AS metadataJson, created_at AS createdAt FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND entity_id = ? AND action = 'assistant.proposal.previewed' ORDER BY created_at DESC, id DESC LIMIT 1`,
     )
       .bind(viewer.organisationId, viewer.eventId, viewer.personId, proposalId)
       .first<{ metadataJson: string; createdAt: number }>();
@@ -994,7 +995,7 @@ export class AiProposalLifecycleService {
     this.assertAdmin(viewer);
     const rows = await this.env.DB.prepare(
       `SELECT proposal.entity_id AS id,
-              proposal.metadata_json AS metadataJson,
+              ${proposalMetadataSql("proposal")} AS metadataJson,
               proposal.created_at AS createdAt,
               executed.entity_id AS resultEntityId,
               executed.metadata_json AS resultMetadataJson
@@ -1012,6 +1013,7 @@ export class AiProposalLifecycleService {
         WHERE proposal.event_id = ? AND proposal.actor_person_id = ?
           AND proposal.action = 'assistant.proposal.previewed'
           AND proposal.entity_type = 'assistant_proposal'
+          AND (json_type(proposal.metadata_json, '$.snapshotOperationId') IS NULL OR event.participant_retention_completed_at IS NULL)
           AND NOT EXISTS (
             SELECT 1 FROM audit_events superseded
              WHERE superseded.event_id = proposal.event_id

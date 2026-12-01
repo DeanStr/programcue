@@ -694,16 +694,15 @@ test.describe("mutable schedule authoring", () => {
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/admin/schedule.data",
     );
-    await page.mouse.move(
-      eventBox!.x + eventBox!.width / 2,
-      eventBox!.y + eventBox!.height - 5,
-    );
+    const handle = event.locator(".schedule-end-resizer");
+    await handle.scrollIntoViewIfNeeded();
+    const box = await handle.boundingBox();
+    if (!box) throw new Error("Schedule resize handle is unavailable");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(
-      eventBox!.x + eventBox!.width / 2,
-      eventBox!.y + eventBox!.height - 30,
-      { steps: 5 },
-    );
+    await page.mouse.move(x, y - 28, { steps: 8 });
     await page.mouse.up();
     try {
       await expect(page.getByText("Saving schedule change…")).toBeVisible();
@@ -716,6 +715,28 @@ test.describe("mutable schedule authoring", () => {
     expect((await resizeRequest).ok()).toBeTruthy();
     await expectStatus(page, "Session placed");
     expect(scheduleReloads).toEqual([]);
+    const savedHeight = (await event.locator("..").boundingBox())!.height;
+    const verification = await page.context().newPage();
+    try {
+      await waitForInterface(verification, "/admin/schedule");
+      const day = verification.getByRole("button", {
+        name: "Day",
+        pressed: false,
+      });
+      if (await day.isVisible()) await day.click();
+      const savedEvent = verification
+        .getByRole("region", { name: "day schedule calendar" })
+        .getByRole("button", {
+          name: /The Future of Attendee Engagement.*Main Stage/,
+        });
+      await expect
+        .poll(
+          async () => (await savedEvent.locator("..").boundingBox())?.height,
+        )
+        .toBe(savedHeight);
+    } finally {
+      await verification.close();
+    }
     const undo = page.getByRole("button", { name: "Undo" });
     await expect(undo).toBeVisible();
     await undo.click();

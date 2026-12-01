@@ -295,16 +295,19 @@ test("organization CRM covers directory, relationship, pipeline, handoff and out
     .getByLabel("Public slug")
     .fill(`crm-handoff-target-${handoffSuffix}`);
   await page.getByRole("button", { name: "Create blank event" }).click();
-  await acceptConfirm(page);
-  const openHandoffEvent = page.getByRole("button", {
-    name: "Open new event",
-  });
-  await expect(openHandoffEvent).toBeVisible();
-  const handoffEventId = await openHandoffEvent
-    .locator("..")
-    .locator('input[name="eventId"]')
-    .inputValue();
-
+  await expect(page).toHaveURL(/\/admin\/command$/);
+  const handoffEventId = (await page.context().cookies()).find(
+    (cookie) => cookie.name === "program_cue_event",
+  )?.value;
+  if (!handoffEventId) throw new Error("The new event was not selected");
+  await page.goto(
+    "/events/select?eventId=evt-foe-2025&returnTo=%2Fadmin%2Fcrm",
+  );
+  await page
+    .locator("form")
+    .filter({ hasText: "Future of Events 2027" })
+    .getByRole("button", { name: "Use this event" })
+    .click();
   await page.goto("/admin/crm");
   await expect(page.getByText("Organisation-wide · all events")).toBeVisible();
   await expect(

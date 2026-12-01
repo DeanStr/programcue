@@ -584,7 +584,7 @@ export class ReadinessService {
         score: percent(operationComplete, operationTotal),
         completed: operationComplete,
         total: operationTotal,
-        detail: "Durable background operations completed",
+        detail: "Background jobs completed",
         href: "/admin/operations",
       },
     ];
@@ -764,7 +764,10 @@ export class ReadinessService {
       setupPhases.length,
     );
     const percentage = Math.min(
-      calculateOverallReadiness(workflows, activeConditionCount),
+      calculateOverallReadiness(
+        workflows.filter((workflow) => workflow.total > 0),
+        activeConditionCount,
+      ),
       setupPercentage,
     );
     return {
@@ -782,7 +785,7 @@ export class ReadinessService {
         criticalConditionCount,
         warningConditionCount,
         explanation:
-          "Equal-weighted average across six operational workflows, capped by completion of the four programme setup phases. Any active condition category prevents a 100% result, and critical conditions take precedence in the qualitative status. Affected-record counts remain on the individual condition cards and may overlap.",
+          "Equal-weighted average across workflows with records, capped by completion of the four programme setup phases. Any active condition category prevents a 100% result, and critical conditions take precedence in the qualitative status. Affected-record counts remain on the individual condition cards and may overlap.",
       },
       setupGuide,
       workflows,

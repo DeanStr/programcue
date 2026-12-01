@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { AiPermissionError } from "./ai-assistant-errors";
 import { proposalExecutionResultSchema } from "./ai-proposal-lifecycle.server";
+import { proposalMetadataSql } from "./ai-proposal-metadata-sql";
 import { assistantProposalMetadataSchema } from "./ai-tool-contracts.server";
 import { aiAssistantResultSchema } from "./ai-types";
 
@@ -128,7 +129,7 @@ export async function listAssistantRunReports(
         );
       const { payload, result } = stored.data;
       const audits = await env.DB.prepare(
-        `SELECT action, entity_id AS entityId, created_at AS createdAt, metadata_json AS metadataJson FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND (correlation_id = ? OR entity_id IN (SELECT entity_id FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND action = 'assistant.proposal.previewed' AND json_extract(metadata_json, '$.runId') = ?) OR json_extract(metadata_json, '$.proposalId') IN (SELECT entity_id FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND action = 'assistant.proposal.previewed' AND json_extract(metadata_json, '$.runId') = ?)) ORDER BY created_at, id`,
+        `SELECT action, entity_id AS entityId, created_at AS createdAt, ${proposalMetadataSql("audit_events")} AS metadataJson FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND (correlation_id = ? OR entity_id IN (SELECT entity_id FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND action = 'assistant.proposal.previewed' AND json_extract(metadata_json, '$.runId') = ?) OR json_extract(metadata_json, '$.proposalId') IN (SELECT entity_id FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND action = 'assistant.proposal.previewed' AND json_extract(metadata_json, '$.runId') = ?)) ORDER BY created_at, id`,
       )
         .bind(
           viewer.organisationId,

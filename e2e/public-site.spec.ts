@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 
-import { acceptConfirm } from "./support/confirm-dialog";
 import { cssColourContrastRatio } from "./support/css-contrast";
 import {
   ensurePageContentOpen,
@@ -988,9 +987,7 @@ test("organisers first-publish a bounded site on a blank event", async ({
   await page.getByLabel("Event name").fill(`First publish site ${unique}`);
   await page.getByLabel("Public slug").fill(slug);
   await page.getByRole("button", { name: "Create blank event" }).click();
-  await acceptConfirm(page);
-  await expect(page.getByText("Event created", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Open new event" }).click();
+  await expect(page).toHaveURL(/\/admin\/command$/);
   await expect(page.locator(".event-switcher strong")).toHaveText(
     `First publish site ${unique}`,
   );

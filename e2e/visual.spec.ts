@@ -526,9 +526,7 @@ test.describe
       await composer
         .getByLabel("Schedule for later (optional, America/Toronto)")
         .fill("2027-07-10T09:30");
-      await composer
-        .getByRole("button", { name: "Create durable draft" })
-        .click();
+      await composer.getByRole("button", { name: "Save draft" }).click();
       await page
         .getByRole("button", { name: "Generate current preview" })
         .click();

@@ -558,7 +558,7 @@ export default function CommunicationComposer({
               />
               <Button type="submit" variant="primary" disabled={working}>
                 <FilePenLine aria-hidden size={16} />
-                {working ? "Saving…" : "Create durable draft"}
+                {working ? "Saving…" : "Save draft"}
               </Button>
             </Form>
           ) : (

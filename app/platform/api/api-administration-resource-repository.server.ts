@@ -263,6 +263,7 @@ export class ApiAdministrationResourceRepository {
                         membership.event_id IS NULL
                         AND membership.role IN ('owner','administrator')
                       ))
+                      AND membership.accepted_at IS NOT NULL
                       AND membership.revoked_at IS NULL
                       ${selectedRolePredicate}
                     ORDER BY CASE membership.role
@@ -289,6 +290,7 @@ export class ApiAdministrationResourceRepository {
                      membership.event_id IS NULL
                      AND membership.role IN ('owner','administrator')
                    ))
+                   AND membership.accepted_at IS NOT NULL
                    AND membership.revoked_at IS NULL
               )
            ) base WHERE 1 = 1${q.sql}${status.sql}${role.sql}${cursor.sql}

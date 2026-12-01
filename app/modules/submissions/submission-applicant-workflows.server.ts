@@ -216,6 +216,14 @@ async function applicantApplicationAvailability(
   });
 }
 
+// Older dispatch jobs could fail without updating their quarantined file version.
+const applicantVideoScanStatusSql = `CASE WHEN version.scan_status = 'pending' AND EXISTS (
+  SELECT 1 FROM operation_jobs scan
+   WHERE scan.id = 'file-scan-dispatch:' || version.id
+     AND scan.event_id = version.event_id AND scan.type = 'file.scan.dispatch'
+     AND scan.status = 'failed' AND json_extract(scan.payload_json, '$.objectKey') = version.object_key
+) THEN 'failed' ELSE version.scan_status END`;
+
 async function getApplicantVideoUpload(
   context: SubmissionContext,
   form: PublicForm,
@@ -233,7 +241,7 @@ async function getApplicantVideoUpload(
             version.size_bytes AS sizeBytes,
             version.upload_status AS uploadStatus,
             version.signature_status AS signatureStatus,
-            version.scan_status AS scanStatus,
+            ${applicantVideoScanStatusSql} AS scanStatus,
             version.released_at AS releasedAt
        FROM file_assets asset
        JOIN file_versions version
@@ -259,12 +267,14 @@ async function getApplicantVideoUpload(
           row.signatureStatus === "valid" &&
           row.scanStatus === "pending"
         ? ("scanning" as const)
-        : ["failed", "aborted"].includes(row.uploadStatus) ||
-            ["invalid", "failed"].includes(row.signatureStatus) ||
-            ["infected", "failed"].includes(row.scanStatus) ||
-            row.assetStatus === "rejected"
-          ? ("rejected" as const)
-          : ("uploading" as const);
+        : row.scanStatus === "failed"
+          ? ("scan_failed" as const)
+          : ["failed", "aborted"].includes(row.uploadStatus) ||
+              ["invalid", "failed"].includes(row.signatureStatus) ||
+              row.scanStatus === "infected" ||
+              row.assetStatus === "rejected"
+            ? ("rejected" as const)
+            : ("uploading" as const);
   return {
     fieldId: field.id,
     assetId: row.assetId,
@@ -955,7 +965,7 @@ async function submitDraftD1(
               asset.current_version_id AS currentVersionId,
               version.upload_status AS uploadStatus,
               version.signature_status AS signatureStatus,
-              version.scan_status AS scanStatus,
+              ${applicantVideoScanStatusSql} AS scanStatus,
               version.released_at AS releasedAt
          FROM file_assets asset
          JOIN file_versions version
@@ -999,7 +1009,9 @@ async function submitDraftD1(
         upload.signatureStatus === "valid" &&
         upload.scanStatus === "pending"
           ? "The uploaded video is still being scanned. Refresh after the scan finishes before submitting."
-          : "The uploaded video did not pass upload and security validation. Upload a replacement or use an HTTPS link.";
+          : upload.scanStatus === "failed"
+            ? "We couldn’t finish scanning this video. Upload a replacement or use an HTTPS link."
+            : "The uploaded video did not pass upload and security validation. Upload a replacement or use an HTTPS link.";
       throw new SubmissionStateError(message);
     }
   }

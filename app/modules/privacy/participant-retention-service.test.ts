@@ -32,7 +32,23 @@ describe("participant retention", () => {
     const crossSpeakerTaskId = id("privacy-cross-speaker-task");
     const fileTaskId = id("privacy-file-task");
     const fileTaskEvidenceId = id("privacy-file-task-evidence");
+    const reminderId = id("reminder-preview");
     await seeded.testEnv.DB.batch([
+      seeded.testEnv.DB.prepare(
+        `INSERT INTO operation_jobs (id, organisation_id, event_id, requested_by_person_id, type, idempotency_key, correlation_id, status, payload_json, result_json)
+         VALUES (?, ?, ?, 'person-demo-owner', 'ai.reminder.preview', ?, ?, 'completed', '{}', ?)`,
+      ).bind(
+        reminderId,
+        organisationId,
+        seeded.eventId,
+        reminderId,
+        reminderId,
+        JSON.stringify({
+          recipients: [
+            { name: "Private recipient", email: "recipient@example.com" },
+          ],
+        }),
+      ),
       seeded.testEnv.DB.prepare(
         `INSERT INTO task_instances (
            id, event_id, target_type, target_id, title, description,
@@ -263,6 +279,15 @@ describe("participant retention", () => {
         .bind(seeded.eventId)
         .first(),
     ).toEqual({ total: 0 });
+    const reminder = await seeded.testEnv.DB.prepare(
+      "SELECT result_json AS snapshot FROM operation_jobs WHERE id = ?",
+    )
+      .bind(reminderId)
+      .first<{ snapshot: string }>();
+    expect(JSON.parse(reminder!.snapshot)).toEqual({
+      redacted: true,
+      reason: "event_retention_period_elapsed",
+    });
     expect(result.state).toMatchObject({
       completed: true,
       pendingParticipants: 0,

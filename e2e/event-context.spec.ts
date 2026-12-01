@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { acceptConfirm } from "./support/confirm-dialog";
 import { e2eOrigin } from "./support/e2e-origin";
 
 test("home recovers from a stale event selection", async ({
@@ -65,10 +64,8 @@ test("an event switch persists across reloads on the local HTTP Worker", async (
   await page.getByLabel("Event name").fill(eventName);
   await page.getByLabel("Public slug").fill("event-context-browser-check");
   await page.getByRole("button", { name: "Create blank event" }).click();
-  await acceptConfirm(page);
-  await expect(page.getByText("Event created", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/command$/);
 
-  await page.getByRole("button", { name: "Open new event" }).click();
   await expect(page.locator(".event-switcher strong")).toHaveText(eventName);
 
   const selectionCookie = (await context.cookies()).find(
@@ -83,6 +80,7 @@ test("an event switch persists across reloads on the local HTTP Worker", async (
   await page.reload();
   await page.locator("body[data-hydrated='true']").waitFor();
   await expect(page.locator(".event-switcher strong")).toHaveText(eventName);
+  await page.goto("/admin/event");
   await page.getByLabel("Event name").fill("   ");
   await page.getByRole("button", { name: "Save event" }).click();
   const priorEventError = page.getByRole("link", {
@@ -146,8 +144,7 @@ test("an invited speaker can explicitly choose the created event and see its tas
     .getByLabel("Public slug")
     .fill(`devflow-evaluator-journey-${suffix}`);
   await page.getByRole("button", { name: "Create blank event" }).click();
-  await acceptConfirm(page);
-  await page.getByRole("button", { name: "Open new event" }).click();
+  await expect(page).toHaveURL(/\/admin\/command$/);
   await expect(page.locator(".event-switcher strong")).toHaveText(eventName);
   const eventId = (await context.cookies()).find(
     (cookie) => cookie.name === "program_cue_event",

@@ -379,82 +379,100 @@ describe("Communications D1 vertical slice", () => {
   });
 
   describe("delivery planning workflows", () => {
-    it("processes large recipient sets in bounded Queue passes", async () => {
-      const { testEnv, sent } = await communicationEnvironment();
-      const service = new CommunicationService(testEnv);
-      const saved = await service.saveTemplate(viewer, {
-        name: "Bounded delivery update",
-        category: "ad_hoc",
-        subject: "Update from {{event.name}}",
-        content: {
-          body: "Hello {{recipient.firstName}}.",
-          physicalAddress: "100 Programme Way, Toronto",
-        },
-      });
-      await service.publishTemplate(viewer, saved.versionId);
-      const recipients = Array.from(
-        { length: 12 },
-        (_, index) => `Recipient ${index} <bounded-${index}@example.com>`,
-      ).join(", ");
-      const confirmed = await confirmPreviewed(service, {
-        templateVersionId: saved.versionId,
-        audienceType: "manual",
-        manualRecipients: recipients,
-        kind: "transactional",
-        idempotencyKey: `bounded-send-${crypto.randomUUID()}`,
-      });
-      const providerRequests: string[] = [];
-      const provider = new ResendEmailProvider(
-        "bounded-send-provider-key",
-        async (_input, init) => {
-          const request = JSON.parse(String(init?.body)) as { to: string[] };
-          providerRequests.push(request.to[0]);
-          return Response.json({
-            id: `bounded-provider-${providerRequests.length}`,
-          });
-        },
-      );
+    it.each([false, true])(
+      "finishes a bounded campaign after recovery (permanent failures: %s)",
+      async (permanentFailures) => {
+        const { testEnv, sent } = await communicationEnvironment();
+        const service = new CommunicationService(testEnv);
+        const saved = await service.saveTemplate(viewer, {
+          name: "Bounded delivery update",
+          category: "ad_hoc",
+          subject: "Update from {{event.name}}",
+          content: {
+            body: "Hello {{recipient.firstName}}.",
+            physicalAddress: "100 Programme Way, Toronto",
+          },
+        });
+        await service.publishTemplate(viewer, saved.versionId);
+        const recipients = Array.from(
+          { length: 12 },
+          (_, index) => `Recipient ${index} <bounded-${index}@example.com>`,
+        ).join(", ");
+        const confirmed = await confirmPreviewed(service, {
+          templateVersionId: saved.versionId,
+          audienceType: "manual",
+          manualRecipients: recipients,
+          kind: "transactional",
+          idempotencyKey: `bounded-send-${crypto.randomUUID()}`,
+        });
+        const providerRequests: string[] = [];
+        const provider = new ResendEmailProvider(
+          "bounded-send-provider-key",
+          async (_input, init) => {
+            const request = JSON.parse(String(init?.body)) as { to: string[] };
+            providerRequests.push(request.to[0]);
+            if (permanentFailures && providerRequests.length <= 10) {
+              return Response.json(
+                { message: "Recipient refused" },
+                { status: 422 },
+              );
+            }
+            return Response.json({
+              id: `bounded-${confirmed.communicationId}-${providerRequests.length}`,
+            });
+          },
+        );
 
-      await processCommunicationSend(sent[0], testEnv, { email: provider });
-      expect(providerRequests).toHaveLength(10);
-      expect(sent).toHaveLength(2);
-      expect(
-        await env.DB.prepare(
-          `SELECT c.status AS communicationStatus, o.status AS operationStatus,
-                  o.progress_total AS progressTotal, o.progress_completed AS progressCompleted
+        await processCommunicationSend(sent[0], testEnv, { email: provider });
+        expect(providerRequests).toHaveLength(10);
+        expect(sent).toHaveLength(2);
+        expect(
+          await env.DB.prepare(
+            `SELECT c.status AS communicationStatus, o.status AS operationStatus,
+                  o.progress_total AS progressTotal, o.progress_completed AS progressCompleted, o.progress_failed AS progressFailed
              FROM communications c
              JOIN operation_jobs o ON o.id = c.operation_id
             WHERE c.id = ?`,
-        )
-          .bind(confirmed.communicationId)
-          .first(),
-      ).toEqual({
-        communicationStatus: "queued",
-        operationStatus: "queued",
-        progressTotal: 12,
-        progressCompleted: 10,
-      });
+          )
+            .bind(confirmed.communicationId)
+            .first(),
+        ).toEqual({
+          communicationStatus: "queued",
+          operationStatus: "queued",
+          progressTotal: 12,
+          progressCompleted: 10,
+          progressFailed: permanentFailures ? 10 : 0,
+        });
 
-      await processCommunicationSend(sent[1], testEnv, { email: provider });
-      expect(providerRequests).toHaveLength(12);
-      expect(sent).toHaveLength(2);
-      expect(
+        // A worker claimed the continuation and stopped before the next delivery.
         await env.DB.prepare(
-          `SELECT c.status AS communicationStatus, o.status AS operationStatus,
-                  o.progress_total AS progressTotal, o.progress_completed AS progressCompleted
+          "UPDATE operation_jobs SET status = 'running', claim_expires_at = unixepoch() - 1 WHERE id = ?",
+        )
+          .bind(confirmed.operationId)
+          .run();
+        await processCommunicationSend(sent[1], testEnv, { email: provider });
+        expect(providerRequests).toHaveLength(12);
+        expect(new Set(providerRequests).size).toBe(12);
+        expect(sent).toHaveLength(2);
+        expect(
+          await env.DB.prepare(
+            `SELECT c.status AS communicationStatus, o.status AS operationStatus,
+                  o.progress_total AS progressTotal, o.progress_completed AS progressCompleted, o.progress_failed AS progressFailed
              FROM communications c
              JOIN operation_jobs o ON o.id = c.operation_id
             WHERE c.id = ?`,
-        )
-          .bind(confirmed.communicationId)
-          .first(),
-      ).toEqual({
-        communicationStatus: "sent",
-        operationStatus: "completed",
-        progressTotal: 12,
-        progressCompleted: 12,
-      });
-    });
+          )
+            .bind(confirmed.communicationId)
+            .first(),
+        ).toEqual({
+          communicationStatus: permanentFailures ? "partially_failed" : "sent",
+          operationStatus: permanentFailures ? "partially_failed" : "completed",
+          progressTotal: 12,
+          progressCompleted: 12,
+          progressFailed: permanentFailures ? 10 : 0,
+        });
+      },
+    );
   });
 
   describe("delivery planning workflows", () => {

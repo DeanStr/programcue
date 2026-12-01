@@ -21,7 +21,7 @@ export type ApplicantVideoUploadRecord = {
   versionId: string;
   filename: string;
   sizeBytes: number;
-  status: "uploading" | "scanning" | "ready" | "rejected";
+  status: "uploading" | "scanning" | "ready" | "rejected" | "scan_failed";
 };
 
 type ApplicantVideoOperationRef = { current: symbol | null };
@@ -54,6 +54,11 @@ export function applicantVideoUploadDisplayState(
     return {
       status: "error",
       message: `${current.filename} did not finish uploading. Re-select the same file to resume its uploaded parts, or choose a replacement.`,
+    };
+  if (current?.status === "scan_failed")
+    return {
+      status: "error",
+      message: `We couldn’t finish scanning ${current.filename}. Upload a replacement or use an HTTPS link.`,
     };
   if (current?.status === "rejected")
     return {

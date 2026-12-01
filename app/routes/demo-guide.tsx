@@ -408,7 +408,7 @@ function providerState(configured: boolean, configuredCopy: string) {
     : {
         tone: "neutral" as const,
         label: "Not configured",
-        copy: "No success is simulated. The relevant workflow fails explicitly or remains a dry run.",
+        copy: "Connect this provider to run the live workflow.",
       };
 }
 

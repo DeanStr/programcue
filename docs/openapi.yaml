@@ -575,6 +575,7 @@ paths:
       operationId: listAdministrationResource
       summary: List an authorised administration resource
       description: >-
+        People profiles require an accepted membership in scope.
         Lists submissions, forms, people, speakers, sessions, schedule versions,
         decisions, communications or resources. Each value requires its matching
         least-privilege `*:read` scope. Unknown and repeated query parameters are
@@ -661,7 +662,7 @@ paths:
         Supports submissions, forms, people, speakers, sessions, schedule versions,
         decisions, communications and resources. The API key must carry the selected
         resource's least-privilege read scope; the item and every related row are
-        constrained to the URL event and key organisation.
+        constrained to the URL event and key organisation. People profiles require an accepted membership.
       security: [{ apiKeyAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/EventId"
