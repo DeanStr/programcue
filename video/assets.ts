@@ -3,7 +3,6 @@ import publicSite from "../e2e/public-site.spec.ts-snapshots/public-site-home-de
 import publicSiteMobile from "../e2e/public-site.spec.ts-snapshots/published-public-site-mobile-desktop-chromium-linux.png";
 import branding from "../e2e/visual.spec.ts-snapshots/branding-desktop-chromium-linux.png";
 import brandingMobile from "../e2e/visual.spec.ts-snapshots/branding-preview-mobile-chromium-linux.png";
-import commandCentre from "./captures/command-centre-2026-11.png";
 import communications from "../e2e/visual.spec.ts-snapshots/communications-desktop-chromium-linux.png";
 import communicationsPreview from "../e2e/visual.spec.ts-snapshots/communications-preview-laptop-chromium-linux.png";
 import evaluationAdmin from "../e2e/visual.spec.ts-snapshots/evaluation-admin-desktop-chromium-linux.png";
@@ -24,6 +23,7 @@ import speakerDashboard from "../e2e/visual.spec.ts-snapshots/speaker-dashboard-
 import speakerDashboardMobile from "../e2e/visual.spec.ts-snapshots/speaker-dashboard-mobile-chromium-linux.png";
 import speakerProfileMobile from "../e2e/visual.spec.ts-snapshots/speaker-profile-mobile-chromium-linux.png";
 import tasksReadiness from "../e2e/visual.spec.ts-snapshots/tasks-readiness-laptop-chromium-linux.png";
+import commandCentre from "./captures/command-centre-2026-11.png";
 
 export const ASSETS = {
   branding,
