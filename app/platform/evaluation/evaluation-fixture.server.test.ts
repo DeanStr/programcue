@@ -2109,6 +2109,7 @@ describe("production evaluation fixture", () => {
     },
   );
 
+  // This exercises three full fixture resets, including the idempotent replay.
   it("removes fixture access while preserving a durable controlled-inbox identity", async () => {
     const environment = productionEnvironment();
     await resetProductionEvaluationFixture(
@@ -2265,7 +2266,7 @@ describe("production evaluation fixture", () => {
     ).resolves.toMatchObject({
       evidence: { fixtureAuxiliaryMemberships: 0 },
     });
-  });
+  }, 15_000);
 
   it("revokes showcase authentication, calendar and account-link credentials", async () => {
     const environment = productionEnvironment();

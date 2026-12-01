@@ -270,14 +270,19 @@ describe("schedule review links", () => {
 
   it("enforces the active-link cap and lists metadata without the projection", async () => {
     const { schedule, workspace } = await placedDraft();
+    const input = await reviewLinkCreateInput(schedule);
     for (let index = 0; index < 10; index += 1) {
-      await schedule.createReviewLink(
-        viewer,
-        await reviewLinkCreateInput(schedule, `Reviewer ${index + 1}`),
-      );
+      await schedule.createReviewLink(viewer, {
+        ...input,
+        purpose: `Reviewer ${index + 1}`,
+        createIntentId: crypto.randomUUID(),
+      });
     }
     await expect(
-      schedule.createReviewLink(viewer, await reviewLinkCreateInput(schedule)),
+      schedule.createReviewLink(viewer, {
+        ...input,
+        createIntentId: crypto.randomUUID(),
+      }),
     ).rejects.toBeInstanceOf(ScheduleReviewLinkLimitError);
     const summary = await schedule.summarizeReviewLinks(viewer, workspace);
     expect(summary.canCreate).toBe(false);
