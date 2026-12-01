@@ -20,6 +20,7 @@ const HIDDEN_IDENTITY = [
 ] as const;
 
 async function waitForInterface(page: Page, path: string) {
+  await page.waitForLoadState("networkidle");
   const response = await page.goto(path);
   expect(response?.ok(), `${path} should load`).toBeTruthy();
   await page.locator("body[data-hydrated='true']").waitFor();
@@ -34,14 +35,16 @@ async function switchDemoRole(
     | "sbek_co_speaker",
   returnTo: string,
 ) {
+  await page.waitForLoadState("networkidle");
   const response = await page.request.post("/demo/role", {
+    maxRedirects: 0,
     form: { identity, returnTo },
     headers: { origin: e2eOrigin },
   });
   expect(
-    response.ok(),
+    response.status(),
     `switching to ${identity} failed with ${response.status()}: ${await response.text()}`,
-  ).toBeTruthy();
+  ).toBe(302);
 }
 
 async function expectReviewerCannotSeeIdentity(page: Page) {
