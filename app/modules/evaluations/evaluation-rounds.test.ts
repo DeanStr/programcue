@@ -1368,6 +1368,7 @@ describe("evaluation vertical slice", () => {
       });
     });
 
+    // The scale boundary includes thirty real score submissions before advancing the round.
     it("assigns and advances a 30-submission shortlist within D1's bound-parameter limit", async () => {
       await resetEvaluationFixture();
       const service = new EvaluationService(
@@ -1506,7 +1507,7 @@ describe("evaluation vertical slice", () => {
           .bind(admin.eventId)
           .run();
       }
-    });
+    }, 15_000);
 
     it("supports mixed rubric inputs, confirmed moderation and explicit review reopening", async () => {
       await resetEvaluationFixture();
