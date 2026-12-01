@@ -1,81 +1,89 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Miniflare } from "miniflare";
+import ts from "typescript";
+import { unstable_getMiniflareWorkerOptions } from "wrangler";
 
-import { resolveE2eRuntime } from "./e2e-runtime.mjs";
-import { resolvePackageExecutable } from "./package-executable.mjs";
+import { repositoryRoot, resolveE2eRuntime } from "./e2e-runtime.mjs";
 
 const { inspectorPort, port, statePath } = resolveE2eRuntime();
-const e2ePort = String(port);
-
-const signingSecret = randomBytes(48).toString("base64url");
-const itinerarySecret = randomBytes(48).toString("base64url");
-const anthropicApiKey = `e2e-${randomBytes(24).toString("base64url")}`;
-const googleMapsEmbedApiKey = `e2e-${randomBytes(24).toString("base64url")}`;
-const privateDirectory = await mkdtemp(join(tmpdir(), "program-cue-e2e-"));
-const variableFile = join(privateDirectory, "worker.env");
-// Keep the signing secret ephemeral even though the checked-in demo profile is
-// otherwise the real browser-test runtime. Mailpit remains its explicit local
-// capture provider; an unavailable provider still fails visibly.
-await writeFile(
-  variableFile,
-  `BETTER_AUTH_SECRET=${signingSecret}\nANONYMOUS_ITINERARY_SECRET=${itinerarySecret}\nANTHROPIC_API_KEY=${anthropicApiKey}\nRESOURCE_EMBED_PROVIDERS=youtube,vimeo,google_maps\nGOOGLE_MAPS_EMBED_API_KEY=${googleMapsEmbedApiKey}\n`,
-  {
-    encoding: "utf8",
-    mode: 0o600,
-  },
+const origin = `http://localhost:${port}`;
+const build = join(repositoryRoot, "build/server");
+const profileName = "wrangler.demo.jsonc";
+const parsed = ts.parseConfigFileTextToJson(
+  profileName,
+  await readFile(join(repositoryRoot, profileName), "utf8"),
 );
-
-const wrangler = spawn(
-  resolvePackageExecutable("wrangler", "wrangler"),
-  [
-    "dev",
-    "build/server/index.js",
-    "--config",
-    "wrangler.demo.jsonc",
-    "--assets",
-    "build/client",
-    "--persist-to",
-    statePath,
-    "--port",
-    e2ePort,
-    "--inspector-port",
-    String(inspectorPort),
-    "--var",
-    `BETTER_AUTH_URL:http://localhost:${e2ePort}`,
-    "--var",
-    `CORS_ALLOWED_ORIGINS:http://localhost:${e2ePort},http://127.0.0.1:${e2ePort}`,
-    "--var",
-    "PROGRAM_CUE_E2E_FIXTURES:true",
-    "--log-level",
-    "warn",
-    "--env-file",
-    variableFile,
-  ],
-  { stdio: "inherit" },
-);
-
-const signalForwarders = new Map(
-  ["SIGINT", "SIGTERM"].map((signal) => [signal, () => wrangler.kill(signal)]),
-);
-for (const [signal, forward] of signalForwarders) process.on(signal, forward);
-
-let exit;
-try {
-  exit = await new Promise((resolveExit, reject) => {
-    wrangler.once("error", reject);
-    wrangler.once("exit", (code, signal) => resolveExit({ code, signal }));
+if (parsed.error)
+  throw new Error("Invalid browser test Worker configuration", {
+    cause: parsed.error,
   });
+const profile = parsed.config;
+const privateDirectory = await mkdtemp(join(tmpdir(), "program-cue-e2e-"));
+let runtime;
+let finish;
+const stopped = new Promise((resolve) => {
+  finish = resolve;
+});
+process.once("SIGINT", finish);
+process.once("SIGTERM", finish);
+try {
+  // Read only the checked-in demo profile. Keeping it outside the checkout
+  // prevents Wrangler from automatically loading a contributor's .dev.vars.
+  const config = {
+    ...profile,
+    main: join(build, "index.js"),
+    assets: {
+      ...profile.assets,
+      directory: join(repositoryRoot, "build/client"),
+    },
+    vars: {
+      ...profile.vars,
+      BETTER_AUTH_URL: origin,
+      CORS_ALLOWED_ORIGINS: `${origin},http://127.0.0.1:${port}`,
+      PROGRAM_CUE_E2E_FIXTURES: "true",
+      BETTER_AUTH_SECRET: randomBytes(48).toString("base64url"),
+      ANONYMOUS_ITINERARY_SECRET: randomBytes(48).toString("base64url"),
+      ANTHROPIC_API_KEY: `e2e-${randomBytes(24).toString("base64url")}`,
+      RESOURCE_EMBED_PROVIDERS: "youtube,vimeo,google_maps",
+      GOOGLE_MAPS_EMBED_API_KEY: `e2e-${randomBytes(24).toString("base64url")}`,
+    },
+  };
+  const configPath = join(privateDirectory, "wrangler.json");
+  await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
+  const { workerOptions, externalWorkers } =
+    unstable_getMiniflareWorkerOptions(configPath);
+  const assets = join(build, "assets");
+  const modules = [{ type: "ESModule", path: config.main }];
+  for (const name of await readdir(assets)) {
+    if (!/\.(js|wasm|css)$/u.test(name)) continue;
+    const type = name.endsWith(".wasm")
+      ? "CompiledWasm"
+      : name.endsWith(".css")
+        ? "Text"
+        : "ESModule";
+    modules.push({ type, path: join(assets, name) });
+  }
+  // Serve the production bundle through Workerd directly. The interactive dev
+  // proxy exits on a disconnected browser request and takes its whole shard down.
+  runtime = new Miniflare({
+    host: "127.0.0.1",
+    port,
+    inspectorPort,
+    resourcePersistencePath: join(statePath, "v3"),
+    workers: [
+      { ...workerOptions, name: config.name, bindings: config.vars, modules },
+      ...externalWorkers,
+    ],
+  });
+  await runtime.ready;
+  await stopped;
 } finally {
-  await rm(privateDirectory, { recursive: true, force: true });
-  for (const [signal, forward] of signalForwarders)
-    process.removeListener(signal, forward);
-}
-
-if (exit.signal) {
-  process.kill(process.pid, exit.signal);
-} else {
-  process.exitCode = exit.code ?? 1;
+  try {
+    await runtime?.dispose();
+  } finally {
+    await rm(privateDirectory, { recursive: true, force: true });
+  }
 }
