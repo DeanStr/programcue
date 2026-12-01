@@ -245,6 +245,8 @@ test("adding a speaker hands off to portal access, a session and onboarding", as
   await nextSteps
     .getByRole("link", { name: "Add a session for this speaker" })
     .click();
+  await expect(page).toHaveURL(/\/admin\/sessions\/new\?person=.+/u);
+  await expect(page.getByLabel("Speaker 1 name")).toHaveValue(name);
   await page
     .getByRole("button", { name: "Search or run a command", exact: true })
     .click();
