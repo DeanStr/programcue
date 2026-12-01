@@ -3786,9 +3786,9 @@ components:
                 - type: "null"
             passwordHash:
               default: null
-              anyOf:
-                - type: string
-                - type: "null"
+              type:
+                - string
+                - "null"
           required:
             - categories
             - trackIds
@@ -3924,7 +3924,7 @@ components:
         email:
           type: string
           format: email
-          pattern: ^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
+          pattern: ^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
         scope:
           type: string
           enum:
@@ -4061,6 +4061,7 @@ components:
         - description
         - format
         - durationMinutes
+        - trackId
         - visibility
         - requiredResources
       additionalProperties: false
