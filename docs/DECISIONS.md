@@ -9,6 +9,8 @@ Assistant reminder approval snapshots are completed, actor-scoped operation reco
 
 This file records durable decisions. It does not imply that every decided capability is implemented; verified delivery status lives in `IMPLEMENTATION_STATUS.md`.
 
+The release dependency check on 1 December required patched React Router, cross-spawn and Engine.IO versions. The lockfile uses React Router 8.5.3 with React 19.2.8. The development package's optional React Server Components peer is constrained to the matching React line and is absent from the installed graph.
+
 ## Sponsor access and speaker deliverables — 19 October 2026
 
 The release checks give the multipart headshot workflow 15 seconds and each
