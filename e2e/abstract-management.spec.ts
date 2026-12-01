@@ -37,9 +37,10 @@ async function switchDemoRole(
 ) {
   await page.waitForLoadState("networkidle");
   const response = await page.request.post("/demo/role", {
+    // Re-selecting a demo identity is idempotent if the local connection resets.
+    maxRetries: 2,
     maxRedirects: 0,
     form: { identity, returnTo },
-    // The fixture API client can sit idle throughout a complete review round.
     headers: { origin: e2eOrigin, connection: "close" },
   });
   expect(
