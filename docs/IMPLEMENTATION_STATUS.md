@@ -2,7 +2,9 @@
 
 ## 1 December 2026 — Privacy containment
 
-Aggregate production inspection of the October release found three assistant reminder audit rows with recipient lists, zero current released clean headshots on active assets and zero unrevoked pending administrator memberships. These point-in-time counts do not measure prior access. Historical audit rows were left intact. The candidate changes profile reads, public image delivery and reminder persistence without a database migration. Release and validation evidence is recorded separately from this inspection.
+Aggregate production inspection of the October release found three assistant reminder audit rows with recipient lists, zero current released clean headshots on active assets and zero unrevoked pending administrator memberships. These point-in-time counts do not measure prior access. The three historical audit rows remain intact pending a remediation decision.
+
+On 1 December the production Worker deployed revision `d9fcf13b188504e8ee7a988de3bd368e7057f625` from the October baseline, Cloudflare version `a08a036c-f638-4116-92ac-588217149d28`. The deployment smoke test and a separate read of `/api/v1/health` returned this revision. The migration ledger had 60 applied migrations and zero pending. The release covered profile reads, public image delivery and reminder persistence. Its full gate passed with 666 unit tests, 1,999 Worker tests, the separate agent test, 240 application browser tests, 12 evaluation browser tests and 16 public-site browser tests. Two scale cases were skipped by the default run.
 
 ## 1 December 2026 — Organiser first run and job recovery
 
@@ -10,7 +12,7 @@ A local Chromium walkthrough created an empty event as an organisation owner, fo
 
 Worker tests on local D1 cover a recovered campaign with ten permanent recipient errors followed by two successful deliveries, late scan results for the current failed dispatch, a saved reminder preview with at least 300 recipients, explicit approval and delivery in a separate reminder test, and retention redaction of the saved snapshot. Pending membership and accepted membership are checked on both the collection and item routes. Published headshots are re-encoded in the Images binding. Historical audit rows remain subject to a separate remediation decision.
 
-
+The complete `npm run check` passed on local `main` at `1e4e940a`. It covered 696 unit tests, 2,171 Worker tests, the separate agent test, 285 application browser tests, 12 evaluation browser tests and 16 public-site browser tests. The default browser run skipped its two opt-in scale cases. The dependency check reported three moderate findings and zero high or critical findings. The five Airtable workflows passed at their original five-second limit.
 
 Earlier evidence through **14 November 2026** includes the repository review fixes and service structure pass, editing session speakers, changing released decisions from the queue, the starter email review fixes, the dependency advisory overrides, the Better Auth and zod security upgrade, starter emails for new events, phone Applications filters and the form builder palette, review fixes for typed fields and live filters, typed application answer fields, live list filters and the planner chrome pass, the shared workbench title follow-up, the navigation and page header pass, the local interface consistency pass and its visual review follow-up, the interface refinement and visual evaluation pass, assistant request presentation and partial task coverage, readiness source links, the sponsor/deliverables release, application/scanner releases, a controlled live invited-speaker journey and autonomous backup acceptance.
 This is the current capability,
