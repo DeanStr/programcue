@@ -983,6 +983,44 @@ describe("agent tool permissions and approval", () => {
     expect(row?.snapshotLength).toBeGreaterThan(32768);
   });
 
+  it("keeps the assistant usable after a private reminder snapshot is removed", async () => {
+    const { testEnv, baseTemplateVersionId, queued } =
+      await reminderEnvironment();
+    const proposal = await prepareReminderSendProposal(testEnv, admin, {
+      runId: crypto.randomUUID(),
+      model: providerConfiguration.model,
+      arguments: {
+        baseTemplateVersionId,
+        audienceType: "incomplete_speakers",
+        kind: "optional",
+        subject: "Please complete {{task.title}}",
+        body: "Hello {{recipient.firstName}}, please complete {{task.title}}.",
+      },
+    });
+    const service = new AiAssistantService(testEnv);
+    const id = proposal.preview.id;
+    expect(await service.listRecentProposals(admin)).toContainEqual(
+      expect.objectContaining({ id }),
+    );
+    await testEnv.DB.prepare(
+      `DELETE FROM operation_jobs WHERE id = (
+         SELECT json_extract(metadata_json, '$.snapshotOperationId') FROM audit_events
+          WHERE entity_id = ? AND action = 'assistant.proposal.previewed'
+       )`,
+    )
+      .bind(id)
+      .run();
+    expect(await service.listRecentProposals(admin)).not.toContainEqual(
+      expect.objectContaining({ id }),
+    );
+    await expect(
+      service.approveProposal(admin, id, true),
+    ).rejects.toMatchObject({
+      name: "AiProposalNotFoundError",
+    });
+    expect(queued).toHaveLength(0);
+  });
+
   it("durably previews exact reminder recipients and content, then queues once after explicit approval", async () => {
     const {
       testEnv,

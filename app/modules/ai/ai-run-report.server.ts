@@ -149,16 +149,21 @@ export async function listAssistantRunReports(
           action: string;
           entityId: string | null;
           createdAt: number;
-          metadataJson: string;
+          metadataJson: string | null;
         }>();
       const history = audits.results.map((audit) => ({
         action: audit.action,
         entityId: audit.entityId,
         createdAt: audit.createdAt,
-        details: JSON.parse(audit.metadataJson),
+        details:
+          audit.metadataJson === null ? null : JSON.parse(audit.metadataJson),
       }));
       const proposals = history
-        .filter((item) => item.action === "assistant.proposal.previewed")
+        .filter(
+          (item) =>
+            item.action === "assistant.proposal.previewed" &&
+            item.details !== null,
+        )
         .map((item) => {
           const preview = assistantProposalMetadataSchema.safeParse(
             item.details,
@@ -257,13 +262,19 @@ export async function listAssistantRunReports(
         requestLabel: payload.requestLabel,
         outcome:
           currentProposal?.outcome ??
-          (run.status === "completed"
-            ? "Answered"
-            : run.status === "running"
-              ? "Preparing response"
-              : run.status === "cancelled"
-                ? "Cancelled"
-                : "Could not complete response"),
+          (history.some(
+            (item) =>
+              item.action === "assistant.proposal.previewed" &&
+              item.details === null,
+          )
+            ? "Preview no longer available"
+            : run.status === "completed"
+              ? "Answered"
+              : run.status === "running"
+                ? "Preparing response"
+                : run.status === "cancelled"
+                  ? "Cancelled"
+                  : "Could not complete response"),
         // Only unfinished/unsuccessful runs may lack these fields.
         answer: result?.answer ?? null,
         evidence: result?.evidence ?? [],

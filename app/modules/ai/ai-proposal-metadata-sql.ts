@@ -8,5 +8,6 @@ export function proposalMetadataSql(alias: "a" | "proposal" | "audit_events") {
          AND snapshot.organisation_id = ${alias}.organisation_id
          AND snapshot.event_id = ${alias}.event_id
          AND snapshot.requested_by_person_id = ${alias}.actor_person_id
+         AND json_extract(snapshot.result_json, '$.redacted') IS NOT 1
     ) END`;
 }

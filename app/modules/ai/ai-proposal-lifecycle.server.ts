@@ -587,8 +587,8 @@ export class AiProposalLifecycleService {
         ORDER BY a.created_at DESC, a.id DESC LIMIT 1`,
     )
       .bind(viewer.organisationId, viewer.eventId, viewer.personId, proposalId)
-      .first<{ metadataJson: string; createdAt: number }>();
-    if (!proposal) throw new AiProposalNotFoundError();
+      .first<{ metadataJson: string | null; createdAt: number }>();
+    if (!proposal?.metadataJson) throw new AiProposalNotFoundError();
     const metadata = assistantProposalMetadataSchema.safeParse(
       parseJson(proposal.metadataJson, `Assistant proposal ${proposalId}`),
     );
@@ -756,8 +756,8 @@ export class AiProposalLifecycleService {
           viewer.personId,
           proposalId,
         )
-        .first<{ metadataJson: string; createdAt: number }>();
-      if (!proposal) throw new AiProposalNotFoundError();
+        .first<{ metadataJson: string | null; createdAt: number }>();
+      if (!proposal?.metadataJson) throw new AiProposalNotFoundError();
       if (
         proposal.createdAt <
         Math.floor(this.now().getTime() / 1_000) - PROPOSAL_LIFETIME_SECONDS
@@ -861,8 +861,8 @@ export class AiProposalLifecycleService {
       `SELECT ${proposalMetadataSql("audit_events")} AS metadataJson, created_at AS createdAt FROM audit_events WHERE organisation_id = ? AND event_id = ? AND actor_person_id = ? AND entity_id = ? AND action = 'assistant.proposal.previewed' ORDER BY created_at DESC, id DESC LIMIT 1`,
     )
       .bind(viewer.organisationId, viewer.eventId, viewer.personId, proposalId)
-      .first<{ metadataJson: string; createdAt: number }>();
-    if (!row) throw new AiProposalNotFoundError();
+      .first<{ metadataJson: string | null; createdAt: number }>();
+    if (!row?.metadataJson) throw new AiProposalNotFoundError();
     if (
       row.createdAt <
       Math.floor(this.now().getTime() / 1000) - PROPOSAL_LIFETIME_SECONDS
@@ -1014,6 +1014,7 @@ export class AiProposalLifecycleService {
           AND proposal.action = 'assistant.proposal.previewed'
           AND proposal.entity_type = 'assistant_proposal'
           AND (json_type(proposal.metadata_json, '$.snapshotOperationId') IS NULL OR event.participant_retention_completed_at IS NULL)
+          AND metadataJson IS NOT NULL
           AND NOT EXISTS (
             SELECT 1 FROM audit_events superseded
              WHERE superseded.event_id = proposal.event_id
