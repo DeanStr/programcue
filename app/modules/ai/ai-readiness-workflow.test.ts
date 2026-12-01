@@ -346,6 +346,8 @@ describe("readiness to approved task workflow (explicit simulated model)", () =>
         ]);
       }
     },
+    // The added-conflict path completes three assistant runs and two approvals on D1.
+    15_000,
   );
 
   it("keeps existing work when it still covers every remaining affected record", async () => {
