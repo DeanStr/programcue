@@ -1,5 +1,10 @@
 # Verified implementation status
 
+## 1 December 2026 — Privacy containment
+
+Aggregate production inspection of the October release found three assistant reminder audit rows with recipient lists, zero current released clean headshots on active assets and zero unrevoked pending administrator memberships. These point-in-time counts do not measure prior access. Historical audit rows were left intact. The candidate changes profile reads, public image delivery and reminder persistence without a database migration. Release and validation evidence is recorded separately from this inspection.
+
+
 Evidence recorded through **19 October 2026**, including application/scanner releases, a controlled live invited-speaker journey and autonomous backup acceptance.
 This is the current capability,
 requirements and acceptance index; consolidation does not constitute a new

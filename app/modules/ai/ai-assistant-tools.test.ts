@@ -914,6 +914,65 @@ describe("agent tool permissions and approval", () => {
     ).toEqual({ count: 0 });
   });
 
+  it("keeps a large reminder snapshot outside the immutable audit", async () => {
+    const { testEnv } = await reminderEnvironment();
+    const communications = new CommunicationService(testEnv);
+    const template = await communications.saveTemplate(admin, {
+      name: "Organiser reminder",
+      category: "task_reminder",
+      subject: "Programme update",
+      content: {
+        body: "Please review the programme.",
+        physicalAddress: "100 Programme Way",
+      },
+    });
+    await communications.publishTemplate(admin, template.versionId);
+    const baseTemplateVersionId = template.versionId;
+    const prefix = crypto.randomUUID();
+    const recipients = JSON.stringify(
+      Array.from({ length: 300 }, (_, i) => `${prefix}-${i}`),
+    );
+    await testEnv.DB.batch([
+      testEnv.DB.prepare(`INSERT INTO people (id, email, display_name, email_verified)
+        SELECT value, value || '@example.com', 'Conference organiser', 1 FROM json_each(?)`).bind(
+        recipients,
+      ),
+      testEnv.DB.prepare(`INSERT INTO memberships (id, organisation_id, event_id, person_id, role, accepted_at)
+        SELECT 'member-' || value, ?, ?, value, 'administrator', unixepoch() FROM json_each(?)`).bind(
+        admin.organisationId,
+        admin.eventId,
+        recipients,
+      ),
+    ]);
+    const result = await prepareReminderSendProposal(testEnv, admin, {
+      runId: crypto.randomUUID(),
+      model: providerConfiguration.model,
+      arguments: {
+        baseTemplateVersionId,
+        audienceType: "event_administrators",
+        kind: "transactional",
+        subject: "Programme update",
+        body: "Please review the programme.",
+      },
+    });
+    const row =
+      await testEnv.DB.prepare(`SELECT length(audit.metadata_json) AS auditLength,
+      length(snapshot.result_json) AS snapshotLength,
+      json_array_length(snapshot.result_json, '$.preview.reminder.recipients.deliverable') AS recipients
+      FROM audit_events audit JOIN operation_jobs snapshot
+        ON snapshot.id = json_extract(audit.metadata_json, '$.snapshotOperationId')
+      WHERE audit.entity_id = ? AND audit.event_id = ?`)
+        .bind(result.preview.id, admin.eventId)
+        .first<{
+          auditLength: number;
+          snapshotLength: number;
+          recipients: number;
+        }>();
+    expect(row?.recipients).toBeGreaterThanOrEqual(300);
+    expect(row?.auditLength).toBeLessThan(512);
+    expect(row?.snapshotLength).toBeGreaterThan(32768);
+  });
+
   it("durably previews exact reminder recipients and content, then queues once after explicit approval", async () => {
     const {
       testEnv,
@@ -967,6 +1026,20 @@ describe("agent tool permissions and approval", () => {
       proposal.reminder.recipients.suppressed.map((item) => item.address),
     ).toContain(suppressedAddress);
     expect(queued).toHaveLength(0);
+    const proposalAudit = await testEnv.DB.prepare(
+      "SELECT metadata_json FROM audit_events WHERE entity_id = ? AND action = 'assistant.proposal.previewed'",
+    )
+      .bind(proposal.id)
+      .first<string>("metadata_json");
+    expect(JSON.parse(proposalAudit!)).toEqual({
+      version: 1,
+      toolName: "propose_reminder_send",
+      runId: result.runId,
+      snapshotOperationId: expect.any(String),
+      deliverable: proposal.reminder.recipients.deliverable.length,
+      suppressed: proposal.reminder.recipients.suppressed.length,
+      invalid: proposal.reminder.recipients.invalid.length,
+    });
     const draft = await testEnv.DB.prepare(
       `SELECT status, subject_template AS subject, content_json AS contentJson,
               rendered_preview_html AS renderedPreviewHtml

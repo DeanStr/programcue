@@ -112,6 +112,8 @@
   color: var(--state-bad-text);
 }
 .fb-toolbar-actions {
+  --button-primary-background: var(--brand-700);
+  --button-primary-hover-background: var(--brand-900);
   display: flex;
   align-items: center;
   gap: var(--space-1);

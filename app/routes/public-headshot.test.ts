@@ -42,7 +42,12 @@ async function createCleanHeadshot(eventId: string, personId: string) {
   const assetId = `headshot-asset-${suffix}`;
   const versionId = `headshot-version-${suffix}`;
   const objectKey = `private/events/${eventId}/person/${personId}/${assetId}/${versionId}`;
-  const body = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const body = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAgdEVYdExvY2F0aW9uAHByaXZhdGUtbG9jYXRpb24tbWFya2Vyrvt8YgAAAABJRU5ErkJggg==",
+    ),
+    (char) => char.charCodeAt(0),
+  );
   const object = await env.FILES.put(objectKey, body, {
     httpMetadata: { contentType: "image/png" },
   });
@@ -181,14 +186,20 @@ describe("published programme headshots", () => {
 
     const response = await responseFor("future-of-events-2027", speaker.id);
     expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("content-type")).toBe("image/webp");
     expect(response.headers.get("content-disposition")).toBe("inline");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(response.headers.get("cross-origin-resource-policy")).toBe(
       "cross-origin",
     );
-    expect(new Uint8Array(await response.arrayBuffer())).toEqual(headshot.body);
+    const derivative = await response.arrayBuffer();
+    const text = new TextDecoder().decode(derivative);
+    expect(text.slice(8, 12)).toBe("WEBP");
+    expect(text).not.toContain("private-location-marker");
+    expect(new TextDecoder().decode(headshot.body)).toContain(
+      "private-location-marker",
+    );
     await env.FILES.delete(headshot.objectKey);
     await expect(
       service.getReleasedPublishedHeadshotPath(

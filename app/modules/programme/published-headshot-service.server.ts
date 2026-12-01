@@ -399,6 +399,20 @@ export class PublishedHeadshotService {
         "The published public headshot file no longer matches the version that was scanned.",
       );
     }
+    if (!this.env.IMAGES) {
+      throw new Error(
+        "Required Images binding is unavailable for public headshots.",
+      );
+    }
+    const derivative = await this.env.IMAGES.input(object.body)
+      .transform({ width: 1024, height: 1024, fit: "scale-down" })
+      .output({ format: "image/webp", quality: 85, anim: false });
+    if (derivative.contentType() !== "image/webp") {
+      throw new Error(
+        "Public headshot processing returned an unexpected image format.",
+      );
+    }
+    const bytes = await new Response(derivative.image()).arrayBuffer();
     const current = await this.findPublishedHeadshot(slug, personId);
     if (
       !current ||
@@ -408,13 +422,13 @@ export class PublishedHeadshotService {
     ) {
       return null;
     }
-    return new Response(object.body, {
+    return new Response(bytes, {
       headers: {
         "access-control-allow-origin": "*",
         "cache-control": "no-store",
         "content-disposition": "inline",
-        "content-length": String(object.size),
-        "content-type": headshot.contentType,
+        "content-length": String(bytes.byteLength),
+        "content-type": "image/webp",
         "cross-origin-resource-policy": "cross-origin",
         "referrer-policy": "no-referrer",
         "x-content-type-options": "nosniff",

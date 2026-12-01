@@ -192,46 +192,51 @@ describe("administration API route reachability", () => {
     expect(missing.status).toBe(404);
   });
 
-  it("does not expose an unaccepted speaker invitation through the item route", async () => {
-    const suffix = crypto.randomUUID();
-    const personId = `invited-speaker-${suffix}`;
-    const membershipId = `invited-speaker-membership-${suffix}`;
-    await testEnv.DB.batch([
-      testEnv.DB.prepare(
-        `INSERT INTO people (id, email, display_name)
+  it.each(["people", "speakers"] as const)(
+    "requires accepted membership to read an invited profile through %s",
+    async (resource) => {
+      const suffix = crypto.randomUUID();
+      const personId = `invited-speaker-${suffix}`;
+      const membershipId = `invited-speaker-membership-${suffix}`;
+      await testEnv.DB.batch([
+        testEnv.DB.prepare(
+          `INSERT INTO people (id, email, display_name)
          VALUES (?, ?, 'Invited speaker')`,
-      ).bind(personId, `invited-speaker-${suffix}@example.com`),
-      testEnv.DB.prepare(
-        `INSERT INTO memberships (
+        ).bind(personId, `invited-speaker-${suffix}@example.com`),
+        testEnv.DB.prepare(
+          `INSERT INTO memberships (
            id, organisation_id, event_id, person_id, role, invited_at
          ) VALUES (?, ?, ?, ?, 'speaker', unixepoch())`,
-      ).bind(membershipId, organisationId, eventId, personId),
-    ]);
-    const token = await apiKey(["speakers:read"]);
-    const invoke = () =>
-      administrationItemLoader({
-        request: new Request(
-          `https://programcue.test/api/v1/events/${eventId}/speakers/${personId}`,
-          { headers: { authorization: `Bearer ${token}` } },
-        ),
-        params: { eventId, resource: "speakers", itemId: personId },
-        context: context(),
-      } as never);
+        ).bind(membershipId, organisationId, eventId, personId),
+      ]);
+      const token = await apiKey([
+        resource === "people" ? "people:read" : "speakers:read",
+      ]);
+      const invoke = () =>
+        administrationItemLoader({
+          request: new Request(
+            `https://programcue.test/api/v1/events/${eventId}/${resource}/${personId}`,
+            { headers: { authorization: `Bearer ${token}` } },
+          ),
+          params: { eventId, resource, itemId: personId },
+          context: context(),
+        } as never);
 
-    const invited = await invoke();
-    expect(invited.status).toBe(404);
+      const invited = await invoke();
+      expect(invited.status).toBe(404);
 
-    await testEnv.DB.prepare(
-      "UPDATE memberships SET accepted_at = unixepoch() WHERE id = ?",
-    )
-      .bind(membershipId)
-      .run();
-    const accepted = await invoke();
-    expect(accepted.status).toBe(200);
-    await expect(accepted.json()).resolves.toMatchObject({
-      item: { id: personId },
-    });
-  });
+      await testEnv.DB.prepare(
+        "UPDATE memberships SET accepted_at = unixepoch() WHERE id = ?",
+      )
+        .bind(membershipId)
+        .run();
+      const accepted = await invoke();
+      expect(accepted.status).toBe(200);
+      await expect(accepted.json()).resolves.toMatchObject({
+        item: { id: personId },
+      });
+    },
+  );
 
   it("exposes a task item only through tasks:read", async () => {
     const task = await testEnv.DB.prepare(

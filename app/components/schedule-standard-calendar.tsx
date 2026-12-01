@@ -197,6 +197,9 @@ export function ScheduleStandardCalendar({
             eventDurationEditable={
               placementAvailable && !busy && view !== "list"
             }
+            eventAfterClass={(info) =>
+              info.isEndResizable ? "schedule-end-resizer" : ""
+            }
             eventResizableFromStart={false}
             allDaySlot={false}
             nowIndicator

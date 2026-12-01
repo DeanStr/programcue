@@ -160,7 +160,7 @@ export class EvaluationAdminWorkspaceReader {
         }>(),
       this.env.DB.prepare(
         `
-        SELECT m.id, p.display_name AS name, p.email, m.role,
+        SELECT m.id, p.email AS name, p.email, m.role,
                m.invited_at AS invitedAt,
                m.invitation_expires_at AS expiresAt,
                CASE
@@ -175,7 +175,7 @@ export class EvaluationAdminWorkspaceReader {
          WHERE m.event_id = ? AND m.role IN ('evaluator','committee_chair')
            AND m.accepted_at IS NULL AND m.invited_at IS NOT NULL
            AND m.revoked_at IS NULL
-         ORDER BY m.invited_at DESC, p.display_name
+         ORDER BY m.invited_at DESC, p.email
       `,
       )
         .bind(viewer.organisationId, viewer.eventId)

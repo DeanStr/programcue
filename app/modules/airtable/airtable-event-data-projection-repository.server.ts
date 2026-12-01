@@ -304,40 +304,43 @@ export class AirtableEventDataProjectionRepository {
   }
 
   private async d1Entities(eventId: string) {
-    const groups = await Promise.all(
-      AIRTABLE_EVENT_TABLE_SPECS.map(async (spec) => {
-        const rows = await this.env.DB.prepare(spec.query)
-          .bind(eventId)
-          .all<Record<string, unknown>>();
-        return rows.results.map((raw) => {
-          let payload: Record<string, unknown>;
-          try {
-            payload = spec.schema.parse(raw);
-          } catch (error) {
-            const detail =
-              error instanceof z.ZodError
-                ? error.issues[0]?.message
-                : error instanceof Error
-                  ? error.message
-                  : String(error);
-            throw new AirtableEventDataSchemaError(
-              `The Program Cue copy of ${spec.entityType} does not match the Airtable structure: ${detail ?? "invalid row"}.`,
-            );
-          }
-          const entityId = spec.entityId(payload);
-          return {
-            tableKey: spec.key,
-            domain: spec.domain,
-            entityType: spec.entityType,
-            entityId,
-            key: `${eventId}:${spec.key}:${entityId}`,
-            revision: spec.revision(payload),
-            payload,
-            payloadJson: stableJson(payload),
-          } satisfies AirtableEventDataEntity;
-        });
-      }),
+    const results = await this.env.DB.batch<Record<string, unknown>>(
+      AIRTABLE_EVENT_TABLE_SPECS.map((spec) =>
+        this.env.DB.prepare(spec.query).bind(eventId),
+      ),
     );
+    const groups = AIRTABLE_EVENT_TABLE_SPECS.map((spec, index) => {
+      const rows = results[index];
+      if (!rows)
+        throw new Error(`D1 projection is missing the ${spec.key} result.`);
+      return rows.results.map((raw) => {
+        let payload: Record<string, unknown>;
+        try {
+          payload = spec.schema.parse(raw);
+        } catch (error) {
+          const detail =
+            error instanceof z.ZodError
+              ? error.issues[0]?.message
+              : error instanceof Error
+                ? error.message
+                : String(error);
+          throw new AirtableEventDataSchemaError(
+            `The Program Cue copy of ${spec.entityType} does not match the Airtable structure: ${detail ?? "invalid row"}.`,
+          );
+        }
+        const entityId = spec.entityId(payload);
+        return {
+          tableKey: spec.key,
+          domain: spec.domain,
+          entityType: spec.entityType,
+          entityId,
+          key: `${eventId}:${spec.key}:${entityId}`,
+          revision: spec.revision(payload),
+          payload,
+          payloadJson: stableJson(payload),
+        } satisfies AirtableEventDataEntity;
+      });
+    });
     return groups.flat().sort(entitySort);
   }
 

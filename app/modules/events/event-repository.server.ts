@@ -133,7 +133,7 @@ export class D1EventRepository implements EventRepository {
           .first<{ name: string }>(),
         this.env.DB.prepare(
           `
-        SELECT m.id, p.display_name AS name, p.email,
+        SELECT m.id, CASE WHEN m.accepted_at IS NULL THEN p.email ELSE p.display_name END AS name, p.email,
                CASE WHEN m.event_id IS NULL THEN 'organisation' ELSE 'event' END AS scope,
                CASE
                  WHEN m.accepted_at IS NOT NULL THEN 'Active'
@@ -149,7 +149,7 @@ export class D1EventRepository implements EventRepository {
            AND m.role = 'administrator'
            AND m.revoked_at IS NULL
          ORDER BY m.event_id IS NOT NULL, m.accepted_at IS NULL,
-                  p.display_name COLLATE NOCASE, m.id
+                  name COLLATE NOCASE, m.id
       `,
         )
           .bind(organisationId, eventId)

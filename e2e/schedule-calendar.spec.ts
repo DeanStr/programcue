@@ -657,16 +657,15 @@ test.describe("mutable schedule authoring", () => {
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/admin/schedule.data",
     );
-    await page.mouse.move(
-      eventBox!.x + eventBox!.width / 2,
-      eventBox!.y + eventBox!.height - 5,
-    );
+    const handle = event.locator(".schedule-end-resizer");
+    await handle.scrollIntoViewIfNeeded();
+    const box = await handle.boundingBox();
+    if (!box) throw new Error("Schedule resize handle is unavailable");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(
-      eventBox!.x + eventBox!.width / 2,
-      eventBox!.y + eventBox!.height - 30,
-      { steps: 5 },
-    );
+    await page.mouse.move(x, y - 28, { steps: 8 });
     await page.mouse.up();
     try {
       await expect(page.getByText("Saving schedule change…")).toBeVisible();
