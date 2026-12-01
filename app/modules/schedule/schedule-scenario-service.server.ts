@@ -5,6 +5,7 @@ import {
   canonicalAutoPlacementSessionRevisions,
   computeAutoPlacements,
 } from "./schedule-auto-placement";
+import { previewWorkspaceAutoPlacement } from "./schedule-auto-placement-workflow.server";
 import {
   ScheduleConfigurationError,
   ScheduleNotFoundError,
@@ -143,9 +144,6 @@ export class ScheduleScenarioService {
     private readonly env: CloudflareEnvironment,
     private readonly dependencies: {
       getWorkspace: (viewer: ScheduleEventScope) => Promise<ScheduleWorkspace>;
-      previewAutoPlacement: (
-        viewer: ScheduleEventScope,
-      ) => Promise<AutoPlacementPreview>;
     },
   ) {}
 
@@ -222,7 +220,7 @@ export class ScheduleScenarioService {
         "Schedule scenarios require an active draft schedule.",
       );
     }
-    const preview = await this.dependencies.previewAutoPlacement(viewer);
+    const preview = previewWorkspaceAutoPlacement(workspace);
     if (!preview.placements.length) {
       throw new ScheduleConfigurationError(
         "There are no eligible unscheduled sessions to include in a scenario.",

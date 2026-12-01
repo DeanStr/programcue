@@ -127,6 +127,29 @@ function assertAutoPlacementBatchFits(
   }
 }
 
+export function previewWorkspaceAutoPlacement(
+  workspace: ScheduleWorkspace,
+): AutoPlacementPreview {
+  if (workspace.version?.status !== "draft") {
+    throw new ScheduleNotFoundError(
+      "Auto-place assistance requires an active draft schedule. Create the next draft before placing sessions.",
+    );
+  }
+  assertSupportedSessionCount(workspace);
+  const computation = computeAutoPlacements(workspace);
+  return {
+    idempotencyKey: crypto.randomUUID(),
+    scheduleVersionId: workspace.version.id,
+    scheduleRevision: workspace.version.revision,
+    eventRevision: workspace.event.revision,
+    policyRevision: workspace.policyRevision,
+    ...computation,
+    selectedSessionIds: computation.placements.map(
+      (placement) => placement.sessionId,
+    ),
+  };
+}
+
 export class ScheduleAutoPlacementWorkflow {
   constructor(
     private readonly env: CloudflareEnvironment,
@@ -161,25 +184,7 @@ export class ScheduleAutoPlacementWorkflow {
   }
 
   async preview(viewer: ScheduleEventScope): Promise<AutoPlacementPreview> {
-    const workspace = await this.getWorkspace(viewer);
-    if (workspace.version?.status !== "draft") {
-      throw new ScheduleNotFoundError(
-        "Auto-place assistance requires an active draft schedule. Create the next draft before placing sessions.",
-      );
-    }
-    assertSupportedSessionCount(workspace);
-    const computation = computeAutoPlacements(workspace);
-    return {
-      idempotencyKey: crypto.randomUUID(),
-      scheduleVersionId: workspace.version.id,
-      scheduleRevision: workspace.version.revision,
-      eventRevision: workspace.event.revision,
-      policyRevision: workspace.policyRevision,
-      ...computation,
-      selectedSessionIds: computation.placements.map(
-        (placement) => placement.sessionId,
-      ),
-    };
+    return previewWorkspaceAutoPlacement(await this.getWorkspace(viewer));
   }
 
   private async replay(

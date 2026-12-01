@@ -279,11 +279,10 @@ export class ScheduleService {
       this.env,
       workflowDependencies,
     );
-    this.scenarioService = new ScheduleScenarioService(this.env, {
-      ...workflowDependencies,
-      previewAutoPlacement: (viewer: ScheduleEventScope) =>
-        this.autoPlacementWorkflow.preview(viewer),
-    });
+    this.scenarioService = new ScheduleScenarioService(
+      this.env,
+      workflowDependencies,
+    );
   }
 
   private async queueSessionWebhook(
