@@ -21,6 +21,8 @@ Two generated editorial images provide human and event context without being
 presented as customer, speaker or delivered-event evidence. Asset origin and
 hashes are recorded in `video/asset-provenance.json`.
 
+The command-centre still in this cut is pinned to the November demo capture. The narration and published film describe its 80% score. Live browser baselines track subsequent readiness changes.
+
 The working cut holds chapter titles between the aperture wipes, enlarges
 scheduling comparisons for embedded playback and leaves a seven-second feedback
 sequence with separate reading, selection and confirmation beats. These changes

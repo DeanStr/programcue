@@ -23,7 +23,7 @@
       "sha256": "52bb875ef77e24f48caaf7b40c919b5f7bfab083db69778c36bdaa7ce306a46c"
     },
     {
-      "path": "e2e/visual.spec.ts-snapshots/command-centre-desktop-chromium-linux.png",
+      "path": "video/captures/command-centre-2026-11.png",
       "sha256": "092abccb5f5f81b6b3dcbafcf74332fc2b25bd0a8c3bc834a0a41636f9fbd6f0"
     },
     {
@@ -114,7 +114,7 @@
         {
           "path": "video/assets.ts",
           "contains": [
-            "../e2e/visual.spec.ts-snapshots/command-centre-desktop-chromium-linux.png",
+            "./captures/command-centre-2026-11.png",
             "commandCentre,"
           ]
         },
