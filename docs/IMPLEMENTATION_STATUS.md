@@ -8,7 +8,7 @@ Aggregate production inspection of the October release found three assistant rem
 
 A local Chromium walkthrough created an empty event as an organisation owner, followed the command centre to the form builder, added the required programme track, saved and published a call for speakers, and opened its application page in a separate anonymous browser context. A separate Chromium test checked the pointer resize against a fresh schedule load before undoing it. The tablet axe check passed. The walkthrough uses a local owner identity. An independent organiser and a live event are still required for pilot acceptance.
 
-Worker tests on local D1 cover a recovered campaign with ten permanent recipient errors followed by two successful deliveries, late scan results for the current failed dispatch, an approved reminder with 300 candidate recipients, and retention redaction of the saved reminder snapshot. Pending membership and accepted membership are checked on both the collection and item routes. Published headshots are re-encoded in the Images binding. Historical audit rows remain subject to a separate remediation decision.
+Worker tests on local D1 cover a recovered campaign with ten permanent recipient errors followed by two successful deliveries, late scan results for the current failed dispatch, a saved reminder preview with at least 300 recipients, explicit approval and delivery in a separate reminder test, and retention redaction of the saved snapshot. Pending membership and accepted membership are checked on both the collection and item routes. Published headshots are re-encoded in the Images binding. Historical audit rows remain subject to a separate remediation decision.
 
 
 
