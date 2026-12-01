@@ -10,6 +10,7 @@ export async function resetDemoEvent(request: APIRequestContext) {
   const deadline = Date.now() + 30_000;
   while (true) {
     const response = await request.post("/demo.data", {
+      maxRetries: 2,
       form: { intent: "reset", confirmation },
       headers: sameOriginHeaders,
     });
