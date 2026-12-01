@@ -39,7 +39,8 @@ async function switchDemoRole(
   const response = await page.request.post("/demo/role", {
     maxRedirects: 0,
     form: { identity, returnTo },
-    headers: { origin: e2eOrigin },
+    // The fixture API client can sit idle throughout a complete review round.
+    headers: { origin: e2eOrigin, connection: "close" },
   });
   expect(
     response.status(),
