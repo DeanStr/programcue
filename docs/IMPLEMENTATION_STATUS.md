@@ -1,5 +1,11 @@
 # Verified implementation status
 
+## 2 December 2026 — Planned application deployment from main
+
+The production application deployed `6e51d2c86ba44a46756b7db1f094e616abf15911`, tagged `production-2026-12-02-main` (Cloudflare version `c47c28c2-4a1e-4a5c-b142-2d7b985b1ec2`). Maintenance was first observed at 04:07 UTC. The release captured a D1 Time Travel bookmark, applied migrations `0060`–`0064` and validated all 65 migrations. A separate remote schema check confirmed the sponsor asset table, the historical assistant runs view and all three operation recovery columns. By 04:14 UTC three consecutive checks returned the deployed revision and the sign-in page with HTTP 200.
+
+The full release gate passed 696 unit tests, 2,177 Worker tests, the separate agent test, 285 application browser tests, 12 evaluation browser tests and 16 public-site browser tests. The default browser run skipped two scale cases. [GitHub CI](https://github.com/DeanStr/programcue/actions/runs/46805694615) also passed. The D1 regression verifies that a run written in the previous Worker's format can start and complete during cutover and stays out of retained-report history.
+
 ## 2 December 2026 — People exports, person lookups and email recovery
 
 Production health and the deployment smoke test confirmed revision `c0e6c711c34292ef949b309f87bd2e1bd3f3424a` (tag `production-2026-12-02`, Cloudflare version `56ac659f-fb58-40d4-a1a2-727864897827`). D1 had 60 applied migrations and zero pending. The previous release is tagged `production-2026-12-01`.
