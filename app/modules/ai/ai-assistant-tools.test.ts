@@ -943,16 +943,14 @@ describe("agent tool permissions and approval", () => {
       Array.from({ length: 300 }, (_, i) => `${prefix}-${i}`),
     );
     await testEnv.DB.batch([
-      testEnv.DB.prepare(`INSERT INTO people (id, email, display_name, email_verified)
-        SELECT value, value || '@example.com', 'Conference organiser', 1 FROM json_each(?)`).bind(
-        recipients,
-      ),
-      testEnv.DB.prepare(`INSERT INTO memberships (id, organisation_id, event_id, person_id, role, accepted_at)
-        SELECT 'member-' || value, ?, ?, value, 'administrator', unixepoch() FROM json_each(?)`).bind(
-        admin.organisationId,
-        admin.eventId,
-        recipients,
-      ),
+      testEnv.DB.prepare(
+        `INSERT INTO people (id, email, display_name, email_verified)
+        SELECT value, value || '@example.com', 'Conference organiser', 1 FROM json_each(?)`,
+      ).bind(recipients),
+      testEnv.DB.prepare(
+        `INSERT INTO memberships (id, organisation_id, event_id, person_id, role, accepted_at)
+        SELECT 'member-' || value, ?, ?, value, 'administrator', unixepoch() FROM json_each(?)`,
+      ).bind(admin.organisationId, admin.eventId, recipients),
     ]);
     const result = await prepareReminderSendProposal(testEnv, admin, {
       runId: crypto.randomUUID(),
@@ -965,19 +963,20 @@ describe("agent tool permissions and approval", () => {
         body: "Please review the programme.",
       },
     });
-    const row =
-      await testEnv.DB.prepare(`SELECT length(audit.metadata_json) AS auditLength,
+    const row = await testEnv.DB.prepare(
+      `SELECT length(audit.metadata_json) AS auditLength,
       length(snapshot.result_json) AS snapshotLength,
       json_array_length(snapshot.result_json, '$.preview.reminder.recipients.deliverable') AS recipients
       FROM audit_events audit JOIN operation_jobs snapshot
         ON snapshot.id = json_extract(audit.metadata_json, '$.snapshotOperationId')
-      WHERE audit.entity_id = ? AND audit.event_id = ?`)
-        .bind(result.preview.id, admin.eventId)
-        .first<{
-          auditLength: number;
-          snapshotLength: number;
-          recipients: number;
-        }>();
+      WHERE audit.entity_id = ? AND audit.event_id = ?`,
+    )
+      .bind(result.preview.id, admin.eventId)
+      .first<{
+        auditLength: number;
+        snapshotLength: number;
+        recipients: number;
+      }>();
     expect(row?.recipients).toBeGreaterThanOrEqual(300);
     expect(row?.auditLength).toBeLessThan(512);
     expect(row?.snapshotLength).toBeGreaterThan(32768);
@@ -1018,6 +1017,43 @@ describe("agent tool permissions and approval", () => {
     ).rejects.toMatchObject({
       name: "AiProposalNotFoundError",
     });
+    expect(queued).toHaveLength(0);
+  });
+
+  it("omits a redacted historical reminder from the proposal list and refuses approval", async () => {
+    const { testEnv, queued } = await reminderEnvironment();
+    const id = crypto.randomUUID();
+    await testEnv.DB.prepare(
+      `INSERT INTO audit_events (id, organisation_id, event_id, actor_person_id, actor_id,
+         actor_kind, origin, action, entity_type, entity_id, metadata_version, metadata_json)
+       VALUES (?, ?, ?, ?, 'program_cue_agent', 'agent', 'admin_ui', 'assistant.proposal.previewed',
+               'assistant_proposal', ?, 1, ?)`,
+    )
+      .bind(
+        crypto.randomUUID(),
+        admin.organisationId,
+        admin.eventId,
+        admin.personId,
+        id,
+        JSON.stringify({
+          version: 1,
+          toolName: "propose_reminder_send",
+          runId: crypto.randomUUID(),
+          redactionReason: "historical_reminder_recipients",
+          snapshotOperationId: null,
+          deliverable: 1,
+          suppressed: 0,
+          invalid: 0,
+        }),
+      )
+      .run();
+    const service = new AiAssistantService(testEnv);
+    expect(await service.listRecentProposals(admin)).not.toContainEqual(
+      expect.objectContaining({ id }),
+    );
+    await expect(
+      service.approveProposal(admin, id, true),
+    ).rejects.toMatchObject({ name: "AiProposalNotFoundError" });
     expect(queued).toHaveLength(0);
   });
 

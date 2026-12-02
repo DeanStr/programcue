@@ -785,6 +785,30 @@ function run() {
     allowPendingMigrations,
     frozenMigrationNames: localMigrationNames,
   });
+  if (
+    successfulResults(response[0], "migration ledger").some(
+      (row) => row.name === "0065_redact_historical_reminder_recipients.sql",
+    )
+  ) {
+    const [audit] = executeRemoteCommands(
+      [
+        `SELECT COUNT(*) AS remaining,
+               (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'
+                  AND tbl_name = 'audit_events' AND name IN ('audit_events_no_update','audit_events_no_delete')) AS guards
+          FROM audit_events WHERE action = 'assistant.proposal.previewed'
+           AND entity_type = 'assistant_proposal'
+           AND json_extract(metadata_json, '$.toolName') = 'propose_reminder_send'
+           AND json_type(metadata_json, '$.preview.reminder.recipients') = 'object'`,
+      ],
+      "historical reminder redaction",
+    );
+    const [row] = successfulResults(audit, "historical reminder redaction");
+    if (row?.remaining !== 0 || row.guards !== 2) {
+      throw new Error(
+        "Historical reminder recipient lists or missing append-only guards prevent reopening this database.",
+      );
+    }
+  }
   if (allowPendingMigrations) {
     console.log(
       `Remote D1 migration preflight passed (${evidence.migrationCount} applied and ${evidence.pendingMigrationCount} pending migrations).`,

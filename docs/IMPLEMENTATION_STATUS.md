@@ -1,5 +1,11 @@
 # Verified implementation status
 
+## 2 December 2026 — Marketing site and historical reminder cleanup
+
+The public website deployed from `beb835dc` as Cloudflare version `14f496c3-158a-4879-8a7c-ea5895c8dc4e`. All 16 site browser tests passed. The live homepage explains invitation-based workspace access. The homepage, guide, privacy and terms pages returned HTTP 200 and the www hostname redirected to the apex.
+
+The December 2 scheduled production backup, verified against its byte count, SHA-256 and R2 object ETag, was restored in memory. A rehearsal applied migrations `0060`–`0065` from its 60-entry ledger. Exactly three audit rows changed in the redaction. Their recipient counts and every non-metadata column were preserved, all other audit rows compared equal, both append-only guard definitions matched, and integrity and foreign-key checks passed. An inventory of 112 checksum-verified R2 backup pairs identified 109 with embedded reminder recipients.
+
 ## 2 December 2026 — Planned application deployment from main
 
 The production application deployed `6e51d2c86ba44a46756b7db1f094e616abf15911`, tagged `production-2026-12-02-main` (Cloudflare version `c47c28c2-4a1e-4a5c-b142-2d7b985b1ec2`). Maintenance was first observed at 04:07 UTC. The release captured a D1 Time Travel bookmark, applied migrations `0060`–`0064` and validated all 65 migrations. A separate remote schema check confirmed the sponsor asset table, the historical assistant runs view and all three operation recovery columns. By 04:14 UTC three consecutive checks returned the deployed revision and the sign-in page with HTTP 200.

@@ -1,5 +1,11 @@
 # Product and engineering decisions
 
+## 2 December 2026 — Historical reminder redaction and restore
+
+Preserve audit event identities, actors, timestamps, correlations, run references and recipient counts. Remove the embedded recipient previews from the three historical reminder audit rows in migration `0065`. The migration checks the event hold and recipient array shapes before it changes any row and restores the original append-only update guard in the same transaction. The resulting summaries have no private snapshot available for approval.
+
+After restoring an affected copy, apply the historical redaction and verify the database while traffic and background work are paused. Scope backup expiry to verified affected backup objects and their checksum manifests.
+
 ## 2 December 2026 — Pre-release fixes
 
 During pre-release, integrate fixes into `main` and ship them with the next planned deployment. The temporary `privacy-containment` branch has been retired. The `production-2026-12-02` tag identifies its deployed revision.
@@ -14,7 +20,7 @@ A database interruption releases the owned communication job for Queue redeliver
 
 People API profiles require an accepted event membership or an accepted organisation administrator/owner relationship. Pending administrator and reviewer lists display the invitation email. Public uploaded headshots are rendered as bounded single-frame WebP derivatives on demand and publication eligibility is checked again after rendering. The original remains private.
 
-Assistant reminder approval snapshots are completed, actor-scoped operation records written atomically with the template and audit summary. Event participant retention redacts the operation result. The append-only summary records counts and identifiers. Three pre-fix production summaries contained recipient lists at the aggregate check on 1 December. Retain the originals under restricted administrative access pending an authorised historical audit remediation and backup-retention decision. New writes do not increase that set.
+Assistant reminder approval snapshots are completed, actor-scoped operation records written atomically with the template and audit summary. Event participant retention redacts the operation result. The append-only summary records counts and identifiers. The 1 December aggregate check found recipient lists in three pre-fix production summaries. The 2 December redaction decision supersedes their interim restricted retention.
 
 
 This file records durable decisions. It does not imply that every decided capability is implemented; verified delivery status lives in `IMPLEMENTATION_STATUS.md`.

@@ -259,6 +259,10 @@
     {
       "name": "0064_operation_first_attempt_at.sql",
       "sha256": "a40b707a34baef92f6e221e27d127d85d48db81648f0990d3ac025eabbd286fb"
+    },
+    {
+      "name": "0065_redact_historical_reminder_recipients.sql",
+      "sha256": "4852a1ff680b6238bc65b607099436f47bbbda6948cbee73f34797f257f7bad2"
     }
   ]
 }

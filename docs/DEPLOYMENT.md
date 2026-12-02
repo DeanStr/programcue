@@ -118,6 +118,10 @@ Before any remote mutation it requires a clean checkout, configuration and
 secret preflights, D1 integrity, unchanged frozen migrations and an applied
 ledger that is an exact prefix of the frozen order.
 
+Before freezing a migration that changes existing production data or releasing
+several migrations together, rehearse them on an isolated restore as described
+in the [recovery runbook](RECOVERY.md#routine-evidence).
+
 With nothing pending it validates the schema and deploys. Otherwise it lists
 the pending migrations, deploys the tested build with `MAINTENANCE_MODE=true`
 (HTTP 503; Queue and cron work paused), waits for maintenance health and

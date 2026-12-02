@@ -46,6 +46,8 @@ Dated Workflow, restore and alert evidence is maintained in
 The record does not yet establish a post-fix autonomous backup/monitor run or
 measured incident RPO/RTO. Confirm fresh evidence before relying on those objectives.
 
+For a release that changes existing production data or combines multiple pending migrations, rehearse the pending sequence against an isolated restore of a verified production backup. Verify the manifest checksum, byte count and object ETag. Start at the restored migration ledger, apply each pending file in order and check the affected record counts, foreign keys and database integrity. Keep the restored data private, discard the temporary copy after verification and record only aggregate results.
+
 ## Point-in-time incident recovery
 
 1. Stop consequential mutations and Queue consumers for the affected environment.
@@ -54,7 +56,7 @@ measured incident RPO/RTO. Confirm fresh evidence before relying on those object
 4. Export the current damaged state before changing it.
 5. Review the affected interval and obtain explicit incident-owner approval.
 6. Run `wrangler d1 time-travel restore program-cue-db-wnam --bookmark=<bookmark> -c wrangler.jsonc`. This is destructive and must remain interactive.
-7. Apply any newer immutable migrations, then run health, tenant-isolation, operation-state, file-version and published-programme checks.
+7. Keep traffic, cron and consumers paused while applying newer immutable migrations. For a backup from before the historical reminder cleanup, apply migration `0065_redact_historical_reminder_recipients.sql` as part of this sequence. Run `npm run deploy:schema` on the restored production database before reopening. It verifies zero embedded reminder recipient lists and both append-only audit guards. If those checks fail, keep maintenance active and investigate the restore. Then run health, tenant-isolation, operation-state, file-version and published-programme checks.
 8. Reconcile R2, Resend, calendar, Airtable, Accelevents and outbound-webhook side effects by their durable operation/idempotency records before resuming consumers.
 9. Retain the pre-restore bookmark printed by Cloudflare so the restore itself can be undone.
 
