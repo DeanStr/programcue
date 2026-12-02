@@ -2,6 +2,10 @@
 
 ## 2 December 2026 — People exports, person lookups and email recovery
 
+Production health and the deployment smoke test confirmed revision `c0e6c711c34292ef949b309f87bd2e1bd3f3424a` (tag `production-2026-12-02`, Cloudflare version `56ac659f-fb58-40d4-a1a2-727864897827`). D1 had 60 applied migrations and zero pending. The previous release is tagged `production-2026-12-01`.
+
+The production hotfix gate passed 666 unit tests, 2,005 Worker tests, the separate agent test and 240 application browser tests. Local `main` at `a4fd4bc1` passed 696 unit tests, 2,177 Worker tests, the agent test and 285 application browser tests. Each gate also passed 12 evaluation and 16 public-site browser tests. Both default runs skipped two scale cases. After the transitive `ws` update, the dependency audit reported four moderate findings and zero high or critical findings on each branch.
+
 Local Worker tests exercise all three profile reads through the pending, accepted and revoked membership states, and separately through an unclaimed and then claimed submission relationship. In a three-recipient campaign, a one-off database fault between deliveries or immediately after provider acceptance recovers on Queue message replay. The simulated provider receives identical content and keys on an uncertain retry. A lost provider response and an accepted response without a receipt are also covered. All delivery checks use local D1 and a simulated provider.
 
 ## 1 December 2026 — Privacy containment
