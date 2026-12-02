@@ -229,8 +229,6 @@ test("adding a speaker hands off to portal access, a session and onboarding", as
     .getByRole("combobox", { name: "Track", exact: true })
     .selectOption({ index: 1 });
   await page.getByRole("button", { name: "Add session", exact: true }).click();
-  await page.getByLabel(/I reviewed these identities/u).check();
-  await page.getByRole("button", { name: "Add session", exact: true }).click();
   await expect(page).toHaveURL(/\/admin\/schedule\?session=[^&]+&created=1/u);
   await page.reload();
   await expect(

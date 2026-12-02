@@ -2,7 +2,7 @@
 
 ## 2 December 2026 — Profile access and campaign recovery
 
-People exports, person search and duplicate warnings require an accepted, unrevoked membership or an independent participant relationship. An unclaimed co-speaker invitation and a roster entry derived solely from membership or historical backfill confer no additional access.
+People exports, person search and duplicate warnings require an accepted, unrevoked membership or an independent participant relationship. An unclaimed co-speaker invitation and a roster entry derived solely from membership or historical backfill confer no additional access. Duplicate warnings for a manually entered or imported roster contact use the name the organisation recorded.
 
 A database interruption releases the owned communication job for Queue redelivery. Queued and in-flight recipients retain their delivery state, original provider key and pinned message. Confirmed deliveries are skipped. The Queue retry budget and provider retry window bound recovery.
 

@@ -89,6 +89,49 @@ describe("likely duplicate person checks", () => {
     ]);
   });
 
+  it("matches an organiser-entered roster identity using the organisation's name", async () => {
+    const personId = crypto.randomUUID();
+    const email = `roster-${personId}@example.com`;
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO people (id, email, display_name) VALUES (?, ?, 'Personal Alias')",
+      ).bind(personId, email),
+      env.DB.prepare(
+        "INSERT INTO organisation_contacts (organisation_id, person_id, source) VALUES (?, ?, 'manual')",
+      ).bind(viewer.organisationId, personId),
+      env.DB.prepare(
+        "INSERT INTO organisation_contact_profiles (organisation_id, person_id, display_name, source) VALUES (?, ?, 'Roster Name', 'manual')",
+      ).bind(viewer.organisationId, personId),
+      env.DB.prepare(
+        `INSERT INTO event_speaker_workflows (event_id, person_id, status, source, last_operation_id, updated_by_person_id)
+         VALUES (?, ?, 'prospect', 'manual', ?, ?)`,
+      ).bind(viewer.eventId, personId, crypto.randomUUID(), viewer.personId),
+    ]);
+    const service = new PersonDuplicateService(
+      env as unknown as CloudflareEnvironment,
+    );
+    const matches = await service.findLikelyDuplicates(viewer, [
+      { name: "Other name", email },
+    ]);
+    expect(matches.matches).toEqual([
+      expect.objectContaining({
+        personId,
+        name: "Roster Name",
+        reasons: ["same_email"],
+      }),
+    ]);
+    expect(
+      await service.searchOrganisationPeople(viewer, "Roster Name"),
+    ).toEqual([expect.objectContaining({ personId, name: "Roster Name" })]);
+    expect(
+      await service.searchOrganisationPeople(viewer, "Personal Alias"),
+    ).toEqual([]);
+    const unrelated = await service.findLikelyDuplicates(viewer, [
+      { name: "Personal Alias", email: "someone-else@example.com" },
+    ]);
+    expect(unrelated.matches).toEqual([]);
+  });
+
   it("treats SQL escape characters in person searches literally", async () => {
     const suffix = crypto.randomUUID();
     const personId = `person-backslash-${suffix}`;
