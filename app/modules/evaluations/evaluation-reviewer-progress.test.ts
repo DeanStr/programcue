@@ -394,7 +394,7 @@ describe("round reviewer progress and reminder preparation", () => {
         expect.objectContaining({ name, address: "sbek-reviewer@example.com" }),
       ]);
       expect(saved.preview.rendered.text).toContain("Hi Sam,");
-      await service.confirmDraft(admin, {
+      const confirmed = await service.confirmDraft(admin, {
         draftId: draft.id,
         revision: draft.revision,
         ...saved.preview.confirmation,
@@ -404,11 +404,18 @@ describe("round reviewer progress and reminder preparation", () => {
         "test-key",
         async (_url, init) => {
           requests.push(JSON.parse(String(init?.body)));
-          return Response.json({ id: "reminder-personalization" });
+          return Response.json({ id: `reminder-${draft.id}` });
         },
       );
       await processCommunicationSend(sent[0], testEnv, { email: provider });
       expect(requests).toHaveLength(1);
+      expect(
+        await testEnv.DB.prepare(
+          "SELECT status, provider_message_id AS receipt FROM communication_deliveries WHERE communication_id = ?",
+        )
+          .bind(confirmed.communicationId)
+          .first(),
+      ).toEqual({ status: "sent", receipt: `reminder-${draft.id}` });
       expect(requests[0].text).toContain("Hi Sam,");
       expect(requests[0].to).toEqual(["sbek-reviewer@example.com"]);
     },
