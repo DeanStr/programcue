@@ -534,14 +534,14 @@ export async function processCommunicationSend(
       counts.total !== communication.recipientCount ||
       counts.itemTotal !== counts.total
     ) {
-      throw new Error(
+      throw new InvalidCommunicationError(
         "The communication delivery totals do not match its durable recipient intent.",
       );
     }
     const { total, succeeded, failed } = counts;
     if (succeeded + failed !== total || counts.terminalItems !== total) {
       if (deliveries.results.length === 0 && counts.retryAt === null) {
-        throw new Error(
+        throw new InvalidCommunicationError(
           "The communication has non-terminal deliveries but none can be processed by this Queue pass.",
         );
       }
