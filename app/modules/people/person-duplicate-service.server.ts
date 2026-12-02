@@ -93,6 +93,7 @@ export class PersonDuplicateService {
          SELECT membership.person_id
            FROM memberships membership
           WHERE membership.organisation_id = ?
+            AND membership.accepted_at IS NOT NULL AND membership.revoked_at IS NULL
          UNION
          SELECT submission.submitter_person_id
            FROM submissions submission
@@ -104,6 +105,7 @@ export class PersonDuplicateService {
            FROM submission_speakers speaker
            JOIN events event ON event.id = speaker.event_id
           WHERE event.organisation_id = ? AND speaker.person_id IS NOT NULL
+            AND speaker.invitation_status = 'claimed'
          UNION
          SELECT session_speaker.person_id
            FROM session_speakers session_speaker
@@ -114,6 +116,7 @@ export class PersonDuplicateService {
            FROM event_speaker_workflows workflow
            JOIN events event ON event.id = workflow.event_id
           WHERE event.organisation_id = ?
+            AND workflow.source NOT IN ('membership','backfill')
        )
        SELECT person.id AS personId,
               COALESCE(contact_profile.display_name, person.display_name) AS name,
@@ -183,6 +186,7 @@ export class PersonDuplicateService {
          SELECT membership.person_id, membership.event_id
            FROM memberships membership
           WHERE membership.organisation_id = ?
+            AND membership.accepted_at IS NOT NULL AND membership.revoked_at IS NULL
          UNION
          SELECT submission.submitter_person_id, submission.event_id
            FROM submissions submission
@@ -194,6 +198,7 @@ export class PersonDuplicateService {
            FROM submission_speakers speaker
            JOIN events speaker_event ON speaker_event.id = speaker.event_id
           WHERE speaker_event.organisation_id = ? AND speaker.person_id IS NOT NULL
+            AND speaker.invitation_status = 'claimed'
          UNION
          SELECT session_speaker.person_id, session_speaker.event_id
            FROM session_speakers session_speaker

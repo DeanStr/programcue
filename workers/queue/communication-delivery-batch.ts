@@ -4,6 +4,7 @@ import { templateContentSchema } from "../../app/modules/communications/communic
 import { formatMailbox } from "../../app/modules/communications/email-deliverability";
 import {
   type EmailProvider,
+  type SendEmailResult,
   TRACKED_DELIVERY_EMAIL_TAG,
 } from "../../app/modules/communications/email-provider";
 import { renderProgramCueEmail } from "../../app/modules/communications/email-templates/render-email.server";
@@ -11,12 +12,14 @@ import {
   formatEventDateMarkers,
   renderMergeTemplate,
 } from "../../app/modules/communications/merge-template";
+import { ResendDeliveryError } from "../../app/modules/communications/resend.server";
 import { createCommunicationUnsubscribeUrl } from "../../app/modules/communications/unsubscribe.server";
 import { isSubmissionManagementUrl } from "../../app/modules/submissions/submission-management-url.server";
 import { requiresProductionSecurity } from "../../app/platform/runtime-environment.server";
 import {
   assertOperationClaim,
   errorDetails,
+  PROGRAM_CUE_QUEUE_MAX_ATTEMPTS,
   renewOperationClaim,
 } from "./claim-infrastructure";
 
@@ -27,7 +30,6 @@ type CommunicationSendMessage = {
   eventId: string;
   organisationId: string;
   idempotencyKey: string;
-  includeFailed?: boolean;
 };
 
 export function communicationContentSnapshotSchemaForEnvironment(
@@ -96,6 +98,10 @@ type CommunicationDelivery = {
   sourceValuesJson: string;
   renderedSubject: string | null;
   renderedBodySha256: string | null;
+  createdAt: number;
+  status: string;
+  firstDeliveryAttemptAt: number | null;
+  attemptCount: number;
 };
 
 const sourceMergeValuesSchema = z.record(
@@ -146,7 +152,7 @@ export async function deliverCommunicationBatch(input: {
                   failure_message = 'Speaker invitation is no longer pending.',
                   next_attempt_at = NULL, updated_at = unixepoch()
             WHERE id = ? AND communication_id = ? AND event_id = ?
-              AND status IN ('queued','failed','sending')
+              AND status IN ('queued','sending')
               AND NOT EXISTS (
                 SELECT 1 FROM memberships membership
                  WHERE membership.id = communication_deliveries.source_id
@@ -219,7 +225,7 @@ export async function deliverCommunicationBatch(input: {
          SET status = 'suppressed', failure_code = 'recipient_unsubscribed',
              failure_message = 'Recipient unsubscribed before provider delivery.',
              next_attempt_at = NULL, updated_at = unixepoch()
-       WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','failed','sending')
+       WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','sending')
          AND EXISTS (
            SELECT 1 FROM communication_unsubscribes u
             WHERE u.event_id = communication_deliveries.event_id
@@ -279,7 +285,7 @@ export async function deliverCommunicationBatch(input: {
       UPDATE communication_deliveries
          SET status = 'sending', attempt_count = attempt_count + 1,
              failure_code = NULL, failure_message = NULL, updated_at = unixepoch()
-       WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','failed','sending')
+       WHERE id = ? AND communication_id = ? AND event_id = ? AND status IN ('queued','sending')
          AND NOT EXISTS (
              SELECT 1 FROM communication_unsubscribes u
               WHERE u.event_id = communication_deliveries.event_id
@@ -359,7 +365,20 @@ export async function deliverCommunicationBatch(input: {
         "The communication operation item could not be claimed consistently with its delivery.",
       );
     }
+    let result: SendEmailResult;
     try {
+      // The October schema records the first attempt on the delivery item.
+      // Bound an uncertain replay to the same 12-hour window as main.
+      if (
+        delivery.status === "sending" &&
+        (delivery.firstDeliveryAttemptAt === null ||
+          delivery.firstDeliveryAttemptAt <=
+            Math.floor(Date.now() / 1000) - 12 * 60 * 60)
+      ) {
+        throw new Error(
+          "The automatic email retry window expired. Check the provider before retrying.",
+        );
+      }
       const sourceValues = sourceMergeValuesSchema.parse(
         JSON.parse(delivery.sourceValuesJson),
       );
@@ -426,10 +445,14 @@ export async function deliverCommunicationBatch(input: {
         buttonUrl: snapshot.content.buttonUrl,
         unsubscribeUrl:
           communication.kind === "optional"
-            ? await createCommunicationUnsubscribeUrl(env, delivery.id)
+            ? await createCommunicationUnsubscribeUrl(
+                env,
+                delivery.id,
+                delivery.createdAt,
+              )
             : undefined,
       });
-      const result = await provider.send({
+      result = await provider.send({
         from: formatMailbox(communication.fromName, communication.fromEmail),
         replyTo: communication.replyToEmail,
         to: delivery.address,
@@ -439,69 +462,15 @@ export async function deliverCommunicationBatch(input: {
         idempotencyKey: delivery.idempotencyKey,
         tags: [TRACKED_DELIVERY_EMAIL_TAG],
       });
-      const deliveryCompletionResults = await env.DB.batch([
-        env.DB.prepare(
-          `UPDATE communication_deliveries SET status = 'sent', provider_message_id = ?,
-        failure_code = NULL, failure_message = NULL, updated_at = unixepoch()
-        WHERE id = ? AND communication_id = ? AND event_id = ? AND status = 'sending'
-          AND EXISTS (
-            SELECT 1 FROM communications claimed_communication
-            JOIN operation_jobs claimed_operation
-              ON claimed_operation.id = claimed_communication.operation_id
-             AND claimed_operation.event_id = claimed_communication.event_id
-             WHERE claimed_communication.id = communication_deliveries.communication_id
-               AND claimed_communication.event_id = communication_deliveries.event_id
-               AND claimed_communication.operation_id = ?
-               AND claimed_communication.status = 'sending'
-               AND claimed_operation.status = 'running'
-               AND claimed_operation.claim_token = ?
-          )`,
-        ).bind(
-          result.messageId,
-          delivery.id,
-          message.communicationId,
-          message.eventId,
-          message.operationId,
-          claimToken,
-        ),
-        env.DB.prepare(
-          `UPDATE operation_items SET status = 'completed', result_json = ?, completed_at = unixepoch(),
-        updated_at = unixepoch() WHERE operation_id = ? AND entity_id = ? AND status = 'running'
-          AND EXISTS (
-            SELECT 1 FROM communication_deliveries completed_delivery
-            JOIN operation_jobs claimed_operation ON claimed_operation.id = operation_items.operation_id
-             WHERE completed_delivery.id = operation_items.entity_id
-               AND completed_delivery.communication_id = ?
-               AND completed_delivery.event_id = ?
-               AND completed_delivery.status = 'sent'
-               AND completed_delivery.provider_message_id = ?
-               AND claimed_operation.status = 'running'
-               AND claimed_operation.claim_token = ?
-          )`,
-        ).bind(
-          JSON.stringify({
-            provider: provider.name,
-            providerMessageId: result.messageId,
-          }),
-          message.operationId,
-          delivery.id,
-          message.communicationId,
-          message.eventId,
-          result.messageId,
-          claimToken,
-        ),
-      ]);
-      if ((deliveryCompletionResults[0].meta.changes ?? 0) !== 1) {
-        throw new Error(
-          "The delivery send claim changed before the provider result could be recorded.",
-        );
-      }
-      if ((deliveryCompletionResults[1].meta.changes ?? 0) !== 1) {
-        throw new Error(
-          "The communication operation item could not record the provider result consistently.",
-        );
-      }
     } catch (error) {
+      // A lost response can conceal an accepted send. Keep its durable key
+      // and stop at the Queue's four-attempt budget before moving on.
+      if (
+        error instanceof ResendDeliveryError &&
+        (error.status === 0 || error.code === "INVALID_PROVIDER_RESPONSE") &&
+        delivery.attemptCount + 1 < PROGRAM_CUE_QUEUE_MAX_ATTEMPTS
+      )
+        throw error;
       const failure = errorDetails(error);
       const failureResults = await env.DB.batch([
         env.DB.prepare(
@@ -567,6 +536,71 @@ export async function deliverCommunicationBatch(input: {
           "The communication operation item could not record the delivery failure consistently.",
         );
       }
+      continue;
+    }
+    // Once the provider accepts the send, database errors must leave the
+    // delivery in flight for idempotent replay.
+    const deliveryCompletionResults = await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE communication_deliveries SET status = 'sent', provider_message_id = ?,
+        failure_code = NULL, failure_message = NULL, updated_at = unixepoch()
+        WHERE id = ? AND communication_id = ? AND event_id = ? AND status = 'sending'
+          AND EXISTS (
+            SELECT 1 FROM communications claimed_communication
+            JOIN operation_jobs claimed_operation
+              ON claimed_operation.id = claimed_communication.operation_id
+             AND claimed_operation.event_id = claimed_communication.event_id
+             WHERE claimed_communication.id = communication_deliveries.communication_id
+               AND claimed_communication.event_id = communication_deliveries.event_id
+               AND claimed_communication.operation_id = ?
+               AND claimed_communication.status = 'sending'
+               AND claimed_operation.status = 'running'
+               AND claimed_operation.claim_token = ?
+          )`,
+      ).bind(
+        result.messageId,
+        delivery.id,
+        message.communicationId,
+        message.eventId,
+        message.operationId,
+        claimToken,
+      ),
+      env.DB.prepare(
+        `UPDATE operation_items SET status = 'completed', result_json = ?, completed_at = unixepoch(),
+        updated_at = unixepoch() WHERE operation_id = ? AND entity_id = ? AND status = 'running'
+          AND EXISTS (
+            SELECT 1 FROM communication_deliveries completed_delivery
+            JOIN operation_jobs claimed_operation ON claimed_operation.id = operation_items.operation_id
+             WHERE completed_delivery.id = operation_items.entity_id
+               AND completed_delivery.communication_id = ?
+               AND completed_delivery.event_id = ?
+               AND completed_delivery.status = 'sent'
+               AND completed_delivery.provider_message_id = ?
+               AND claimed_operation.status = 'running'
+               AND claimed_operation.claim_token = ?
+          )`,
+      ).bind(
+        JSON.stringify({
+          provider: provider.name,
+          providerMessageId: result.messageId,
+        }),
+        message.operationId,
+        delivery.id,
+        message.communicationId,
+        message.eventId,
+        result.messageId,
+        claimToken,
+      ),
+    ]);
+    if ((deliveryCompletionResults[0].meta.changes ?? 0) !== 1) {
+      throw new Error(
+        "The delivery send claim changed before the provider result could be recorded.",
+      );
+    }
+    if ((deliveryCompletionResults[1].meta.changes ?? 0) !== 1) {
+      throw new Error(
+        "The communication operation item could not record the provider result consistently.",
+      );
     }
   }
 }

@@ -31,40 +31,25 @@ const communicationQueueMessageSchema = z.object({
   eventId: z.string().min(1),
   organisationId: z.string().min(1),
   idempotencyKey: z.string().min(8),
-  includeFailed: z.boolean().optional(),
 });
 
 export const COMMUNICATION_SEND_BATCH_SIZE = 10;
 
-class UnresolvedTemplateContentError extends Error {
+class InvalidCommunicationError extends Error {}
+
+class UnresolvedTemplateContentError extends InvalidCommunicationError {
   constructor(message: string) {
     super(message);
     this.name = "UnresolvedTemplateContentError";
   }
 }
 
-function communicationQueuePayload(
-  message: z.infer<typeof communicationQueueMessageSchema>,
-  includeFailed: boolean,
-) {
-  return JSON.stringify({
-    type: message.type,
-    operationId: message.operationId,
-    communicationId: message.communicationId,
-    eventId: message.eventId,
-    organisationId: message.organisationId,
-    idempotencyKey: message.idempotencyKey,
-    ...(includeFailed ? { includeFailed: true } : {}),
-  });
-}
-
 function durableOperationPayload(
   operation: { type: string; payloadJson: string },
   message: z.infer<typeof communicationQueueMessageSchema>,
-  includeFailed: boolean,
 ) {
   return operation.type === "communication.send"
-    ? communicationQueuePayload(message, includeFailed)
+    ? JSON.stringify(message)
     : operation.payloadJson;
 }
 async function finishOwnedCommunicationFailure(
@@ -195,6 +180,10 @@ type CommunicationDelivery = {
   sourceValuesJson: string;
   renderedSubject: string | null;
   renderedBodySha256: string | null;
+  createdAt: number;
+  status: string;
+  firstDeliveryAttemptAt: number | null;
+  attemptCount: number;
 };
 
 export async function processCommunicationSend(
@@ -239,11 +228,6 @@ export async function processCommunicationSend(
     if (completedAggregate) return;
     recoverOwnedFailure = true;
   }
-  const includeFailed =
-    !recoverOwnedFailure &&
-    (message.includeFailed === true ||
-      ["retrying", "running"].includes(operation.status));
-
   const communication = await env.DB.prepare(
     `
     SELECT c.id, c.status, c.kind, c.recipient_count AS recipientCount,
@@ -432,14 +416,16 @@ export async function processCommunicationSend(
       )
       .first<ClaimedCommunication>();
     if (!claimedCommunication)
-      throw new Error("A verified sender profile is unavailable.");
+      throw new InvalidCommunicationError(
+        "A verified sender profile is unavailable.",
+      );
     if (
       snapshot.sender &&
       (snapshot.sender.id !== claimedCommunication.senderProfileId ||
         (snapshot.sender.provider !== undefined &&
           snapshot.sender.provider !== claimedCommunication.senderProvider))
     ) {
-      throw new Error(
+      throw new InvalidCommunicationError(
         "The pinned sender does not match the currently verified sender authority.",
       );
     }
@@ -459,19 +445,20 @@ export async function processCommunicationSend(
              d.source_id AS sourceId,
              d.source_values_json AS sourceValuesJson,
              d.rendered_subject AS renderedSubject,
-             d.rendered_body_sha256 AS renderedBodySha256
+             d.rendered_body_sha256 AS renderedBodySha256, d.created_at AS createdAt, d.status, d.attempt_count AS attemptCount,
+             (SELECT item.started_at FROM operation_items item
+               WHERE item.operation_id = ? AND item.entity_id = d.id) AS firstDeliveryAttemptAt
         FROM communication_deliveries d
        WHERE d.communication_id = ? AND d.event_id = ?
-         AND d.status IN ('queued','failed','sending')
-         AND (? = 1 OR d.status <> 'failed')
+         AND d.status IN ('queued','sending')
        ORDER BY d.created_at, d.id
        LIMIT ?
     `,
     )
       .bind(
+        message.operationId,
         message.communicationId,
         message.eventId,
-        includeFailed ? 1 : 0,
         COMMUNICATION_SEND_BATCH_SIZE,
       )
       .all<CommunicationDelivery>();
@@ -550,17 +537,9 @@ export async function processCommunicationSend(
         message.eventId,
         claimToken,
       );
-      const continuationQueuePayload = communicationQueuePayload(
-        message,
-        includeFailed,
-      );
       const continuationOperationPayload = durableOperationPayload(
         operation,
         message,
-        includeFailed,
-      );
-      const continuationMessage = communicationQueueMessageSchema.parse(
-        JSON.parse(continuationQueuePayload),
       );
       const continuationResults = await env.DB.batch([
         env.DB.prepare(
@@ -618,7 +597,7 @@ export async function processCommunicationSend(
       try {
         if (!env.OPERATIONS_QUEUE)
           throw new Error("Required OPERATIONS_QUEUE binding is unavailable.");
-        await env.OPERATIONS_QUEUE.send(continuationMessage);
+        await env.OPERATIONS_QUEUE.send(message);
       } catch (error) {
         const failure = errorDetails(error);
         await env.DB.batch([
@@ -719,7 +698,7 @@ export async function processCommunicationSend(
         total,
         succeeded + failed,
         failed,
-        durableOperationPayload(operation, message, failed > 0),
+        durableOperationPayload(operation, message),
         failed,
         failed ? `${failed} of ${total} deliveries failed.` : null,
         message.operationId,
@@ -797,13 +776,42 @@ export async function processCommunicationSend(
   } catch (error) {
     let failureRecorded = false;
     try {
-      failureRecorded = await finishOwnedCommunicationFailure(
-        env,
-        message,
-        operation.payloadJson,
-        claimToken,
-        error,
-      );
+      if (error instanceof InvalidCommunicationError) {
+        failureRecorded = await finishOwnedCommunicationFailure(
+          env,
+          message,
+          operation.payloadJson,
+          claimToken,
+          error,
+        );
+      } else {
+        // Queue redelivery resumes queued and in-flight deliveries under their
+        // existing provider keys. Only the current owner can release this lease.
+        await env.DB.prepare(
+          `UPDATE operation_jobs
+              SET status = 'retrying', claim_token = NULL, claim_expires_at = NULL,
+                  last_error = ?, updated_at = unixepoch(),
+                  progress_completed = (SELECT COUNT(*) FROM communication_deliveries
+                    WHERE communication_id = ? AND event_id = ? AND status IN
+                      ('sent','delivered','opened','clicked','failed','bounced','suppressed')),
+                  progress_failed = (SELECT COUNT(*) FROM communication_deliveries
+                    WHERE communication_id = ? AND event_id = ? AND status IN ('failed','bounced','suppressed'))
+            WHERE id = ? AND organisation_id = ? AND event_id = ?
+              AND status = 'running' AND claim_token = ?`,
+        )
+          .bind(
+            errorDetails(error).message,
+            message.communicationId,
+            message.eventId,
+            message.communicationId,
+            message.eventId,
+            message.operationId,
+            message.organisationId,
+            message.eventId,
+            claimToken,
+          )
+          .run();
+      }
     } catch (failureError) {
       console.error(
         JSON.stringify({

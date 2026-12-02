@@ -1,6 +1,10 @@
 import { sourceRevisionForLog } from "../../app/platform/observability/source-revision.server";
 import { EventRealtimeService } from "../../app/platform/realtime/event-realtime.server";
 
+// Wrangler allows the initial delivery plus three retries before the DLQ.
+// Keep pre-claim infrastructure failures recoverable until that last attempt.
+export const PROGRAM_CUE_QUEUE_MAX_ATTEMPTS = 4;
+
 export const QUEUE_CLAIM_LEASE_SECONDS = 60;
 
 export class QueueClaimLeaseBusyError extends Error {

@@ -1,5 +1,9 @@
 # Verified implementation status
 
+## 2 December 2026 — People exports, person lookups and email recovery
+
+Local Worker tests exercise all three profile reads through the pending, accepted and revoked membership states, and separately through an unclaimed and then claimed submission relationship. In a three-recipient campaign, a one-off database fault between deliveries or immediately after provider acceptance recovers on Queue message replay. The simulated provider receives identical content and keys on an uncertain retry. A lost provider response and an accepted response without a receipt are also covered. All delivery checks use local D1 and a simulated provider.
+
 ## 1 December 2026 — Privacy containment
 
 Aggregate production inspection of the October release found three assistant reminder audit rows with recipient lists, zero current released clean headshots on active assets and zero unrevoked pending administrator memberships. These point-in-time counts do not measure prior access. Historical audit rows were left intact. The candidate changes profile reads, public image delivery and reminder persistence without a database migration. Release and validation evidence is recorded separately from this inspection.

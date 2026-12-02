@@ -5,6 +5,7 @@ import { processAcceleventsExport } from "./queue/accelevents-export-handler";
 import { processCalendarSync } from "./queue/calendar-sync-handler";
 import {
   errorDetails,
+  PROGRAM_CUE_QUEUE_MAX_ATTEMPTS,
   QUEUE_CLAIM_LEASE_SECONDS,
   QueueClaimLeaseBusyError,
 } from "./queue/claim-infrastructure";
@@ -22,6 +23,7 @@ import { processWebhookDelivery } from "./queue/webhook-delivery-handler";
 
 export {
   COMMUNICATION_SEND_BATCH_SIZE,
+  PROGRAM_CUE_QUEUE_MAX_ATTEMPTS,
   processAcceleventsExport,
   processCalendarSync,
   processCommunicationSend,
@@ -39,10 +41,6 @@ const operationalIdentifierSchema = z
   .min(1)
   .max(128)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
-
-// Wrangler allows the initial delivery plus three retries before the DLQ.
-// Keep pre-claim infrastructure failures recoverable until that last attempt.
-export const PROGRAM_CUE_QUEUE_MAX_ATTEMPTS = 4;
 
 const queueFailureIdentitySchema = z
   .object({

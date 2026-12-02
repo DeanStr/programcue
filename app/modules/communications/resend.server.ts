@@ -48,33 +48,45 @@ export class ResendEmailProvider implements EmailProvider {
     // as their `this` receiver. Copy the injected fetch function before calling
     // it so a default global fetch is invoked with normal function semantics.
     const fetcher = this.fetcher;
-    const response = await fetcher(this.endpoint, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${this.apiKey}`,
-        "content-type": "application/json",
-        "idempotency-key": input.idempotencyKey,
-      },
-      signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
-      body: JSON.stringify({
-        from: input.from,
-        to: [input.to],
-        subject: input.subject,
-        html: input.html,
-        text: input.text,
-        ...(input.replyTo ? { reply_to: input.replyTo } : {}),
-        ...(input.tags?.length ? { tags: input.tags } : {}),
-        ...(input.attachments?.length
-          ? {
-              attachments: input.attachments.map((attachment) => ({
-                filename: attachment.filename,
-                content: bytesToBase64(attachment.content),
-                content_type: attachment.contentType,
-              })),
-            }
-          : {}),
-      }),
-    });
+    let response: Response;
+    try {
+      response = await fetcher(this.endpoint, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${this.apiKey}`,
+          "content-type": "application/json",
+          "idempotency-key": input.idempotencyKey,
+        },
+        signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
+        body: JSON.stringify({
+          from: input.from,
+          to: [input.to],
+          subject: input.subject,
+          html: input.html,
+          text: input.text,
+          ...(input.replyTo ? { reply_to: input.replyTo } : {}),
+          ...(input.tags?.length ? { tags: input.tags } : {}),
+          ...(input.attachments?.length
+            ? {
+                attachments: input.attachments.map((attachment) => ({
+                  filename: attachment.filename,
+                  content: bytesToBase64(attachment.content),
+                  content_type: attachment.contentType,
+                })),
+              }
+            : {}),
+        }),
+      });
+    } catch (error) {
+      throw new ResendDeliveryError(
+        0,
+        "NETWORK_ERROR",
+        `Resend could not be reached: ${error instanceof Error ? error.message : String(error)}`.slice(
+          0,
+          500,
+        ),
+      );
+    }
     const body = await readBoundedResponseJson(
       response,
       PROVIDER_RESPONSE_MAX_BYTES,

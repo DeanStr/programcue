@@ -1,5 +1,11 @@
 # Product and engineering decisions
 
+## 2 December 2026 — Profile access and campaign recovery
+
+People exports, person search and duplicate warnings require an accepted, unrevoked membership or an independent participant relationship. An unclaimed co-speaker invitation and a roster entry derived solely from membership or historical backfill confer no additional access.
+
+A database interruption releases the owned communication job for Queue redelivery. Queued and in-flight recipients retain their delivery state, original provider key and pinned message. Confirmed deliveries are skipped. The Queue retry budget and provider retry window bound recovery.
+
 ## 1 December 2026 — Participant privacy
 
 People API profiles require an accepted event membership or an accepted organisation administrator/owner relationship. Pending administrator and reviewer lists display the invitation email. Public uploaded headshots are rendered as bounded single-frame WebP derivatives on demand and publication eligibility is checked again after rendering. The original remains private.
