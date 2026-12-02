@@ -133,7 +133,7 @@ export class PersonDuplicateService {
         WHERE ${
           exactEmailSearch
             ? "lower(person.email) = lower(?)"
-            : "(person.display_name LIKE ? ESCAPE '\\' COLLATE NOCASE OR contact_profile.display_name LIKE ? ESCAPE '\\' COLLATE NOCASE OR person.email LIKE ? ESCAPE '\\' COLLATE NOCASE)"
+            : "(COALESCE(contact_profile.display_name, person.display_name) LIKE ? ESCAPE '\\' COLLATE NOCASE OR person.email LIKE ? ESCAPE '\\' COLLATE NOCASE)"
         }
         GROUP BY person.id, contact_profile.display_name, person.display_name, person.email,
                  current_workflow.status
@@ -142,7 +142,7 @@ export class PersonDuplicateService {
                    WHEN current_workflow.status IS NOT NULL THEN 1
                    ELSE 2
                  END,
-                 person.display_name COLLATE NOCASE, person.id
+                 name COLLATE NOCASE, person.id
         LIMIT 10`,
     )
       .bind(
@@ -153,7 +153,7 @@ export class PersonDuplicateService {
         viewer.organisationId,
         viewer.organisationId,
         viewer.eventId,
-        ...(exactEmailSearch ? [query] : [pattern, pattern, pattern]),
+        ...(exactEmailSearch ? [query] : [pattern, pattern]),
       )
       .all<OrganisationPersonMatch>();
     return rows.results;
@@ -204,19 +204,31 @@ export class PersonDuplicateService {
            FROM session_speakers session_speaker
            JOIN events session_event ON session_event.id = session_speaker.event_id
           WHERE session_event.organisation_id = ?
+         UNION
+         SELECT workflow.person_id, workflow.event_id
+           FROM event_speaker_workflows workflow
+           JOIN events roster_event ON roster_event.id = workflow.event_id
+           JOIN organisation_contact_profiles profile
+             ON profile.organisation_id = roster_event.organisation_id
+            AND profile.person_id = workflow.person_id
+          WHERE roster_event.organisation_id = ?
+            AND workflow.source IN ('manual','import')
        )
-       SELECT person.id AS personId, person.display_name AS name,
+       SELECT person.id AS personId,
+              COALESCE(contact_profile.display_name, person.display_name) AS name,
               person.email,
               MAX(CASE WHEN scoped.event_id = ? THEN 1 ELSE 0 END) AS currentEvent,
               group_concat(DISTINCT COALESCE(scoped_event.name, 'Organisation access')) AS scopeNames
          FROM organisation_people scoped
          JOIN people person ON person.id = scoped.person_id
          LEFT JOIN events scoped_event ON scoped_event.id = scoped.event_id
+         LEFT JOIN organisation_contact_profiles contact_profile
+           ON contact_profile.organisation_id = ? AND contact_profile.person_id = person.id
         WHERE lower(person.email) IN (${placeholders(emails)})
-           OR lower(trim(replace(replace(replace(person.display_name, '  ', ' '), '  ', ' '), '  ', ' ')))
+           OR lower(trim(replace(replace(replace(COALESCE(contact_profile.display_name, person.display_name), '  ', ' '), '  ', ' '), '  ', ' ')))
               IN (${placeholders(names)})
-        GROUP BY person.id, person.display_name, person.email
-        ORDER BY currentEvent DESC, person.display_name COLLATE NOCASE, person.id
+        GROUP BY person.id, contact_profile.display_name, person.display_name, person.email
+        ORDER BY currentEvent DESC, name COLLATE NOCASE, person.id
         LIMIT 21`,
     )
       .bind(
@@ -224,7 +236,9 @@ export class PersonDuplicateService {
         viewer.organisationId,
         viewer.organisationId,
         viewer.organisationId,
+        viewer.organisationId,
         viewer.eventId,
+        viewer.organisationId,
         ...emails,
         ...names,
       )
