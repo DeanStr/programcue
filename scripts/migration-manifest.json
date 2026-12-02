@@ -239,6 +239,26 @@
     {
       "name": "0059_sponsor_retention_guards.sql",
       "sha256": "0cf6aedee500ba09721fd75d9d795ff1e50c016e0fefabc8b5c54cbc81e187da"
+    },
+    {
+      "name": "0060_sponsor_assets.sql",
+      "sha256": "8be3ae4592d68931465c72091cacfd5d5c905c3191f9ce74ee1a5cfb3bd076aa"
+    },
+    {
+      "name": "0061_assistant_retained_report_boundary.sql",
+      "sha256": "2d04a0736d35d7dbea8cfc7569ccdccc36e7200c9e1f9fd4207098e7c2128775"
+    },
+    {
+      "name": "0062_operation_recovery_dispatch_count.sql",
+      "sha256": "c1fe483b614b2f441125c7aa304aa9489964c99183ced9331f189e2eff75a858"
+    },
+    {
+      "name": "0063_operation_next_attempt_at.sql",
+      "sha256": "ef411d4741d70ea8893825590f06900c51fee773f72d00cc3c647fc208eb9552"
+    },
+    {
+      "name": "0064_operation_first_attempt_at.sql",
+      "sha256": "a40b707a34baef92f6e221e27d127d85d48db81648f0990d3ac025eabbd286fb"
     }
   ]
 }

@@ -70,7 +70,7 @@ export async function listAssistantRunReports(
         AND event.organisation_id = job.organisation_id
       WHERE job.organisation_id = ? AND job.event_id = ?
         AND job.requested_by_person_id = ? AND job.type = 'ai.assistant.run'
-        AND json_extract(job.payload_json, '$.reportUnavailableReason') IS NOT 'predates_retained_reports'
+        AND NOT EXISTS (SELECT 1 FROM historical_assistant_runs historical WHERE historical.id = job.id)
         AND NOT (
           event.participant_retention_completed_at IS NOT NULL
           AND json_extract(job.payload_json, '$.redacted') IS 1

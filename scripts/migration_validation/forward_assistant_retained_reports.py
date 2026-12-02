@@ -45,35 +45,24 @@ def validate_assistant_retained_reports_forward_migration(root: Path) -> None:
     corrupt = insert_run("corrupt", "completed", provider=None)
     migration_sql = root.joinpath("migrations", migration).read_text()
     connection.executescript(migration_sql)
+    # Old and new Workers can finish their normal writes after migration.
+    originals["late-old-worker"] = insert_run("late-old-worker", "running")
+    labelled = insert_run("labelled", "running", reportVersion=1, requestLabel="New request")
+    malformed = insert_run("late-malformed", "running", model=None)
+    damaged = insert_run("damaged-current", "running", reportVersion=1)
+    expected_payloads = {**originals, "current": current, "unrelated": unrelated,
+                         "corrupt": corrupt, "labelled": labelled, "late-malformed": malformed,
+                         "damaged-current": damaged}
     rows = connection.execute(
         "SELECT id, status, payload_json, result_json FROM operation_jobs"
     ).fetchall()
+    assert len(rows) == len(expected_payloads)
     for run_id, status, payload_json, result_json in rows:
-        payload = json.loads(payload_json)
+        assert json.loads(payload_json) == expected_payloads[run_id]
         if run_id in historical:
             assert status == run_id
-            assert payload == {
-                **originals[run_id],
-                "reportUnavailableReason": "predates_retained_reports",
-            }
-        else:
-            assert payload == {"current": current, "unrelated": unrelated,
-                               "corrupt": corrupt}[run_id]
         assert result_json == '{"evidenceCount":0,"proposalIds":[]}'
-    # Old Workers cannot add unmarked historical jobs between migration and cutover.
-    try:
-        insert_run("late-old-worker", "running")
-    except sqlite3.IntegrityError as error:
-        assert "require the updated application Worker" in str(error), str(error)
-    else:
-        raise AssertionError("The old assistant wrote a run after the reporting boundary")
-    assert connection.execute(
-        "SELECT count(*) FROM operation_jobs WHERE id = 'late-old-worker'"
-    ).fetchone() == (0,)
-    # New Workers supply a label; the migration never invents a historical marker.
-    new_payload = insert_run("after-migration", "running", requestLabel="New request")
-    assert json.loads(connection.execute(
-        "SELECT payload_json FROM operation_jobs WHERE id = 'after-migration'"
-    ).fetchone()[0]) == new_payload
+    historical_ids = {row[0] for row in connection.execute("SELECT id FROM historical_assistant_runs")}
+    assert historical_ids == {*historical, "late-old-worker"}
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     connection.close()

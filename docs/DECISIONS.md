@@ -2889,13 +2889,13 @@ unrecorded source marker.
 Reports explicitly redacted by completed participant retention are omitted;
 their removed content is never reconstructed from immutable audit records.
 The redaction marker without completed retention remains invalid report data.
-Forward migration `0061` marks deployed assistant operation summaries that
-predate retained reporting. They remain available in Operations but do not enter
-the retained-report reader. Missing fields on new reports remain errors; there
-is no runtime inference of a historical schema from missing report content.
-The migration first installs an insert guard that rejects the old assistant
-payload before inference. This closes the migration/Worker deployment window
-without silently classifying new malformed runs as historical.
+Migration `0061` identifies historical assistant summaries in a database view
+using the previous Worker's request fields and matching operation ID. This
+preserves the single-row write count that the previous Worker verifies when
+starting a request. In-flight requests can finish during a release. Their
+summaries remain available in Operations. The current Worker sets an explicit
+report version when starting a run, so a missing request label on a current
+report still fails validation.
 History entries lead with the organiser's request, event-local time and an
 operational outcome such as “Awaiting approval” or “Task created”. Expanding an
 entry shows the saved answer, source links and resulting task. Provider/model,

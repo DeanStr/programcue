@@ -9,6 +9,7 @@ import {
 import { ensureDemoData } from "~/platform/demo/seed.server";
 import {
   cancelAiOperationLease,
+  completeAiOperationLease,
   failAiOperationLease,
   reconcileInterruptedAiOperations,
   startAiOperationLease,
@@ -31,7 +32,7 @@ beforeEach(async () => {
 });
 
 describe("stored assistant report validation", () => {
-  it("keeps a migrated historical operation out of retained reports without hiding current runs", async () => {
+  it("lets a previous Worker start and finish an assistant run while retaining only current reports", async () => {
     const fixture = await runDemonstrationReadinessScenario(
       runtime,
       organiser,
@@ -39,34 +40,44 @@ describe("stored assistant report validation", () => {
     );
     expect(fixture.error).toBeNull();
     const historicalRunId = crypto.randomUUID();
-    await env.DB.prepare(
-      `INSERT INTO operation_jobs (
-         id, organisation_id, event_id, requested_by_person_id, type,
-         idempotency_key, correlation_id, status, payload_json, result_json
-       ) VALUES (?, ?, ?, ?, 'ai.assistant.run', ?, ?, 'completed', ?, ?)`,
-    )
-      .bind(
-        historicalRunId,
-        fixture.viewer.organisationId,
-        fixture.eventId,
-        fixture.viewer.personId,
-        historicalRunId,
-        historicalRunId,
-        JSON.stringify({
-          runId: historicalRunId,
-          provider: "OpenAI",
-          model: "previous-model",
-          instructionHash: "previous-instruction-hash",
-          reportUnavailableReason: "predates_retained_reports",
-        }),
-        JSON.stringify({
-          provider: "OpenAI",
-          model: "previous-model",
-          evidenceCount: 0,
-          proposalIds: [],
-        }),
+    const audit = {
+      entityType: "assistant_run",
+      entityId: historicalRunId,
+      correlationId: historicalRunId,
+      metadata: { operationId: historicalRunId },
+    };
+    const lease = await startAiOperationLease(runtime, fixture.viewer, {
+      id: historicalRunId,
+      type: "ai.assistant.run",
+      payload: {
+        runId: historicalRunId,
+        provider: "OpenAI",
+        model: "previous-model",
+        instructionHash: "previous-instruction-hash",
+      },
+      audit: { ...audit, actorKind: "person", action: "assistant.requested" },
+    });
+    await completeAiOperationLease(
+      runtime,
+      fixture.viewer,
+      lease,
+      {
+        provider: "OpenAI",
+        model: "previous-model",
+        evidenceCount: 0,
+        proposalIds: [],
+      },
+      { ...audit, actorKind: "agent", action: "assistant.completed" },
+    );
+    expect(
+      await env.DB.prepare(
+        `SELECT job.status FROM operation_jobs job
+           JOIN historical_assistant_runs historical ON historical.id = job.id
+          WHERE job.id = ?`,
       )
-      .run();
+        .bind(historicalRunId)
+        .first(),
+    ).toEqual({ status: "completed" });
     const reports = await listAssistantRunReports(runtime, fixture.viewer);
     expect(reports.map((report) => report.runId)).toEqual([
       fixture.result?.runId,

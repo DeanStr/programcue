@@ -40,8 +40,8 @@ info:
     outcome; task creation does not imply resolution of the readiness blocker.
     Edited reminder previews retain their original request association through approval and execution.
     Completed run reports require valid retained answers, evidence and measurements; malformed stored reports fail explicitly instead of displaying placeholder success. Reports deliberately redacted by completed participant retention are omitted.
-    Migration 0061 marks earlier operation summaries as predating retained reports; they remain available in Operations and are excluded from retained-report history.
-    During migration/Worker cutover, old-format assistant writes fail explicitly before inference. Failed proposal reviews reconcile streamed controls with authoritative server state.
+    Historical assistant summaries remain available in Operations and are excluded from retained-report history.
+    In-flight requests from the previous Worker can complete during deployment. Failed proposal reviews reconcile streamed controls with authoritative server state.
     Partial streaming usage does not establish complete token totals or cost.
     A task committed before interrupted assistant result recording remains
     visible in reports; approval retries reuse that task and finish recording.

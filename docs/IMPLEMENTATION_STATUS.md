@@ -1194,12 +1194,12 @@ recovering removed content from immutable audit records; an unsubstantiated
 redaction marker remains an error. Task evidence receives the validated target
 label directly from proposal preparation. Live acceptance configuration rejects
 missing or blank source provenance before a provider call.
-Forward migration `0061` marks the deployed assistant's earlier operation
-summaries as predating retained reports, preserving them in Operations without
-inventing answers or measurements. Only that explicit historical disposition
-is excluded; missing required fields in new reports still fail validation.
-An insert guard closes the migration/Worker cutover window by rejecting old
-assistant payloads before inference. Failed proposal reviews also reconcile
+Forward migration `0061` identifies earlier assistant operation summaries,
+including requests started by the previous Worker during deployment. A D1
+regression exercises starting and completing that request and reading retained
+reports afterwards. Historical summaries stay in Operations. Current reports
+carry a version and still fail validation when required fields are missing.
+Failed proposal reviews also reconcile
 streamed controls with reloaded server state while preserving the current answer.
 
 Validation passed: `npm run check:core` in 423.7 seconds (666 unit tests, 2,066
@@ -1215,7 +1215,7 @@ review reported no actionable regressions. Receipts are under
 `.artifacts/assistant-fail-fast/`, including `triage.json`, `core-complete.log`,
 `browser-complete.log` and `review-4.findings.txt`. Only this audit receipt changed
 after the reviewed and tested source. The complete release gate and live-model
-acceptance were not repeated, and migration `0061` has not been deployed.
+acceptance were not repeated for that October review.
 
 ## Assistant readiness task scope and delivery links — 20 October 2026
 

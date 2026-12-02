@@ -372,6 +372,7 @@ export async function ask(
     id: runId,
     type: "ai.assistant.run",
     payload: {
+      reportVersion: 1,
       runId,
       provider: provider.providerName,
       model: provider.model,
