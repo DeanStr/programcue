@@ -1,5 +1,9 @@
 # Product and engineering decisions
 
+## 2 December 2026 — Pre-release fixes
+
+During pre-release, integrate fixes into `main` and ship them with the next planned deployment. The temporary `privacy-containment` branch has been retired. The `production-2026-12-02` tag identifies its deployed revision.
+
 ## 2 December 2026 — Profile access and campaign recovery
 
 People exports, person search and duplicate warnings require an accepted, unrevoked membership or an independent participant relationship. An unclaimed co-speaker invitation and a roster entry derived solely from membership or historical backfill confer no additional access. Duplicate warnings for a manually entered or imported roster contact use the name the organisation recorded.
