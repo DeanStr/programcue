@@ -580,7 +580,169 @@ describe("Communications D1 vertical slice", () => {
   });
 
   describe("provider delivery workflows", () => {
-    it("fails durably and retries when an owned delivery becomes unclaimable", async () => {
+    it.each(["between recipients", "after provider acceptance"] as const)(
+      "automatically resumes a campaign after a database interruption %s",
+      async (interruption) => {
+        const { testEnv, sent } = await communicationEnvironment();
+        const service = new CommunicationService(testEnv);
+        const template = await service.saveTemplate(viewer, {
+          name: "Retry check",
+          category: "ad_hoc",
+          subject: "Update",
+          content: {
+            body: "A conference update.",
+            physicalAddress: "1 Example St",
+          },
+        });
+        await service.publishTemplate(viewer, template.versionId);
+        const campaign = await confirmPreviewed(service, {
+          templateVersionId: template.versionId,
+          audienceType: "manual",
+          kind: "optional",
+          manualRecipients:
+            "One <one@example.com>, Two <two@example.com>, Three <three@example.com>",
+          idempotencyKey: crypto.randomUUID(),
+        });
+        const requests: string[] = [];
+        const accepted = new Map<string, string>();
+        const provider = new ResendEmailProvider(
+          "test-only",
+          async (_input, init) => {
+            const key = new Headers(init?.headers).get("idempotency-key")!;
+            const content = String(init?.body);
+            if (accepted.has(key)) expect(content).toBe(accepted.get(key));
+            accepted.set(key, content);
+            requests.push(key);
+            return Response.json({ id: `provider-${key}` });
+          },
+        );
+        let committedFirstSend = false;
+        let interrupted = false;
+        const db = new Proxy(testEnv.DB, {
+          get(target, property) {
+            if (property === "batch")
+              return async (batch: D1PreparedStatement[]) => {
+                const shouldInterrupt =
+                  interruption === "between recipients"
+                    ? committedFirstSend
+                    : requests.length === 2;
+                if (shouldInterrupt && !interrupted) {
+                  interrupted = true;
+                  throw new Error("Temporary database interruption");
+                }
+                const result = await target.batch(batch);
+                committedFirstSend ||= requests.length === 1;
+                return result;
+              };
+            const value = Reflect.get(target, property, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+        const message = sent[0];
+        await expect(
+          processCommunicationSend(
+            message,
+            { ...testEnv, DB: db },
+            { email: provider },
+          ),
+        ).rejects.toThrow("Temporary database interruption");
+        const counts =
+          await testEnv.DB.prepare(`SELECT status, COUNT(*) AS n FROM communication_deliveries
+          WHERE communication_id = ? GROUP BY status ORDER BY status`)
+            .bind(campaign.communicationId)
+            .all();
+        expect(counts.results).toEqual(
+          interruption === "between recipients"
+            ? [
+                { status: "queued", n: 2 },
+                { status: "sent", n: 1 },
+              ]
+            : [
+                { status: "queued", n: 1 },
+                { status: "sending", n: 1 },
+                { status: "sent", n: 1 },
+              ],
+        );
+        await processCommunicationSend(message, testEnv, { email: provider });
+        await processCommunicationSend(message, testEnv, { email: provider });
+        expect(accepted.size).toBe(3);
+        expect(requests).toHaveLength(
+          interruption === "between recipients" ? 3 : 4,
+        );
+        expect(
+          await testEnv.DB.prepare(
+            "SELECT status, progress_completed AS completed, progress_failed AS failed FROM operation_jobs WHERE id = ?",
+          )
+            .bind(campaign.operationId)
+            .first(),
+        ).toEqual({ status: "completed", completed: 3, failed: 0 });
+      },
+    );
+
+    it.each(["network disconnect", "missing receipt"])(
+      "recovers an uncertain Resend outcome with the original request following a %s",
+      async (failure) => {
+        const { testEnv, sent } = await communicationEnvironment();
+        const service = new CommunicationService(testEnv);
+        const template = await service.saveTemplate(viewer, {
+          name: "Receipt recovery",
+          category: "ad_hoc",
+          subject: "Reminder",
+          content: {
+            body: "Programme update",
+            physicalAddress: "1 Example St",
+          },
+        });
+        await service.publishTemplate(viewer, template.versionId);
+        const campaign = await confirmPreviewed(service, {
+          templateVersionId: template.versionId,
+          audienceType: "manual",
+          kind: "optional",
+          manualRecipients: "one@example.com",
+          idempotencyKey: crypto.randomUUID(),
+        });
+        const requests: { key: string | null; body: string }[] = [];
+        const provider = new ResendEmailProvider(
+          "test-only",
+          async (_input, init) => {
+            requests.push({
+              key: new Headers(init?.headers).get("idempotency-key"),
+              body: String(init?.body),
+            });
+            if (requests.length === 1) {
+              if (failure === "network disconnect")
+                throw new TypeError("Connection lost");
+              return Response.json({});
+            }
+            return Response.json({
+              id: `original-${campaign.communicationId}`,
+            });
+          },
+        );
+        const message = sent[0];
+        await processCommunicationSend(message, testEnv, { email: provider });
+        await testEnv.DB.prepare(
+          "UPDATE communication_deliveries SET next_attempt_at = unixepoch() - 1 WHERE communication_id = ? AND next_attempt_at IS NOT NULL",
+        )
+          .bind(campaign.communicationId)
+          .run();
+        await processCommunicationSend(sent.at(-1), testEnv, {
+          email: provider,
+        });
+        expect(requests).toHaveLength(2);
+        expect(requests[0]?.key).toBeTruthy();
+        expect(requests[1]).toEqual(requests[0]);
+        expect(
+          await testEnv.DB.prepare(
+            "SELECT status FROM operation_jobs WHERE id = ?",
+          )
+            .bind(campaign.operationId)
+            .first("status"),
+        ).toBe("completed");
+      },
+    );
+
+    it("releases the claim for retry without changing a cancelled recipient", async () => {
       const { testEnv, sent } = await communicationEnvironment();
       const service = new CommunicationService(testEnv);
       const saved = await service.saveTemplate(viewer, {
@@ -657,9 +819,9 @@ describe("Communications D1 vertical slice", () => {
           .bind(confirmed.operationId)
           .first(),
       ).toEqual({
-        operationStatus: "failed",
+        operationStatus: "retrying",
         hasClaim: 0,
-        communicationStatus: "failed",
+        communicationStatus: "sending",
         deliveryStatus: "cancelled",
       });
     });

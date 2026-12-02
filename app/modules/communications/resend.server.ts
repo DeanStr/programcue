@@ -140,6 +140,7 @@ export class ResendEmailProvider implements EmailProvider {
         response.status,
         "INVALID_PROVIDER_RESPONSE",
         "Resend accepted the request without returning a message id.",
+        true,
       );
     }
     return { provider: this.name, messageId: parsed.data.id };

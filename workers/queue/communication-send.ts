@@ -36,7 +36,9 @@ const communicationQueueMessageSchema = z.object({
 
 export const COMMUNICATION_SEND_BATCH_SIZE = 10;
 
-class UnresolvedTemplateContentError extends Error {
+class InvalidCommunicationError extends Error {}
+
+class UnresolvedTemplateContentError extends InvalidCommunicationError {
   constructor(message: string) {
     super(message);
     this.name = "UnresolvedTemplateContentError";
@@ -416,14 +418,16 @@ export async function processCommunicationSend(
       )
       .first<ClaimedCommunication>();
     if (!claimedCommunication)
-      throw new Error("A verified sender profile is unavailable.");
+      throw new InvalidCommunicationError(
+        "A verified sender profile is unavailable.",
+      );
     if (
       snapshot.sender &&
       (snapshot.sender.id !== claimedCommunication.senderProfileId ||
         (snapshot.sender.provider !== undefined &&
           snapshot.sender.provider !== claimedCommunication.senderProvider))
     ) {
-      throw new Error(
+      throw new InvalidCommunicationError(
         "The pinned sender does not match the currently verified sender authority.",
       );
     }
@@ -806,13 +810,42 @@ export async function processCommunicationSend(
   } catch (error) {
     let failureRecorded = false;
     try {
-      failureRecorded = await finishOwnedCommunicationFailure(
-        env,
-        message,
-        operation.payloadJson,
-        claimToken,
-        error,
-      );
+      if (error instanceof InvalidCommunicationError) {
+        failureRecorded = await finishOwnedCommunicationFailure(
+          env,
+          message,
+          operation.payloadJson,
+          claimToken,
+          error,
+        );
+      } else {
+        // Queue redelivery resumes queued and in-flight deliveries under their
+        // existing provider keys. Only the current owner can release this lease.
+        await env.DB.prepare(
+          `UPDATE operation_jobs
+              SET status = 'retrying', claim_token = NULL, claim_expires_at = NULL,
+                  last_error = ?, updated_at = unixepoch(),
+                  progress_completed = (SELECT COUNT(*) FROM communication_deliveries
+                    WHERE communication_id = ? AND event_id = ? AND status IN
+                      ('sent','delivered','opened','clicked','failed','bounced','suppressed')),
+                  progress_failed = (SELECT COUNT(*) FROM communication_deliveries
+                    WHERE communication_id = ? AND event_id = ? AND status IN ('failed','bounced','suppressed'))
+            WHERE id = ? AND organisation_id = ? AND event_id = ?
+              AND status = 'running' AND claim_token = ?`,
+        )
+          .bind(
+            errorDetails(error).message,
+            message.communicationId,
+            message.eventId,
+            message.communicationId,
+            message.eventId,
+            message.operationId,
+            message.organisationId,
+            message.eventId,
+            claimToken,
+          )
+          .run();
+      }
     } catch (failureError) {
       console.error(
         JSON.stringify({

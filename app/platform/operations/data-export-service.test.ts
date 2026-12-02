@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { PersonDuplicateService } from "~/modules/people/person-duplicate-service.server";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { ensureDemoData } from "~/platform/demo/seed.server";
 import {
@@ -70,6 +71,75 @@ describe("event CSV exports", () => {
         .bind(exported.operationId)
         .first(),
     ).toEqual({ action: "data.exported" });
+  });
+
+  it("uses active membership or independent participation for profile exports and lookups", async () => {
+    const runtime = env as unknown as CloudflareEnvironment;
+    const personId = crypto.randomUUID();
+    const email = `${personId}@example.com`;
+    const membership = crypto.randomUUID();
+    const submission = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE events SET duplicate_person_warnings = 1 WHERE id = ?",
+      ).bind(viewer.eventId),
+      env.DB.prepare(
+        "INSERT INTO people (id, email, display_name) VALUES (?, ?, 'Synthetic Participant')",
+      ).bind(personId, email),
+      env.DB.prepare(`INSERT INTO memberships (id, organisation_id, event_id, person_id, role, invited_at)
+        VALUES (?, ?, ?, ?, 'speaker', unixepoch())`).bind(
+        membership,
+        viewer.organisationId,
+        viewer.eventId,
+        personId,
+      ),
+    ]);
+    const exports = new DataExportService(runtime);
+    const lookup = new PersonDuplicateService(runtime);
+    async function checkVisibility(expected: boolean) {
+      const [people, search, duplicates] = await Promise.all([
+        exports.export(viewer, "people", crypto.randomUUID()),
+        lookup.searchOrganisationPeople(viewer, email),
+        lookup.findLikelyDuplicates(viewer, [
+          { name: "Different synthetic name", email },
+        ]),
+      ]);
+      expect(people.csv.includes(personId)).toBe(expected);
+      expect(search.some((entry) => entry.personId === personId)).toBe(
+        expected,
+      );
+      expect(
+        duplicates.matches.some((entry) => entry.personId === personId),
+      ).toBe(expected);
+    }
+    await checkVisibility(false);
+    await env.DB.prepare(
+      "UPDATE memberships SET accepted_at = unixepoch() WHERE id = ?",
+    )
+      .bind(membership)
+      .run();
+    await checkVisibility(true);
+    await env.DB.prepare(
+      "UPDATE memberships SET revoked_at = unixepoch() WHERE id = ?",
+    )
+      .bind(membership)
+      .run();
+    await checkVisibility(false);
+    await env.DB.prepare(`INSERT INTO submissions (id, event_id, public_reference, title, status)
+      VALUES (?, ?, ?, 'Participant application', 'draft')`)
+      .bind(submission, viewer.eventId, submission)
+      .run();
+    await env.DB.prepare(`INSERT INTO submission_speakers (id, event_id, submission_id, person_id, email, display_name, position, invitation_status, is_primary)
+      VALUES (?, ?, ?, ?, ?, 'Synthetic Participant', 0, 'pending', 0)`)
+      .bind(crypto.randomUUID(), viewer.eventId, submission, personId, email)
+      .run();
+    await checkVisibility(false);
+    await env.DB.prepare(
+      "UPDATE submission_speakers SET invitation_status = 'claimed' WHERE submission_id = ? AND person_id = ?",
+    )
+      .bind(submission, personId)
+      .run();
+    await checkVisibility(true);
   });
 
   it("includes active organisation-scoped owners in every authorised event people export", async () => {

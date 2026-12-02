@@ -412,18 +412,18 @@ export class DataExportService {
            SELECT 1 FROM memberships m
             WHERE m.person_id = p.id
               AND m.organisation_id = e.organisation_id
+              AND m.accepted_at IS NOT NULL AND m.revoked_at IS NULL
               AND (
                 m.event_id = e.id
                 OR (
                   m.event_id IS NULL
                   AND m.role IN ('owner', 'administrator')
-                  AND m.accepted_at IS NOT NULL
-                  AND m.revoked_at IS NULL
                 )
               )
          ) OR EXISTS (
            SELECT 1 FROM submission_speakers ss
             WHERE ss.person_id = p.id AND ss.event_id = e.id
+              AND ss.invitation_status = 'claimed'
          ) OR EXISTS (
            SELECT 1 FROM session_speakers ss
             WHERE ss.person_id = p.id AND ss.event_id = e.id
