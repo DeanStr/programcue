@@ -95,6 +95,11 @@ describe("unsupported Queue messages", () => {
     });
 
     const exhausted = await createOperation();
+    await env.DB.prepare(
+      "UPDATE operation_jobs SET progress_total = 3, progress_completed = 1 WHERE id = ?",
+    )
+      .bind(exhausted.operationId)
+      .run();
     const exhaustedRetry = vi.fn();
     await handleProgramCueQueueMessage(
       {
@@ -118,7 +123,7 @@ describe("unsupported Queue messages", () => {
         .first(),
     ).resolves.toEqual({
       status: "failed",
-      progressFailed: 1,
+      progressFailed: 2,
       completed: 1,
     });
   });

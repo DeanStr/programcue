@@ -130,7 +130,8 @@ async function finishUnclaimedQueueFailure(
     env.DB.prepare(
       `UPDATE operation_jobs
       SET status = 'failed', progress_completed = progress_total,
-          progress_failed = progress_total, attempt_count = attempt_count + 1,
+          progress_failed = progress_failed + progress_total - progress_completed,
+          attempt_count = attempt_count + 1,
           last_error = ?, completed_at = unixepoch(), claim_token = NULL,
           claim_expires_at = NULL, updated_at = unixepoch()
       WHERE id = ? AND event_id = ? AND organisation_id = ? AND type = ?
@@ -147,7 +148,7 @@ async function finishUnclaimedQueueFailure(
       `UPDATE communication_deliveries
       SET status = 'failed', failure_code = ?, failure_message = ?, next_attempt_at = NULL,
           updated_at = unixepoch()
-      WHERE event_id = ? AND status IN ('queued','sending','failed')
+      WHERE event_id = ? AND status IN ('queued','sending')
         AND EXISTS (
           SELECT 1 FROM communications c
           JOIN operation_jobs failed_operation ON failed_operation.id = c.operation_id
@@ -189,7 +190,7 @@ async function finishUnclaimedQueueFailure(
       `UPDATE operation_items
       SET status = 'failed', error_code = ?, error_message = ?, completed_at = unixepoch(),
           updated_at = unixepoch()
-      WHERE operation_id = ? AND status IN ('pending','running','failed')
+      WHERE operation_id = ? AND status IN ('pending','running')
         AND EXISTS (
           SELECT 1 FROM operation_jobs failed_operation
            WHERE failed_operation.id = operation_items.operation_id
