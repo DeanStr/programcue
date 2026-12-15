@@ -18,6 +18,7 @@ describe("application action notices", () => {
       {
         slug: "speaker-form",
         kind: "submitted",
+        revision: 6,
         submissionId: "submission-1",
         webhookWarning: false,
       },
@@ -28,6 +29,7 @@ describe("application action notices", () => {
       verifyApplicationNotice(env, token, "speaker-form", 1_100),
     ).resolves.toMatchObject({
       kind: "submitted",
+      revision: 6,
       submissionId: "submission-1",
       realtimeWarning: false,
     });
@@ -40,6 +42,17 @@ describe("application action notices", () => {
     await expect(
       verifyApplicationNotice(env, token, "speaker-form", 1_300),
     ).resolves.toBeNull();
+  });
+
+  it("requires the committed revision on a save receipt", async () => {
+    await expect(
+      createApplicationNotice(env, {
+        slug: "speaker-form",
+        kind: "saved",
+        submissionId: "submission-1",
+        webhookWarning: false,
+      }),
+    ).rejects.toThrow(/committed revision/);
   });
 
   it("fails configuration before a mutation can rely on an unsigned notice", () => {

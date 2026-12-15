@@ -9,6 +9,7 @@ import {
 import { Button, ButtonAnchor, ButtonLink } from "~/components/ui/button";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { StatusNotice } from "~/components/ui/status-notice";
+import { requireValue } from "~/lib/required-value";
 import type { Route } from "./+types/application-form";
 import type { ActionResult, loader } from "./application-form.server";
 import {
@@ -817,13 +818,7 @@ export function AuthenticatedApplicationWorkspace({
           {selected ? (
             <DraftEditor
               key={selected.id}
-              draft={
-                actionData?.committed &&
-                actionData.submissionId === selected.id &&
-                actionData.revision !== undefined
-                  ? { ...selected, revision: actionData.revision }
-                  : selected
-              }
+              draft={selected}
               schema={selectedForm.version.schema}
               applicant={applicant}
               speakerFieldAccess={loaderData.draftSpeakerFieldAccess}
@@ -839,12 +834,15 @@ export function AuthenticatedApplicationWorkspace({
               }
               recoveryEventId={form.eventId}
               revisionIntentId={loaderData.intentId}
-              serverSaved={
-                loaderData.recoverySavedDraftId === selected.id ||
-                (Boolean(actionData?.committed) &&
-                  actionData?.submissionId === selected.id)
+              committedRevision={
+                actionData?.committed && actionData.submissionId === selected.id
+                  ? requireValue(
+                      actionData.revision,
+                      "The committed application revision is missing.",
+                    )
+                  : loaderData.committedRevision
               }
-              conflict={Boolean(actionData?.conflict)}
+              conflict={actionData?.conflict?.submissionId === selected.id}
               maxSpeakers={selectedForm.maxSpeakers}
               errors={actionData?.errors}
               canSubmit={loaderData.selectedCanSubmit}

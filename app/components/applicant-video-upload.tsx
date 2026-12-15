@@ -488,7 +488,9 @@ export function ApplicantVideoUpload({
         {transferActive ? (
           <Button
             type="button"
-            disabled={cancellationInFlight}
+            disabled={
+              cancellationInFlight || (disabled && state.status === "paused")
+            }
             onClick={pauseResume}
           >
             {state.status === "paused" ? "Resume upload" : "Pause upload"}
@@ -509,7 +511,7 @@ export function ApplicantVideoUpload({
         uploadSession.current ? (
           <Button
             type="button"
-            disabled={cancellationInFlight}
+            disabled={disabled || cancellationInFlight}
             onClick={resumeFailedTransfer}
           >
             Resume upload

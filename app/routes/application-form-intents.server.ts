@@ -46,7 +46,7 @@ export type ActionResult = {
   discardedDraftId?: string;
   revision?: number;
   errors?: Record<string, string[]>;
-  conflict?: boolean;
+  conflict?: { intent: string; submissionId: string | null };
 };
 
 export function slugFrom(params: Route.LoaderArgs["params"]) {
@@ -383,6 +383,7 @@ export async function translateApplicationActionError(input: {
     const query = await applicationNoticeQuery(env, {
       slug,
       kind: "submission_blocked",
+      revision: error.draftRevision,
       submissionId: error.submissionId,
       webhookWarning: false,
     });
@@ -394,15 +395,35 @@ export async function translateApplicationActionError(input: {
     error instanceof PublicFormUnavailableError ||
     draftDiscardLocked
   ) {
+    const submissionId = formData.get("submissionId");
+    const conflict =
+      error instanceof SubmissionRevisionConflictError
+        ? {
+            intent,
+            submissionId:
+              [
+                "save_draft",
+                "submit",
+                "revise_submission",
+                "withdraw",
+                "discard_draft",
+              ].includes(intent) && typeof submissionId === "string"
+                ? submissionId
+                : null,
+          }
+        : undefined;
     return data<ActionResult>(
       {
         ok: false,
-        message: draftDiscardLocked
-          ? "This application draft is being permanently discarded. Retry the discard to finish private-file erasure."
-          : error instanceof Error
-            ? error.message
-            : "The application could not be changed.",
-        conflict: error instanceof SubmissionRevisionConflictError,
+        message:
+          conflict?.intent === "update_profile"
+            ? "Your speaker profile changed after the page loaded. Refresh before updating your profile again."
+            : draftDiscardLocked
+              ? "This application draft is being permanently discarded. Retry the discard to finish private-file erasure."
+              : error instanceof Error
+                ? error.message
+                : "The application could not be changed.",
+        conflict,
       },
       { status: 409 },
     );
@@ -513,7 +534,15 @@ export async function handlePublicApplicationIntent({
     if (form.accessMode === "account_required") {
       const applicantCookie = await service.applicants.signOut(request, form);
       const result = await signOutSession(env, request);
-      if (!result.ok) return result;
+      if (!result.ok)
+        return data<ActionResult>(
+          {
+            ok: false,
+            message:
+              "Sign-out could not be confirmed. Your session may still be active.",
+          },
+          { status: result.status },
+        );
       const returnTo = claimedSignOutContext
         ? `/apply/${encodeURIComponent(slug)}?${new URLSearchParams({ claimedSpeaker: requireValue(claimedSpeakerId, "Required claimedSpeakerId is unavailable.") })}`
         : requestedApplicationPath;
@@ -715,10 +744,11 @@ export async function handleAuthenticatedApplicationIntent({
   }
   const payload = parsePayload(formData);
   if (intent === "save_draft") {
-    await service.saveDraft(slug, applicant, payload);
+    const revision = await service.saveDraft(slug, applicant, payload);
     const query = await applicationNoticeQuery(env, {
       slug,
       kind: "saved",
+      revision,
       submissionId: String(payload.submissionId),
       webhookWarning: false,
     });
@@ -780,6 +810,7 @@ export async function handleAuthenticatedApplicationIntent({
     const query = await applicationNoticeQuery(env, {
       slug,
       kind: "revised",
+      revision: result.revision,
       submissionId: result.submissionId,
       webhookWarning: false,
     });
@@ -853,6 +884,7 @@ export async function handleAuthenticatedApplicationIntent({
           ok: false,
           committed: true,
           submissionId: result.submissionId,
+          revision: result.revision,
           message: `Application submitted successfully. ${warnings.join(" ")}`,
         },
         { status: 207 },
@@ -861,6 +893,7 @@ export async function handleAuthenticatedApplicationIntent({
     const query = await applicationNoticeQuery(env, {
       slug,
       kind: "submitted",
+      revision: result.revision,
       submissionId: result.submissionId,
       webhookWarning: false,
     });

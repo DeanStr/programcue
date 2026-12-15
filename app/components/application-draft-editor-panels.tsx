@@ -6,7 +6,10 @@ import {
   type ApplicantVideoUploadRecord,
   applicantVideoFieldSources,
 } from "~/components/applicant-video-upload";
-import { DraftRecoveryStatus } from "~/components/draft-recovery-feedback";
+import {
+  DraftRecoveryStatus,
+  LoadServerVersionButton,
+} from "~/components/draft-recovery-feedback";
 import { SessionizeProfileImport } from "~/components/sessionize-profile-import";
 import { Button, ButtonLink, IconButton } from "~/components/ui/button";
 import { CharacterCount } from "~/components/ui/character-count";
@@ -134,6 +137,7 @@ type ApplicationAnswersProps = {
   setAnswers: Dispatch<SetStateAction<DraftAnswers>>;
   setDirty(value: boolean): void;
   readOnly: boolean;
+  uploadDisabled: boolean;
   revisionMode: boolean;
   uploads: DraftUploads;
   setUploads: Dispatch<SetStateAction<DraftUploads>>;
@@ -154,6 +158,7 @@ export function ApplicationAnswers({
   setAnswers,
   setDirty,
   readOnly,
+  uploadDisabled,
   revisionMode,
   uploads,
   setUploads,
@@ -272,7 +277,7 @@ export function ApplicationAnswers({
                       current={videoSources.current}
                       attachedReference={videoSources.attachedReference}
                       siteKey={uploadTurnstileSiteKey}
-                      disabled={readOnly}
+                      disabled={uploadDisabled}
                       maximumBytes={maximumVideoBytes}
                       onReferenceChange={(reference) => {
                         setUploads((current) => ({
@@ -660,6 +665,31 @@ type ApplicationLifecycleProps = {
   onSaveDraft?(): void;
 };
 
+export function ExportApplicationEdits({
+  draft,
+  recoveryPayload,
+}: Pick<ApplicationLifecycleProps, "draft" | "recoveryPayload">) {
+  return (
+    <Button
+      size="small"
+      type="button"
+      onClick={() => {
+        const blob = new Blob([JSON.stringify(recoveryPayload, null, 2)], {
+          type: "application/json",
+        });
+        const href = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = href;
+        link.download = `${draft.id}-application-recovery.json`;
+        link.click();
+        URL.revokeObjectURL(href);
+      }}
+    >
+      Export local edits
+    </Button>
+  );
+}
+
 export function ApplicationLifecycleActions({
   readOnly,
   revisionMode,
@@ -681,8 +711,33 @@ export function ApplicationLifecycleActions({
   onSaveDraft,
 }: ApplicationLifecycleProps) {
   const discardConfirmationRef = useRef<HTMLInputElement>(null);
+  const actionsBlocked =
+    conflict || navigation.state !== "idle" || !!recovery.pendingChoice;
   return (
     <>
+      {conflict ? (
+        <div className="validation-item error" role="alert">
+          <strong>Draft conflict</strong>
+          <span>
+            {readOnly
+              ? "The locked application shows the server’s answers. Your local edits are separate and available to export."
+              : "Export your local edits or load the newer server revision to resolve this conflict."}
+          </span>
+          <span className="row-actions right">
+            <ExportApplicationEdits
+              draft={draft}
+              recoveryPayload={recoveryPayload}
+            />
+            <LoadServerVersionButton
+              recovery={recovery}
+              title="Load the latest server application?"
+              description="The unsaved editor contents and the browser recovery copy are discarded, then this page reloads the newer server revision. Export your local edits first if you still need them."
+              confirmLabel="Discard and reload"
+              records={[draft.title]}
+            />
+          </span>
+        </div>
+      ) : null}
       {!readOnly ? (
         <>
           {persistenceOnly ? null : (
@@ -721,7 +776,7 @@ export function ApplicationLifecycleActions({
                 name="_intent"
                 value="save_draft"
                 formNoValidate={saveDraftButtonType === "submit"}
-                disabled={navigation.state !== "idle" || transferBlocked}
+                disabled={actionsBlocked || transferBlocked}
                 onClick={
                   saveDraftButtonType === "button" ? onSaveDraft : undefined
                 }
@@ -738,7 +793,7 @@ export function ApplicationLifecycleActions({
                 name="_intent"
                 value={revisionMode ? "revise_submission" : "submit"}
                 disabled={
-                  navigation.state !== "idle" ||
+                  actionsBlocked ||
                   transferBlocked ||
                   (!revisionMode && !canSubmit)
                 }
@@ -753,57 +808,6 @@ export function ApplicationLifecycleActions({
               </Button>
             )}
           </div>
-          {conflict ? (
-            <div className="validation-item error" role="alert">
-              <strong>Draft conflict</strong>
-              <span>
-                The browser recovery copy is intact. Export it or explicitly
-                load the newer server revision; nothing was overwritten.
-              </span>
-              <span className="row-actions right">
-                <Button
-                  size="small"
-                  type="button"
-                  onClick={() => {
-                    const blob = new Blob(
-                      [JSON.stringify(recoveryPayload, null, 2)],
-                      { type: "application/json" },
-                    );
-                    const href = URL.createObjectURL(blob);
-                    const link = document.createElement("a");
-                    link.href = href;
-                    link.download = `${draft.id}-application-recovery.json`;
-                    link.click();
-                    URL.revokeObjectURL(href);
-                  }}
-                >
-                  Export local edits
-                </Button>
-                <Button
-                  size="small"
-                  type="button"
-                  onClick={() =>
-                    confirm(
-                      {
-                        title: "Load the latest server application?",
-                        description:
-                          "The unsaved editor contents and the browser recovery copy are discarded, then this page reloads the newer server revision. Export your local edits first if you still need them.",
-                        records: [draft.title],
-                        confirmLabel: "Discard and reload",
-                      },
-                      () => {
-                        void recovery
-                          .clear()
-                          .then(() => window.location.reload());
-                      },
-                    )
-                  }
-                >
-                  Load server version
-                </Button>
-              </span>
-            </div>
-          ) : null}
           {revisionMode && !persistenceOnly ? (
             <details className="card pad pc-disclosure">
               <summary>
@@ -829,7 +833,7 @@ export function ApplicationLifecycleActions({
                 name="_intent"
                 value="withdraw"
                 formNoValidate
-                disabled={navigation.state !== "idle"}
+                disabled={actionsBlocked}
               >
                 {navigation.formData?.get("_intent") === "withdraw"
                   ? "Withdrawing…"
@@ -859,7 +863,7 @@ export function ApplicationLifecycleActions({
                 name="_intent"
                 value="discard_draft"
                 formNoValidate
-                disabled={navigation.state !== "idle" || transferBlocked}
+                disabled={actionsBlocked || transferBlocked}
                 onClick={(event) => {
                   event.preventDefault();
                   const button = event.currentTarget;
@@ -957,7 +961,7 @@ export function ApplicationLifecycleActions({
                 name="_intent"
                 value="withdraw"
                 formNoValidate
-                disabled={navigation.state !== "idle"}
+                disabled={actionsBlocked}
               >
                 {navigation.formData?.get("_intent") === "withdraw"
                   ? "Withdrawing…"

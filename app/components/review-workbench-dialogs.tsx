@@ -1,8 +1,12 @@
+import { useEffect, useRef, useState } from "react";
 import { Dialog } from "~/components/dialog";
-import { DraftRecoveryFeedback } from "~/components/draft-recovery-feedback";
+import {
+  DraftRecoveryFeedback,
+  LoadServerVersionButton,
+} from "~/components/draft-recovery-feedback";
+import type { ReviewRecoveryPayload } from "~/components/review-workbench-contract";
 import { useReviewWorkbenchModel } from "~/components/review-workbench-model";
 import { Button } from "~/components/ui/button";
-import { useConfirm } from "~/components/ui/confirm-dialog";
 
 export function ReviewWorkbenchHeader() {
   const {
@@ -12,6 +16,7 @@ export function ReviewWorkbenchHeader() {
     committedWarning,
     saveFailed,
     recovery,
+    closedElsewhere,
     workspace,
   } = useReviewWorkbenchModel();
   const hasSavedDraft = Boolean(workspace.review);
@@ -22,25 +27,27 @@ export function ReviewWorkbenchHeader() {
       </div>
       <div className="page-actions">
         <span className="review-head-status">
-          {recovery.state === "checking"
-            ? "Checking recovery"
-            : recovery.state === "restore_available"
-              ? "Restore available"
-              : recovery.state === "conflict"
-                ? "Draft conflict"
-                : readOnly
-                  ? "Submitted"
-                  : fetcher.state !== "idle"
-                    ? "Saving"
-                    : committedWarning
-                      ? "Saved · live update delayed"
-                      : saveFailed
-                        ? "Save failed"
-                        : dirty
-                          ? "Unsaved"
-                          : hasSavedDraft
-                            ? "Saved"
-                            : "No draft yet"}
+          {closedElsewhere
+            ? "Review closed"
+            : recovery.state === "checking"
+              ? "Checking recovery"
+              : recovery.state === "restore_available"
+                ? "Restore available"
+                : recovery.state === "conflict"
+                  ? "Draft conflict"
+                  : readOnly
+                    ? "Submitted"
+                    : fetcher.state !== "idle"
+                      ? "Saving"
+                      : committedWarning
+                        ? "Saved · live update delayed"
+                        : saveFailed
+                          ? "Save failed"
+                          : dirty
+                            ? "Unsaved"
+                            : hasSavedDraft
+                              ? "Saved"
+                              : "No draft yet"}
         </span>
       </div>
     </div>
@@ -48,24 +55,133 @@ export function ReviewWorkbenchHeader() {
 }
 
 export function ReviewDraftRecoveryNotice() {
-  const { recovery } = useReviewWorkbenchModel();
-  return <DraftRecoveryFeedback recovery={recovery} />;
+  const {
+    recovery,
+    retryReviewCleanup,
+    editingLocked,
+    closedElsewhere,
+    dirty,
+    assignmentKey,
+    recoveryPayload,
+    retainedEdits,
+  } = useReviewWorkbenchModel();
+  const [retrying, setRetrying] = useState(false);
+  return (
+    <>
+      {closedElsewhere ? (
+        <div className="validation-item warn mb" role="alert">
+          <strong>Review closed in another tab</strong>
+          <span>
+            This assignment no longer accepts edits. Unsaved notes in this tab
+            will not be saved.
+          </span>
+          {dirty ? (
+            <ExportReviewEdits
+              assignmentId={assignmentKey}
+              payload={recoveryPayload}
+            />
+          ) : null}
+          <a href="/review/workbench">Open the current review queue</a>
+        </div>
+      ) : null}
+      {retainedEdits.map((edit) => (
+        <div
+          className="validation-item warn mb"
+          role="alert"
+          key={edit.editorKey}
+        >
+          <strong>Unsaved review edits for {edit.title}</strong>
+          <span>
+            These edits are available only in this tab. Export them before
+            leaving this page or switching assignments.
+          </span>
+          <ExportReviewEdits
+            assignmentId={edit.assignmentId}
+            payload={edit.payload}
+          />
+        </div>
+      ))}
+      {retryReviewCleanup ? (
+        <div className="validation-item error mb" role="alert">
+          <span>
+            A private draft for a closed assignment could not be removed from
+            this browser.
+          </span>
+          <Button
+            type="button"
+            size="small"
+            pending={retrying}
+            pendingLabel="Removing…"
+            onClick={async () => {
+              setRetrying(true);
+              try {
+                await retryReviewCleanup();
+              } finally {
+                setRetrying(false);
+              }
+            }}
+          >
+            Retry review cleanup
+          </Button>
+        </div>
+      ) : null}
+      {recovery.choiceFailed && !recovery.pendingChoice && !editingLocked ? (
+        <p role="status" className="validation-item warn mb">
+          Review autosave is paused. Resolve the recovery copy or choose Save
+          draft to keep the current review before switching assignments.
+        </p>
+      ) : null}
+      <DraftRecoveryFeedback recovery={recovery} disabled={editingLocked} />
+    </>
+  );
 }
 
-export function ReviewActionNotice() {
-  const { fetcher, committedWarning } = useReviewWorkbenchModel();
-  return fetcher.data &&
+export function ReviewActionNotice({
+  inReturnDialog = false,
+}: {
+  inReturnDialog?: boolean;
+}) {
+  const { fetcher, completionNotice, saveFailed, closedElsewhere } =
+    useReviewWorkbenchModel();
+  // A fetcher retains its last response when a dialog opens. Only focus
+  // a rejection of the current attempt, with the entered reason still here.
+  const [initialResult] = useState(fetcher.data);
+  const error = useRef<HTMLDivElement>(null);
+  const rejected =
+    inReturnDialog &&
+    fetcher.state === "idle" &&
+    saveFailed &&
+    fetcher.data !== initialResult;
+  useEffect(() => {
+    if (rejected) error.current?.focus();
+  }, [rejected]);
+  if (inReturnDialog && !rejected) return null;
+  if (
+    closedElsewhere &&
+    fetcher.data &&
+    "conflict" in fetcher.data &&
+    fetcher.data.conflict
+  )
+    return null;
+  const result = fetcher.data ?? completionNotice;
+  const committedWarning = result?.committed === true;
+  return result &&
     !committedWarning &&
-    ("error" in fetcher.data || ("ok" in fetcher.data && !fetcher.data.ok)) ? (
-    <div className="validation-item error mb" role="alert">
-      {"error" in fetcher.data ? fetcher.data.error : fetcher.data.message}
+    ("error" in result || ("ok" in result && !result.ok)) ? (
+    <div
+      className="validation-item error mb"
+      role="alert"
+      ref={error}
+      tabIndex={inReturnDialog ? -1 : undefined}
+    >
+      {"error" in result ? result.error : result.message}
     </div>
-  ) : fetcher.data && "message" in fetcher.data && fetcher.data.message ? (
+  ) : result && "message" in result && result.message ? (
     <div
       className={`validation-item ${committedWarning ? "warn" : "ok"} mb`}
       role="status"
     >
-      {fetcher.data.message}
+      {result.message}
     </div>
   ) : null;
 }
@@ -135,7 +251,7 @@ export function ReviewShortcutSheet() {
 export function ReviewSubmitDialog() {
   const {
     workspace,
-    fetcher,
+    actionsLocked,
     submitMode,
     setSubmitMode,
     readOnly,
@@ -165,6 +281,11 @@ export function ReviewSubmitDialog() {
           </span>
         </div>
         <p>
+          Submitting will permanently discard any browser recovery copy for this
+          review. To include unsaved notes from that copy, choose Continue
+          editing and restore them first.
+        </p>
+        <p>
           {submitMode === "next"
             ? "After the server confirms submission, the next unfinished assignment will open automatically."
             : "You will remain on this submitted review after the server confirms it."}
@@ -179,7 +300,7 @@ export function ReviewSubmitDialog() {
             name="intent"
             value="submit"
             variant="primary"
-            disabled={fetcher.state !== "idle"}
+            disabled={actionsLocked}
           >
             {submitMode === "next" ? "Submit and open next" : "Submit review"}
           </Button>
@@ -189,61 +310,58 @@ export function ReviewSubmitDialog() {
   ) : null;
 }
 
+function ExportReviewEdits({
+  assignmentId,
+  payload,
+}: {
+  assignmentId: string;
+  payload: ReviewRecoveryPayload;
+}) {
+  return (
+    <Button
+      size="small"
+      type="button"
+      onClick={() => {
+        const blob = new Blob([JSON.stringify(payload, null, 2)], {
+          type: "application/json",
+        });
+        const href = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = href;
+        link.download = `${assignmentId}-review-recovery.json`;
+        link.click();
+        URL.revokeObjectURL(href);
+      }}
+    >
+      Export local edits
+    </Button>
+  );
+}
+
 export function ReviewDraftConflictNotice() {
-  const { assignmentKey, fetcher, recoveryPayload, recovery } =
+  const { fetcher, recovery, closedElsewhere, assignmentKey, recoveryPayload } =
     useReviewWorkbenchModel();
-  const { confirm, dialog } = useConfirm();
+  if (closedElsewhere) return null;
   return fetcher.data && "conflict" in fetcher.data && fetcher.data.conflict ? (
-    <>
-      {dialog}
-      <div className="validation-item error mb" role="alert">
-        <strong>Draft conflict</strong>
-        <span>
-          Your browser recovery copy remains intact. Export it or explicitly
-          load the newer server revision; Program Cue will not overwrite it.
-        </span>
-        <span className="row-actions right">
-          <Button
-            size="small"
-            type="button"
-            onClick={() => {
-              const blob = new Blob(
-                [JSON.stringify(recoveryPayload, null, 2)],
-                { type: "application/json" },
-              );
-              const href = URL.createObjectURL(blob);
-              const link = document.createElement("a");
-              link.href = href;
-              link.download = `${assignmentKey}-review-recovery.json`;
-              link.click();
-              URL.revokeObjectURL(href);
-            }}
-          >
-            Export local edits
-          </Button>
-          <Button
-            size="small"
-            type="button"
-            onClick={() =>
-              confirm(
-                {
-                  title: "Load the latest server review?",
-                  description:
-                    "The editor contents in this browser are discarded, the recovery copy is cleared and the page reloads with the newest server revision. Export your local edits first if you still need them.",
-                  confirmLabel: "Discard and load server version",
-                  tone: "danger",
-                },
-                () => {
-                  void recovery.clear().then(() => window.location.reload());
-                },
-              )
-            }
-          >
-            Load server version
-          </Button>
-        </span>
-      </div>
-    </>
+    <div className="validation-item error mb" role="alert">
+      <strong>Draft conflict</strong>
+      <span>
+        Your browser recovery copy remains intact. Export it or explicitly load
+        the newer server revision; Program Cue will not overwrite it.
+      </span>
+      <span className="row-actions right">
+        <ExportReviewEdits
+          assignmentId={assignmentKey}
+          payload={recoveryPayload}
+        />
+        <LoadServerVersionButton
+          recovery={recovery}
+          title="Load the latest server review?"
+          description="The editor contents in this browser are discarded, the recovery copy is cleared and the page reloads with the newest server revision. Export your local edits first if you still need them."
+          confirmLabel="Discard and load server version"
+        />
+      </span>
+    </div>
   ) : null;
 }
 
@@ -255,11 +373,13 @@ export function ReviewConflictDialog() {
     setConflictOpen,
     conflictTriggerRef,
     readOnly,
+    actionsLocked,
     cancelAutosave,
   } = useReviewWorkbenchModel();
   return conflictOpen && workspace.selected && !readOnly ? (
     <Dialog
       title="Declare a conflict"
+      dismissible={!actionsLocked}
       onClose={() => setConflictOpen(false)}
       returnFocus={conflictTriggerRef}
       footer={null}
@@ -267,11 +387,15 @@ export function ReviewConflictDialog() {
       <fetcher.Form
         method="post"
         className="stack"
-        onSubmit={() => {
+        onSubmit={(event) => {
+          if (actionsLocked) {
+            event.preventDefault();
+            return;
+          }
           cancelAutosave();
-          setConflictOpen(false);
         }}
       >
+        <ReviewActionNotice inReturnDialog />
         <input type="hidden" name="intent" value="conflict" />
         <input
           type="hidden"
@@ -283,19 +407,16 @@ export function ReviewConflictDialog() {
           <textarea
             className="textarea"
             name="reason"
+            disabled={actionsLocked}
             minLength={10}
             required
           />
         </label>
         <p className="help">
           The review will be recused and returned to the committee for
-          reassignment.
+          reassignment. This removes its local review draft from this browser.
         </p>
-        <Button
-          type="submit"
-          variant="danger"
-          disabled={fetcher.state !== "idle"}
-        >
+        <Button type="submit" variant="danger" disabled={actionsLocked}>
           {fetcher.state === "submitting" ? "Declaring…" : "Declare and recuse"}
         </Button>
       </fetcher.Form>
@@ -311,12 +432,14 @@ export function ReviewAbstentionDialog() {
     setAbstentionOpen,
     abstentionTriggerRef,
     readOnly,
+    actionsLocked,
     cancelAutosave,
   } = useReviewWorkbenchModel();
   return abstentionOpen && workspace.selected && !readOnly ? (
     <Dialog
       title="Cannot review this assignment"
       description="Return the assignment without submitting a review."
+      dismissible={!actionsLocked}
       onClose={() => setAbstentionOpen(false)}
       returnFocus={abstentionTriggerRef}
       footer={null}
@@ -324,11 +447,15 @@ export function ReviewAbstentionDialog() {
       <fetcher.Form
         method="post"
         className="stack"
-        onSubmit={() => {
+        onSubmit={(event) => {
+          if (actionsLocked) {
+            event.preventDefault();
+            return;
+          }
           cancelAutosave();
-          setAbstentionOpen(false);
         }}
       >
+        <ReviewActionNotice inReturnDialog />
         <input type="hidden" name="intent" value="abstain" />
         <input
           type="hidden"
@@ -337,7 +464,13 @@ export function ReviewAbstentionDialog() {
         />
         <label className="label">
           Reason
-          <select className="select" name="reason" defaultValue="" required>
+          <select
+            className="select"
+            name="reason"
+            defaultValue=""
+            required
+            disabled={actionsLocked}
+          >
             <option value="" disabled>
               Choose a reason
             </option>
@@ -350,17 +483,19 @@ export function ReviewAbstentionDialog() {
         </label>
         <label className="label">
           Private note (optional)
-          <textarea className="textarea" name="note" maxLength={2000} />
+          <textarea
+            className="textarea"
+            name="note"
+            maxLength={2000}
+            disabled={actionsLocked}
+          />
         </label>
         <p className="help">
           This resolves the assignment for your queue but reduces organizer
-          coverage. The private note is never shared with the applicant.
+          coverage. This removes its local review draft from this browser. The
+          private note is never shared with the applicant.
         </p>
-        <Button
-          type="submit"
-          variant="danger"
-          disabled={fetcher.state !== "idle"}
-        >
+        <Button type="submit" variant="danger" disabled={actionsLocked}>
           {fetcher.state === "submitting"
             ? "Returning…"
             : "Return without review"}

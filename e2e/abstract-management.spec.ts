@@ -618,6 +618,110 @@ test("Marcus claims his submitted co-speaker invitation before review assignment
       await expect(
         marcusPage.getByRole("textbox", { name: "Biography", exact: true }),
       ).toHaveValue("Marcus helps teams ship reliable platforms.");
+      await marcusPage
+        .getByRole("button", { name: "Start application", exact: true })
+        .click();
+      const title = marcusPage.getByLabel("Session title");
+      await title.fill("Independent application");
+      const other = await marcusContext.newPage();
+      await waitForInterface(other, "/apply/form");
+      await other
+        .getByText("Your claimed speaker profile", { exact: true })
+        .click();
+      await other
+        .locator('textarea[name="biography"]')
+        .fill("Updated profile from another tab.");
+      await other.getByRole("button", { name: "Save my profile" }).click();
+      await expect(
+        other.getByText("Your speaker profile was updated."),
+      ).toBeVisible();
+      await other.close();
+
+      const saveProfile = marcusPage.getByRole("button", {
+        name: "Save my profile",
+      });
+      if (!(await saveProfile.isVisible()))
+        await marcusPage
+          .getByText("Your claimed speaker profile", { exact: true })
+          .click();
+      const stale = marcusPage.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().includes("/apply/form.data"),
+      );
+      await saveProfile.click();
+      expect((await stale).status()).toBe(409);
+      await expect(
+        marcusPage.getByText(/profile changed after the page loaded/),
+      ).toBeVisible();
+      await expect(
+        marcusPage.getByText("Draft conflict", { exact: true }),
+      ).toBeHidden();
+      await expect(title).toHaveValue("Independent application");
+      await marcusPage
+        .getByRole("button", { name: "Save draft", exact: true })
+        .click();
+      await expect(
+        marcusPage
+          .getByRole("status")
+          .filter({ hasText: "Your draft has been saved" }),
+      ).toBeVisible();
+
+      // Exercise the reverse order too. A separate profile response must
+      // leave an existing application conflict and its recovery choice intact.
+      const concurrent = await browser.newPage({
+        baseURL: e2eOrigin,
+        storageState: await marcusContext.storageState(),
+      });
+      try {
+        await waitForInterface(concurrent, marcusPage.url());
+        await concurrent
+          .getByLabel("Session title")
+          .fill("Updated in the second browser");
+        await concurrent
+          .getByRole("button", { name: "Save draft", exact: true })
+          .click();
+        await expect(
+          concurrent.getByText("Your draft has been saved"),
+        ).toBeVisible();
+        const update = concurrent.getByRole("button", {
+          name: "Save my profile",
+        });
+        if (!(await update.isVisible()))
+          await concurrent
+            .getByText("Your claimed speaker profile", { exact: true })
+            .click();
+        await concurrent
+          .locator('textarea[name="biography"]')
+          .fill("Another profile revision.");
+        await update.click();
+        await expect(
+          concurrent.getByText("Your speaker profile was updated."),
+        ).toBeVisible();
+      } finally {
+        await concurrent.close();
+      }
+      const local = "Local answers awaiting a decision";
+      await title.fill(local);
+      const saveDraft = marcusPage.getByRole("button", {
+        name: "Save draft",
+        exact: true,
+      });
+      await saveDraft.click();
+      const conflict = marcusPage.getByText("Draft conflict", { exact: true });
+      await expect(conflict).toBeVisible();
+      await expect(saveDraft).toBeDisabled();
+      if (!(await saveProfile.isVisible()))
+        await marcusPage
+          .getByText("Your claimed speaker profile", { exact: true })
+          .click();
+      await saveProfile.click();
+      await expect(
+        marcusPage.getByText(/profile changed after the page loaded/),
+      ).toBeVisible();
+      await expect(conflict).toBeVisible();
+      await expect(saveDraft).toBeDisabled();
+      await expect(title).toHaveValue(local);
     } finally {
       await marcusContext.close();
     }

@@ -29,25 +29,38 @@ import {
   incompleteRequiredVisibleFields,
   MAX_SUBMISSION_SPEAKERS,
   resolveApplicantFormStepId,
+  revisionAnswers,
   type StoredSubmissionFormSchema,
   validateFinalAnswers,
   visibleFields,
 } from "~/modules/submissions/submission-schema";
-import {
-  clearDraftRecoveryScope,
-  useDraftRecovery,
-} from "~/platform/drafts/draft-recovery";
+import { useDraftRecovery } from "~/platform/drafts/draft-recovery";
 
 import {
   ApplicationAnswers,
   ApplicationLifecycleActions,
   ApplicationSpeakers,
+  ExportApplicationEdits,
 } from "./application-draft-editor-panels";
 
 type EditableSpeaker = Pick<
   ParticipantApplicantDraft["speakers"][number],
   "personId" | "name" | "email" | "biography" | "invitationStatus"
 >;
+
+function editorSpeaker({
+  personId,
+  name,
+  email,
+  biography,
+  invitationStatus,
+}: EditableSpeaker): EditableSpeaker {
+  return { personId, name, email, biography, invitationStatus };
+}
+
+function speakerEmail(speaker: EditableSpeaker) {
+  return speaker.email.trim().toLowerCase();
+}
 
 type SpeakerFieldAccess = {
   name: "hidden" | "read_only" | "editable";
@@ -66,7 +79,7 @@ export function DraftEditor({
   recoveryPersonId,
   recoveryEventId,
   revisionIntentId,
-  serverSaved,
+  committedRevision,
   conflict,
   maxSpeakers,
   errors,
@@ -89,7 +102,7 @@ export function DraftEditor({
   recoveryPersonId: string;
   recoveryEventId: string;
   revisionIntentId: string;
-  serverSaved: boolean;
+  committedRevision: number | null;
   conflict: boolean;
   maxSpeakers: number | null;
   errors?: Record<string, string[]>;
@@ -114,7 +127,7 @@ export function DraftEditor({
     maxSpeakers ?? MAX_SUBMISSION_SPEAKERS,
     MAX_SUBMISSION_SPEAKERS,
   );
-  const [answers, setAnswers] = useState(draft.answers);
+  const [localAnswers, setAnswers] = useState(draft.answers);
   const [clientValidationMessage, setClientValidationMessage] = useState<
     string | null
   >(null);
@@ -123,17 +136,10 @@ export function DraftEditor({
   >({});
   const [pendingFocusHref, setPendingFocusHref] = useState<string | null>(null);
   const [videoTransferBlocked, setVideoTransferBlocked] = useState(false);
-  const [speakers, setSpeakers] = useState<EditableSpeaker[]>(
+  const [reviewSpeakers, setReviewSpeakers] = useState(false);
+  const [localSpeakers, setSpeakers] = useState<EditableSpeaker[]>(
     draft.speakers.length
-      ? draft.speakers.map(
-          ({ personId, name, email, biography, invitationStatus }) => ({
-            personId,
-            name,
-            email,
-            biography,
-            invitationStatus,
-          }),
-        )
+      ? draft.speakers.map(editorSpeaker)
       : [
           {
             personId: null,
@@ -144,7 +150,7 @@ export function DraftEditor({
           },
         ],
   );
-  const [uploads, setUploads] = useState<
+  const [localUploads, setUploads] = useState<
     Record<string, { assetId: string; versionId: string }>
   >(
     currentUpload
@@ -160,36 +166,80 @@ export function DraftEditor({
   const revisionMode = canRevise && draft.status === "submitted";
   const readOnly = forceReadOnly || (draft.status !== "draft" && !revisionMode);
   const stepped = formLayout(schema) === "steps" && !readOnly;
-  const requestInFlight = navigation.state !== "idle";
   const originalSpeakerCount = draft.speakers.length;
+  // Locked fields always show the server snapshot. Keep unsent answers
+  // separate so they can be recovered or exported without changing it.
+  const answers = readOnly ? draft.answers : localAnswers;
+  const speakers = readOnly ? draft.speakers.map(editorSpeaker) : localSpeakers;
+  const uploads = readOnly ? draft.uploads : localUploads;
   const recoveryPayload = useMemo(
-    () => ({ answers, speakers, uploads }),
-    [answers, speakers, uploads],
+    () => ({
+      answers: localAnswers,
+      speakers: localSpeakers,
+      uploads: localUploads,
+    }),
+    [localAnswers, localSpeakers, localUploads],
   );
   const restoreDraft = useCallback(
     (payload: typeof recoveryPayload) => {
-      setAnswers(payload.answers);
-      setSpeakers(
-        payload.speakers.map((speaker, index) => {
-          const authoritative = draft.speakers[index];
-          const restored = {
-            ...speaker,
-            personId: authoritative?.personId ?? null,
-            ...(applicant.verified && index === 0
-              ? { email: applicant.email }
-              : {}),
-          };
-          if (authoritative?.name === undefined) delete restored.name;
-          if (authoritative?.biography === undefined) {
-            delete restored.biography;
-          }
-          return restored;
-        }),
+      if (readOnly) {
+        setAnswers(payload.answers);
+        setSpeakers(payload.speakers);
+        setUploads(payload.uploads);
+        setSaveConflict(true);
+        setDirty(true);
+        return;
+      }
+      setAnswers(
+        revisionMode
+          ? revisionAnswers(payload.answers, draft)
+          : payload.answers,
       );
-      setUploads(payload.uploads);
+      if (revisionMode) {
+        // A later submission can occupy the same slot as a local addition.
+        // Submitted relationships are locked. Match by email, not position.
+        const committed = draft.speakers.map(editorSpeaker);
+        const committedEmails = new Set(committed.map(speakerEmail));
+        const localEmails = new Set(payload.speakers.map(speakerEmail));
+        const additions = payload.speakers
+          .slice(1)
+          .filter((speaker) => !committedEmails.has(speakerEmail(speaker)))
+          .map((speaker) => ({
+            ...speaker,
+            personId: null,
+            invitationStatus: "pending" as const,
+          }));
+        setSpeakers([...committed, ...additions]);
+        setReviewSpeakers(
+          additions.length > 0 &&
+            committed
+              .slice(1)
+              .some((speaker) => !localEmails.has(speakerEmail(speaker))),
+        );
+      } else {
+        setSpeakers(
+          payload.speakers.map((speaker, index) => {
+            const authoritative = draft.speakers[index];
+            const restored = {
+              ...speaker,
+              personId: authoritative?.personId ?? null,
+              ...(applicant.verified && index === 0
+                ? { email: applicant.email }
+                : {}),
+            };
+            if (authoritative && authoritative.name === undefined)
+              delete restored.name;
+            if (authoritative && authoritative.biography === undefined) {
+              delete restored.biography;
+            }
+            return restored;
+          }),
+        );
+      }
+      setUploads(revisionMode ? draft.uploads : payload.uploads);
       setDirty(true);
     },
-    [applicant.email, applicant.verified, draft.speakers],
+    [applicant.email, applicant.verified, draft, revisionMode, readOnly],
   );
   const recoveryScope = useMemo(
     () => ({
@@ -200,34 +250,101 @@ export function DraftEditor({
     }),
     [draft.id, recoveryEventId, recoveryPersonId],
   );
+  // Reconcile the pending edit before advancing recovery to the loader's
+  // revision. A signed notice by itself can also be present on a reload.
+  const [editorRevision, setEditorRevision] = useState(draft.revision);
+  const [saveConflict, setSaveConflict] = useState(false);
+  const revisionConflict = conflict || saveConflict;
+  const previousRevision = useRef(draft.revision);
+  const submittedRevision = useRef<number | null>(null);
+  const [submittingSpeakers, setSubmittingSpeakers] = useState(false);
+  const [discarded, setDiscarded] = useState(false);
+  const onDiscarded = useCallback(() => setDiscarded(true), []);
   const recovery = useDraftRecovery({
     scope: recoveryScope,
-    serverRevision: draft.revision,
+    enabled: !discarded,
+    onRecordClosed: onDiscarded,
+    serverRevision: editorRevision,
     payload: recoveryPayload,
     dirty,
     onRestore: restoreDraft,
-    enabled: !readOnly,
   });
+  const requestInFlight =
+    navigation.state !== "idle" || !!recovery.pendingChoice;
   const initialStepId = deriveInitialApplicantFormStepId({
     schema,
     answers: draft.answers,
     errors,
   });
   const [currentStepId, setCurrentStepId] = useState(initialStepId);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Only a new authoritative draft identity or revision may replace unsaved editor state during route revalidation.
   useEffect(() => {
+    if (navigation.state !== "idle") return;
+    setSubmittingSpeakers(false);
+    const changed = previousRevision.current !== draft.revision;
+    previousRevision.current = draft.revision;
+    const submitted = submittedRevision.current;
+    submittedRevision.current = null;
+    if (submitted !== null) {
+      const continued = recovery.hasSubmissionEdits();
+      if (
+        committedRevision !== null &&
+        committedRevision > submitted &&
+        changed &&
+        !conflict
+      ) {
+        setReviewSpeakers(false);
+        // Final submission can commit more than one revision. A later
+        // loader revision cannot become the baseline for ongoing edits.
+        void recovery.finishSubmission(draft.id, {
+          revision: String(committedRevision),
+        });
+        if (continued) {
+          // A later revision can add speakers, but cannot change the uploads
+          // retained at submission. Hidden fields and HTTPS links omit files.
+          if (revisionMode) {
+            const committedSpeakers =
+              draft.revision === committedRevision
+                ? draft.speakers.map(editorSpeaker)
+                : null;
+            recovery.preserveCleanup((payload) => ({
+              ...payload,
+              answers: revisionAnswers(payload.answers, draft),
+              speakers: committedSpeakers ?? payload.speakers,
+              uploads: draft.uploads,
+            }));
+            if (committedSpeakers) setSpeakers(committedSpeakers);
+            setAnswers((current) => revisionAnswers(current, draft));
+            setUploads(draft.uploads);
+          }
+          setEditorRevision(committedRevision);
+          setSaveConflict(readOnly || draft.revision !== committedRevision);
+          setDirty(true);
+          return;
+        }
+      } else {
+        void recovery.finishSubmission(null);
+        // A second browser may have submitted the draft between the save
+        // and its redirect, making the receipt inapplicable to this status.
+        if (continued && (changed || readOnly)) {
+          setSaveConflict(true);
+          setDirty(true);
+          return;
+        }
+      }
+    }
+    // Another form can replace actionData without resolving this draft.
+    // Only the explicit server reload resets a rejected editor.
+    if (conflict || (readOnly && dirty && submitted === null)) {
+      setSaveConflict(true);
+      return;
+    }
+    if (!changed || revisionConflict) return;
+    setEditorRevision(draft.revision);
+    setReviewSpeakers(false);
     setAnswers(draft.answers);
     setSpeakers(
       draft.speakers.length
-        ? draft.speakers.map(
-            ({ personId, name, email, biography, invitationStatus }) => ({
-              personId,
-              name,
-              email,
-              biography,
-              invitationStatus,
-            }),
-          )
+        ? draft.speakers.map(editorSpeaker)
         : [
             {
               personId: null,
@@ -249,21 +366,21 @@ export function DraftEditor({
         : draft.uploads,
     );
     setDirty(false);
-  }, [draft.id, draft.revision]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: serverSaved stays true after the first save; each committed revision must still clear the previous recovery snapshot.
-  useEffect(() => {
-    if (readOnly) {
-      void clearDraftRecoveryScope(recoveryScope);
-      return;
-    }
-    if (!serverSaved) return;
-    void recovery.markServerSaved();
   }, [
-    draft.revision,
+    applicant.email,
+    applicant.name,
+    conflict,
+    revisionConflict,
+    dirty,
+    currentUpload,
+    draft,
+    navigation.state,
     readOnly,
-    recovery.markServerSaved,
-    recoveryScope,
-    serverSaved,
+    recovery.finishSubmission,
+    recovery.hasSubmissionEdits,
+    recovery.preserveCleanup,
+    revisionMode,
+    committedRevision,
   ]);
   useEffect(() => {
     if (stepped) return;
@@ -341,7 +458,7 @@ export function DraftEditor({
   );
   const displayedErrors = { ...clientSectionErrors, ...errors };
   const duplicateSpeakerEmails = speakers
-    .map((speaker) => speaker.email.trim().toLocaleLowerCase())
+    .map(speakerEmail)
     .filter((email, index, all) => email && all.indexOf(email) !== index);
   const speakersForValidation = speakers.map((speaker) => ({
     ...speaker,
@@ -447,16 +564,26 @@ export function DraftEditor({
     goToStep(previous.id);
   }
 
+  function beginSubmission() {
+    submittedRevision.current = editorRevision;
+    recovery.beginSubmission();
+  }
+
   function saveDraft() {
     const form = formRef.current;
-    if (!form || videoTransferBlocked) return;
+    if (!form || revisionConflict || videoTransferBlocked || requestInFlight)
+      return;
     const data = new FormData(form);
     data.set("_intent", "save_draft");
+    beginSubmission();
     submit(data, { method: "post", action });
   }
 
   function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
-    if (!stepped || resolvedStepId === APPLICANT_SPEAKERS_STEP_ID) return;
+    if (revisionConflict || recovery.pendingChoice) {
+      event.preventDefault();
+      return;
+    }
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     const intent =
       submitter instanceof HTMLButtonElement ||
@@ -466,11 +593,24 @@ export function DraftEditor({
           : null
         : null;
     if (
+      !stepped ||
+      resolvedStepId === APPLICANT_SPEAKERS_STEP_ID ||
       intent === "save_draft" ||
       intent === "withdraw" ||
       intent === "discard_draft"
-    )
+    ) {
+      if (
+        intent === "save_draft" ||
+        intent === "submit" ||
+        intent === "revise_submission"
+      ) {
+        // The submitted speaker list becomes locked on success. Permit
+        // changes to revisionable answers while this request is pending.
+        setSubmittingSpeakers(intent !== "save_draft");
+        beginSubmission();
+      }
       return;
+    }
     event.preventDefault();
     if (ignoreNextImplicitContinue.current) {
       ignoreNextImplicitContinue.current = false;
@@ -504,6 +644,22 @@ export function DraftEditor({
     continueStep();
   }
 
+  if (discarded)
+    return (
+      <div role="alert" className="validation-item warn">
+        <strong>Application permanently discarded</strong>
+        <span>
+          This application was discarded in another tab. It can no longer be
+          saved.
+        </span>
+        {dirty ? (
+          <ExportApplicationEdits
+            draft={draft}
+            recoveryPayload={recoveryPayload}
+          />
+        ) : null}
+      </div>
+    );
   return (
     <Form
       id="submitted-application"
@@ -514,7 +670,8 @@ export function DraftEditor({
       onSubmit={handleFormSubmit}
       onKeyDown={handleFormKeyDown}
       onChange={() => {
-        setDirty(true);
+        // Only answer, speaker and upload changes create recoverable work.
+        // Confirming submission or withdrawal does not change those values.
         setClientValidationMessage(null);
         setClientSectionErrors({});
       }}
@@ -528,7 +685,11 @@ export function DraftEditor({
     >
       {dialog}
       <input type="hidden" name="submissionId" value={draft.id} />
-      <input type="hidden" name="revision" value={draft.revision} />
+      <input
+        type="hidden"
+        name="revision"
+        value={readOnly ? draft.revision : editorRevision}
+      />
       <input type="hidden" name="answers" value={JSON.stringify(answers)} />
       <input
         type="hidden"
@@ -540,7 +701,7 @@ export function DraftEditor({
         <input
           type="hidden"
           name="intentId"
-          value={`${revisionIntentId}:${draft.revision}`}
+          value={`${revisionIntentId}:${editorRevision}`}
         />
       ) : null}
       <div className="card-title">
@@ -550,7 +711,27 @@ export function DraftEditor({
         </div>
         <span className="subtle right">Form version {draft.versionNumber}</span>
       </div>
-      <DraftRecoveryFeedback recovery={recovery} className="" />
+      <DraftRecoveryFeedback
+        recovery={recovery}
+        className=""
+        disabled={submittingSpeakers}
+      />
+      {revisionMode && reviewSpeakers ? (
+        <div className="validation-item warn" role="alert">
+          <strong>Review the restored speakers</strong>
+          <span>
+            Another submission added speakers. The submitted speakers are
+            locked. Check the additional speakers from this browser before
+            saving.
+          </span>
+          {speakers.length > effectiveMaximumSpeakers ? (
+            <span>
+              Remove extra additions to meet the limit of{" "}
+              {effectiveMaximumSpeakers} speakers.
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <ErrorSummary
         title="Review the application"
         errors={[...serverSummaryErrors, ...clientSummaryErrors]}
@@ -602,6 +783,7 @@ export function DraftEditor({
           setAnswers={setAnswers}
           setDirty={setDirty}
           readOnly={readOnly}
+          uploadDisabled={revisionConflict || requestInFlight}
           revisionMode={revisionMode}
           uploads={uploads}
           setUploads={setUploads}
@@ -621,7 +803,7 @@ export function DraftEditor({
             speakers={speakers}
             setSpeakers={setSpeakers}
             setDirty={setDirty}
-            readOnly={readOnly}
+            readOnly={readOnly || submittingSpeakers}
             revisionMode={revisionMode}
             applicant={applicant}
             speakerFieldAccess={speakerFieldAccess}
@@ -654,7 +836,7 @@ export function DraftEditor({
         dirty={dirty}
         recovery={recovery}
         navigation={navigation}
-        conflict={conflict}
+        conflict={revisionConflict}
         recoveryPayload={recoveryPayload}
         draft={draft}
         confirm={confirm}

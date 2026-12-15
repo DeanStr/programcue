@@ -9,20 +9,6 @@ import {
 } from "./draft-recovery-core";
 import { indexedDbDraftSnapshotStore } from "./draft-recovery-storage";
 
-function cleanupWriterId(fallback: string) {
-  return typeof crypto !== "undefined" &&
-    typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : fallback;
-}
-
-function broadcast(message: RecoveryMessage) {
-  if (typeof BroadcastChannel === "undefined") return;
-  const channel = new BroadcastChannel(DRAFT_RECOVERY_CHANNEL_NAME);
-  channel.postMessage(message);
-  channel.close();
-}
-
 // This channel only notifies other tabs. The cookie check at the transaction
 // boundary protects drafts even if browser privacy controls deny notifications.
 export function cleanupChannel() {
@@ -145,16 +131,6 @@ export async function clearAllDraftRecovery(
     writerId: generation,
   });
   return intent === "sign-out" ? generation : intent.nextId;
-}
-
-export async function clearDraftRecoveryScope(scope: DraftRecoveryScope) {
-  const key = draftRecoveryKey(scope);
-  await indexedDbDraftSnapshotStore.delete(key);
-  broadcast({
-    type: "cleared",
-    key,
-    writerId: cleanupWriterId("scope-clear"),
-  });
 }
 
 export async function discardSubmissionRecovery(scope: DraftRecoveryScope) {

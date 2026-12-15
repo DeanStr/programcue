@@ -416,25 +416,36 @@ describe("public application mutations", () => {
       expect(claimedPortal.speakerProfile.biography).toBe(
         "Biography supplied with the invitation.",
       );
-      const updated = await action({
-        request: new Request(claimDestination, {
-          method: "POST",
-          headers: {
-            "content-type": "application/x-www-form-urlencoded",
-            cookie: claimCookie,
-            origin: "http://localhost",
-          },
-          body: new URLSearchParams({
-            _intent: "update_profile",
-            revision: String(claimedPortal.speakerProfile.revision),
-            name: "Claimed speaker",
-            biography: "Biography owned by the claimed speaker.",
+      const profileRevision = claimedPortal.speakerProfile.revision;
+      const updateProfile = () =>
+        action({
+          request: new Request(claimDestination, {
+            method: "POST",
+            headers: {
+              "content-type": "application/x-www-form-urlencoded",
+              cookie: claimCookie,
+              origin: "http://localhost",
+            },
+            body: new URLSearchParams({
+              _intent: "update_profile",
+              revision: String(profileRevision),
+              name: "Claimed speaker",
+              biography: "Biography owned by the claimed speaker.",
+            }),
           }),
-        }),
-        params: { slug: "form" },
-        context: context(),
-      } as never);
+          params: { slug: "form" },
+          context: context(),
+        } as never);
+      const updated = await updateProfile();
       expect(updated).toBeInstanceOf(Response);
+      expect(await updateProfile()).toMatchObject({
+        init: { status: 409 },
+        data: {
+          ok: false,
+          conflict: { intent: "update_profile", submissionId: null },
+          message: expect.stringContaining("speaker profile changed"),
+        },
+      });
       const updateResponse = updated as Response;
       expect(updateResponse.status).toBe(302);
       const updateDestination = new URL(

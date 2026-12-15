@@ -51,6 +51,24 @@ function answerFormatIssue(field: StoredFormField, value: string) {
   }
 }
 
+// Native uploads are immutable after submission. Their disabled URL fields
+// must use the accompanying submitted answers, including an omitted answer.
+export function revisionAnswers(
+  edits: Record<string, string | string[]>,
+  submitted: {
+    answers: Record<string, string | string[]>;
+    uploads: Record<string, UploadReference>;
+  },
+) {
+  const answers = { ...edits };
+  for (const id of Object.keys(submitted.uploads)) {
+    const value = submitted.answers[id];
+    if (value === undefined) delete answers[id];
+    else answers[id] = value;
+  }
+  return answers;
+}
+
 export function validateFinalAnswers(
   schema: StoredSubmissionFormSchema,
   answers: Record<string, string | string[]>,

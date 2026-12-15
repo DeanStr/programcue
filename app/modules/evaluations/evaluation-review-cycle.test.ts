@@ -797,6 +797,7 @@ describe("explicit evaluation review cycles", () => {
       acceptedAssignment.id,
     );
     expect(reopenedWorkspace.review?.conflictAffirmedAt).toBeNull();
+    expect(reopenedWorkspace.review?.reopenedRevision).toBe(reopened.revision);
     await expect(
       env.DB.prepare(
         `SELECT json_extract(content_json, '$.priorConflictAffirmedAt') AS priorConflictAffirmedAt

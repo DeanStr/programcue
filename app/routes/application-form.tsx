@@ -14,8 +14,8 @@ import { ScopedStyle } from "~/components/ui/scoped-style";
 import { StatusNotice } from "~/components/ui/status-notice";
 import { programmeAccentPalette } from "~/modules/programme/programme-presentation";
 import {
-  clearDraftRecoveryScope,
   type DraftRecoveryScope,
+  discardSubmissionRecovery,
 } from "~/platform/drafts/draft-recovery";
 import type { Route } from "./+types/application-form";
 import type { ActionResult, action } from "./application-form.server";
@@ -80,7 +80,7 @@ function CommittedDraftRecoveryCleanup({
     if (exactScopes.length === 0) return;
     let current = true;
     void Promise.all(
-      exactScopes.map((scope) => clearDraftRecoveryScope(scope)),
+      exactScopes.map((scope) => discardSubmissionRecovery(scope)),
     ).catch((error: unknown) => {
       console.error("Committed draft discard recovery cleanup failed", {
         errorName: error instanceof Error ? error.name : "UnknownError",

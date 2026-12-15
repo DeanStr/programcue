@@ -120,6 +120,7 @@ function ReviewerAiSuggestionPanel() {
   const {
     workspace,
     readOnly,
+    editingLocked,
     recoveryPayload,
     applyReviewerAiSuggestion,
     suggestionImport,
@@ -132,7 +133,7 @@ function ReviewerAiSuggestionPanel() {
   const initialDraftSaved = Boolean(
     workspace.review && Object.keys(workspace.review.scores).length,
   );
-  const pending = fetcher.state !== "idle";
+  const pending = editingLocked || fetcher.state !== "idle";
   const criterionById = new Map(
     workspace.criteria.map((criterion) => [criterion.id, criterion]),
   );

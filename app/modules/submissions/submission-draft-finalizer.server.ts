@@ -369,6 +369,7 @@ export class SubmissionDraftFinalizer {
     }
     return {
       submissionId: payload.submissionId,
+      revision: nextRevision,
       eventId: form.eventId,
       organisationId: event.organisationId,
       directSessionId,

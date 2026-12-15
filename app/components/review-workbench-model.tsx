@@ -23,11 +23,16 @@ export type ReviewWorkbenchWorkspaceProps = {
 export function useReviewWorkbenchState({
   loaderData,
 }: ReviewWorkbenchWorkspaceProps): ReviewWorkbenchModel {
-  const { viewer, eventName, eventTimezone, workspace } = loaderData;
-  const assignmentKey = workspace.selected?.id ?? "no-assignment";
+  const { viewer, eventName, eventTimezone } = loaderData;
   const draft = useReviewWorkbenchDraft(loaderData);
-  const { recoveryPayload, readOnly, requestAssignmentNavigation, formRef } =
-    draft;
+  const { workspace } = draft;
+  const assignmentKey = workspace.selected?.id ?? "no-assignment";
+  const {
+    recoveryPayload,
+    editingLocked,
+    requestAssignmentNavigation,
+    formRef,
+  } = draft;
   const saveDraftTriggerRef = useRef<HTMLButtonElement>(null);
   const submitReviewTriggerRef = useRef<HTMLButtonElement>(null);
   const submitNextTriggerRef = useRef<HTMLButtonElement>(null);
@@ -92,7 +97,7 @@ export function useReviewWorkbenchState({
   useReviewWorkbenchShortcuts({
     previousAssignment,
     nextAssignment,
-    readOnly,
+    readOnly: editingLocked,
     requestAssignmentNavigation,
     formRef,
     submitNextTriggerRef,
@@ -103,7 +108,6 @@ export function useReviewWorkbenchState({
   return {
     ...draft,
     viewer,
-    workspace,
     eventName,
     eventTimezone,
     assignmentKey,

@@ -174,14 +174,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       noticeKind: applicationNotice?.kind ?? null,
       participantWorkspaceHref,
       intentId: crypto.randomUUID(),
-      recoverySavedDraftId:
-        portal.selected &&
-        applicationNotice &&
-        ["saved", "submitted", "revised", "submission_blocked"].includes(
-          applicationNotice.kind,
-        )
-          ? portal.selected.id
-          : null,
+      committedRevision: applicationNotice?.revision ?? null,
       discardedDraftRecoveryId:
         applicationNotice?.kind === "discarded"
           ? applicationNotice.submissionId
@@ -317,7 +310,8 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       throw new Response("Verify your email before changing an application.", {
         status: 401,
       });
-    return handleAuthenticatedApplicationIntent({
+    // Await here so rejected writes reach the application error translator.
+    return await handleAuthenticatedApplicationIntent({
       intent,
       formData,
       form,

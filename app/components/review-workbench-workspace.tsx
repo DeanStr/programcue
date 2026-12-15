@@ -24,10 +24,15 @@ export {
 } from "~/components/review-workbench-model";
 
 function ReviewWorkbenchPage() {
-  const { viewer, eventName, workspace } = useReviewWorkbenchModel();
+  const { viewer, eventName, workspace, deferDocumentExit } =
+    useReviewWorkbenchModel();
   const hasSelectedReview = Boolean(workspace.selected && workspace.submission);
   return (
-    <ReviewerShell viewer={viewer} eventName={eventName}>
+    <ReviewerShell
+      viewer={viewer}
+      eventName={eventName}
+      deferDocumentExit={deferDocumentExit}
+    >
       <div className="review-workbench-viewport">
         <ReviewWorkbenchHeader />
         <ReviewDraftRecoveryNotice />

@@ -1,4 +1,13 @@
-import { expect, type Page, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import {
+  type APIResponse,
+  type Browser,
+  expect,
+  type Page,
+  type Route,
+  test,
+} from "@playwright/test";
+import { UNSAFE_decodeViaTurboStream } from "react-router";
 import {
   acceptConfirm,
   confirmDialog,
@@ -205,105 +214,154 @@ test("form drafts restore explicitly and stale browser payloads are pruned", asy
     .toEqual(["new-writer"]);
 });
 
-test("restored review notes restore their character count", async ({
-  page,
-}) => {
-  await page.context().addCookies([
-    {
-      name: "program_cue_event",
-      value: "evt-foe-2025",
-      domain: "127.0.0.1",
-      path: "/",
-      httpOnly: true,
-      sameSite: "Lax",
-    },
-    {
-      name: "program_cue_demo_identity",
-      value: "evaluator",
-      domain: "127.0.0.1",
-      path: "/",
-      httpOnly: true,
-      sameSite: "Lax",
-    },
-  ]);
-  await page.goto("/review/workbench");
-  await page.locator("body[data-hydrated='true']").waitFor();
-  await clearDraftRecovery(page);
-  await page.reload();
-  await page.locator("body[data-hydrated='true']").waitFor();
-
-  const feedback = page.getByLabel("Applicant feedback");
-  const count = page.locator("#review-note-submitterFeedback-count");
-  const recoveredValue = `Recovered reviewer note ${Date.now()}`;
-  await expect(
-    page.getByText("Checking recovery…", { exact: true }),
-  ).toBeHidden();
-  await page.evaluate(async (recoveredFeedback) => {
-    const form = document.querySelector<HTMLFormElement>("#review-score-form");
-    if (!form) throw new Error("Review form was not rendered.");
-    const values = new FormData(form);
-    const assignmentId = String(values.get("assignmentId") ?? "");
-    const serverRevision = String(values.get("revision") ?? "");
-    const scores = Object.fromEntries(
-      Array.from(values.entries())
-        .filter(([name]) => name.startsWith("score:"))
-        .map(([name, value]) => [name.slice("score:".length), String(value)]),
-    );
-    const key = JSON.stringify([
-      1,
-      "evt-foe-2025",
-      "person-demo-evaluator",
-      "review",
-      assignmentId,
+async function reopenReview(browser: Browser, assignmentId: string) {
+  const admin = await browser.newContext({ baseURL: e2eOrigin });
+  try {
+    await admin.addCookies([
+      {
+        url: e2eOrigin,
+        name: "program_cue_demo_identity",
+        value: "administrator",
+      },
+      { url: e2eOrigin, name: "program_cue_event", value: "evt-foe-2025" },
     ]);
-    await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open("program-cue-draft-recovery", 3);
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const database = request.result;
-        const transaction = database.transaction("snapshots", "readwrite");
-        transaction.objectStore("snapshots").put({
-          key,
-          eventId: "evt-foe-2025",
-          personId: "person-demo-evaluator",
-          recordType: "review",
-          recordId: assignmentId,
-          schemaVersion: 1,
-          serverRevision,
-          payload: {
-            scores,
-            recommendation: String(values.get("recommendation") ?? ""),
-            confidence: String(values.get("confidence") ?? ""),
-            submitterFeedback: recoveredFeedback,
-            privateNotes: String(values.get("privateNotes") ?? ""),
-            aiSuggestionId: null,
-            aiImportedCriterionIds: [],
-            conflictAffirmed: String(values.get("conflictAffirmed") ?? ""),
-          },
-          savedAt: Date.now(),
-          expiresAt: Date.now() + 60_000,
-          writerId: "review-count-regression",
-        });
-        transaction.oncomplete = () => {
-          database.close();
-          resolve();
-        };
-        transaction.onerror = () => reject(transaction.error);
-      };
+    // Send this one-shot mutation over the fresh administrator browser's
+    // connection. A reset on a pooled test request leaves the outcome unknown.
+    const page = await admin.newPage();
+    await page.goto("/admin/review");
+    const result = await page.evaluate(async (id) => {
+      const response = await fetch("/admin/review.data", {
+        method: "POST",
+        body: new URLSearchParams({
+          intent: "reopen-review",
+          assignmentId: id,
+          reason: "Update this assessment for the next committee meeting.",
+          confirmed: "true",
+        }),
+      });
+      return { status: response.status, text: await response.text() };
+    }, assignmentId);
+    expect(result.status).toBe(200);
+    expect(result.text).toContain("Review reopened");
+  } finally {
+    await admin.close();
+  }
+}
+
+async function writeDeployedReviewKey(page: Page, predatesAssignment: boolean) {
+  await page.evaluate(async (predatesAssignment) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open("program-cue-draft-recovery", 3);
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
     });
-  }, recoveredValue);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("snapshots", "readwrite");
+        const store = tx.objectStore("snapshots");
+        const records = store.getAll();
+        records.onsuccess = () => {
+          const [current] = records.result;
+          const scope = JSON.parse(current.key);
+          const assignedAt = scope.pop();
+          const id = scope[4];
+          store.delete(current.key);
+          const savedAt = predatesAssignment
+            ? assignedAt * 1000 - 1000
+            : current.savedAt;
+          store.put({
+            key: JSON.stringify(scope),
+            schemaVersion: current.schemaVersion,
+            eventId: current.eventId,
+            personId: current.personId,
+            recordType: "review",
+            recordId: id,
+            serverRevision: current.serverRevision,
+            payload: current.payload,
+            savedAt,
+            expiresAt: savedAt + 86400000,
+            writerId: current.writerId,
+          });
+        };
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, predatesAssignment);
+}
 
-  await page.reload();
-  await page.locator("body[data-hydrated='true']").waitFor();
+async function waitForReviewRecovery(page: Page) {
+  // Desktop hides the header status even while IndexedDB is opening.
+  // Wait for the checking text to leave the DOM on every viewport.
   await expect(
-    page.getByRole("button", { name: "Restore local edits" }),
-  ).toBeVisible();
-  await page.clock.install();
-  await page.getByRole("button", { name: "Restore local edits" }).click();
+    page.getByText("Checking recovery", { exact: true }),
+  ).toHaveCount(0);
+}
 
-  await expect(feedback).toHaveValue(recoveredValue);
-  await expect(count).toContainText(`${recoveredValue.length} / 8,000`);
-});
+for (const copy of ["current", "deployed", "before reassignment"]) {
+  test(`restored review notes restore their character count (${copy})`, async ({
+    page,
+  }) => {
+    await page.context().addCookies([
+      {
+        name: "program_cue_event",
+        value: "evt-foe-2025",
+        domain: "127.0.0.1",
+        path: "/",
+        httpOnly: true,
+        sameSite: "Lax",
+      },
+      {
+        name: "program_cue_demo_identity",
+        value: "evaluator",
+        domain: "127.0.0.1",
+        path: "/",
+        httpOnly: true,
+        sameSite: "Lax",
+      },
+    ]);
+    await page.goto("/review/workbench");
+    await page.locator("body[data-hydrated='true']").waitFor();
+    await clearDraftRecovery(page);
+    await page.reload();
+    await page.locator("body[data-hydrated='true']").waitFor();
+
+    const feedback = page.getByLabel("Applicant feedback");
+    const count = page.locator("#review-note-submitterFeedback-count");
+    const recoveredValue = `Recovered reviewer note ${Date.now()}`;
+    await waitForReviewRecovery(page);
+    // Opening the return dialog pauses server autosave while the real
+    // editor writes a recovery copy for this assignment.
+    await feedback.fill(recoveredValue);
+    await page.getByRole("button", { name: "Cannot review" }).click();
+    await expect.poll(() => readStoredDrafts(page)).toContain(recoveredValue);
+
+    if (copy !== "current")
+      await writeDeployedReviewKey(page, copy === "before reassignment");
+    await page.reload();
+    if (copy === "before reassignment") {
+      await page.locator("body[data-hydrated='true']").waitFor();
+      await waitForReviewRecovery(page);
+      await expect(
+        page.getByRole("button", { name: "Restore local edits" }),
+      ).toBeHidden();
+      await expect(feedback).not.toHaveValue(recoveredValue);
+      return;
+    }
+    await page.locator("body[data-hydrated='true']").waitFor();
+    await expect(
+      page.getByRole("button", { name: "Restore local edits" }),
+    ).toBeVisible();
+    await page.clock.install();
+    await page.getByRole("button", { name: "Restore local edits" }).click();
+
+    await expect(feedback).toHaveValue(recoveredValue);
+    await expect(count).toContainText(`${recoveredValue.length} / 8,000`);
+    await expect.poll(() => countDraftCopies(page)).toBe(0);
+  });
+}
 
 async function openWorkspaceForSignOut(
   page: Page,
@@ -1639,6 +1697,1733 @@ test.describe("draft save acknowledgements", () => {
     await retry.click();
     await expect(warning).toBeHidden();
     await expect.poll(() => countDraftCopies(page)).toBe(0);
+  });
+
+  async function openReviewWithSecondAssignment(page: Page) {
+    const context = page.context();
+    // The showcase has one unfinished review. Assign a session so
+    // that the queue can advance after the first submission.
+    const assigned = await page.request.post("/admin/review.data", {
+      headers: { origin: e2eOrigin },
+      form: {
+        intent: "assign",
+        roundId: "demo-evaluation-round",
+        targetType: "session",
+        targetId: "demo-session-1",
+        assignmentTarget: "person:person-demo-evaluator",
+      },
+    });
+    expect(assigned.status()).toBe(200);
+    expect(await assigned.text()).toContain("1 evaluator assignment created");
+    await context.addCookies([
+      {
+        url: e2eOrigin,
+        name: "program_cue_demo_identity",
+        value: "evaluator",
+      },
+    ]);
+    await openWorkspaceForSignOut(page, "success", "/review/workbench");
+  }
+
+  for (const action of [
+    "queue link",
+    "Back",
+    "Submit review",
+    "Submit and open next",
+  ]) {
+    test(`a queued review destination expires after leaving by ${action}`, async ({
+      page,
+    }) => {
+      await openReviewWithSecondAssignment(page);
+      const submit =
+        action === "Submit review" || action === "Submit and open next";
+      if (submit) await completeReviewScores(page);
+      const current = page.locator('.review-queue-list a[aria-current="page"]');
+      const original = await current.getAttribute("href");
+      const next = await page
+        .locator(
+          '.review-queue-list a:not([aria-current]):not([data-status="submitted"])',
+        )
+        .getAttribute("href");
+      const queued = page.locator(
+        '.review-queue-list a[data-status="submitted"]',
+      );
+      const blocked = await queued.getAttribute("href");
+      const notes = page.getByLabel("Private notes");
+      await waitForReviewRecovery(page);
+      await notes.fill("Do not lose this private copy");
+      await page.getByRole("button", { name: "Cannot review" }).click();
+      await expect
+        .poll(() => readStoredDrafts(page))
+        .toContain("Do not lose this private copy");
+      await page.reload();
+      const restore = page.getByRole("button", { name: "Restore local edits" });
+      await expect(restore).toBeEnabled();
+      // Put the second open assignment immediately behind this one in
+      // the same document's history, with the original copy unresolved.
+      const link = (href: string) =>
+        page.locator(`.review-queue-list a[href="${href}"]`);
+      await link(next!).click();
+      await expect(current).toHaveAttribute("href", next!);
+      await link(original!).click();
+      await expect(restore).toBeEnabled();
+      const unexpected: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname !== "/review/workbench.data") return;
+        if (
+          (request.method() === "POST" && !submit) ||
+          url.searchParams.get("assignment") ===
+            new URL(blocked!, e2eOrigin).searchParams.get("assignment")
+        )
+          unexpected.push(request.method());
+      });
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000));
+      if (action === "Back")
+        await notes.fill("Unsaved work for the original assignment");
+      await page.evaluate(delayNextRecoveryOpen);
+      await restore.click();
+      await expect(
+        page.getByRole("button", { name: "Discard recovery copy" }),
+      ).toBeDisabled();
+      await queued.click();
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("resume-recovery")),
+      );
+      await expect(page.getByText(/Review autosave is paused/)).toBeVisible();
+      await page.clock.resume();
+      if (submit) {
+        const destination = action === "Submit review" ? original : next;
+        await expect(
+          page.getByRole("radio", { name: /No conflict/ }),
+        ).toBeChecked();
+        await page.getByRole("button", { name: action, exact: true }).click();
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: action, exact: true })
+          .click();
+        await expect(
+          page
+            .getByRole("status")
+            .filter({ hasText: "Review submitted with a weighted score" }),
+        ).toBeVisible();
+        await expect(link(original!)).toHaveAttribute(
+          "data-status",
+          "submitted",
+        );
+        await expect(page).toHaveURL(destination!, { timeout: 3000 });
+        expect(unexpected).toEqual([]);
+        return;
+      }
+      if (action === "Back") await page.goBack();
+      else await link(next!).click();
+      await expect(current).toHaveAttribute("href", next!);
+      await waitForReviewRecovery(page);
+      await expect(
+        page.getByRole("button", { name: "Save draft", exact: true }),
+      ).toBeEnabled();
+      await expect(notes).not.toHaveValue(
+        "Unsaved work for the original assignment",
+      );
+      await expect(page).toHaveURL(next!);
+      expect(unexpected).toEqual([]);
+    });
+  }
+
+  async function openChairReviews(page: Page) {
+    const context = page.context();
+    for (const targetId of ["demo-session-1", "demo-session-2"]) {
+      const assigned = await page.request.post("/admin/review.data", {
+        headers: { origin: e2eOrigin },
+        form: {
+          intent: "assign",
+          roundId: "demo-evaluation-round",
+          targetType: "session",
+          targetId,
+          assignmentTarget: "person:person-demo-chair",
+        },
+      });
+      expect(assigned.status()).toBe(200);
+      expect(await assigned.text()).toContain("1 evaluator assignment created");
+    }
+    await context.addCookies([
+      {
+        url: e2eOrigin,
+        name: "program_cue_demo_identity",
+        value: "committee_chair",
+      },
+    ]);
+    await openWorkspaceForSignOut(page, "success", "/review/workbench");
+  }
+
+  async function postReviewDiscussion(page: Page) {
+    await page.getByLabel("Add to discussion").fill("Committee follow-up");
+    const refreshed = page.waitForResponse(
+      (r) =>
+        r.request().method() === "GET" &&
+        r.url().includes("review/workbench.data"),
+    );
+    await page.getByRole("button", { name: "Add message" }).click();
+    expect((await refreshed).status()).toBe(200);
+    await expect(page.getByRole("button", { name: "Adding…" })).toBeHidden();
+  }
+
+  for (const action of ["submit", "submit with default selection", "return"]) {
+    test(`cross-tab ${action} retires review conflict controls but keeps the in-memory export`, async ({
+      page,
+      context,
+    }) => {
+      if (action !== "return") await openChairReviews(page);
+      else await openReviewWithSecondAssignment(page);
+      await completeReviewScores(page);
+      const current = await page
+        .locator('.review-queue-list a[aria-current="page"]')
+        .getAttribute("href");
+      if (!current) throw new Error("Missing current assignment");
+      const stale = await context.newPage();
+      const implicit = action === "submit with default selection";
+      await openWorkspaceForSignOut(
+        stale,
+        "success",
+        implicit ? "/review/workbench" : current,
+      );
+      const assignmentId = await stale
+        .locator("#review-score-form input[name=assignmentId]")
+        .inputValue();
+      await waitForReviewRecovery(stale);
+      await page.getByLabel("Private notes").fill("Updated on the server");
+      await expect(page.locator(".review-save-state")).toHaveText("Saved");
+      await expect.poll(() => countDraftCopies(page)).toBe(0);
+      const text = "Unsaved notes in the older tab";
+      await stale.getByLabel("Private notes").fill(text);
+      const load = stale.getByRole("button", { name: "Load server version" });
+      await expect(load).toBeVisible({ timeout: 7500 });
+      await expect.poll(() => readStoredDrafts(stale)).toContain(text);
+      if (action !== "return") {
+        await load.click();
+        await expect(confirmDialog(stale)).toBeVisible();
+        await page
+          .getByRole("button", { name: "Submit review", exact: true })
+          .click();
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: "Submit review", exact: true })
+          .click();
+      } else {
+        await page.getByRole("button", { name: "Cannot review" }).click();
+        const dialog = page.getByRole("dialog", {
+          name: "Cannot review this assignment",
+        });
+        await dialog.getByLabel("Reason").selectOption("unavailable");
+        await dialog
+          .getByRole("button", { name: "Return without review" })
+          .click();
+      }
+      const closed = stale.getByRole("alert").filter({
+        hasText: /Review closed in another tab|Unsaved review edits for/,
+      });
+      await expect(
+        stale.getByText("Review closed in another tab", { exact: true }),
+      ).toBeVisible();
+      await expect(confirmDialog(stale)).toBeHidden({ timeout: 2000 });
+      await expect(
+        stale.getByText("Draft conflict", { exact: true }),
+      ).toHaveCount(0);
+      await expect(load).toHaveCount(0);
+      await expect.poll(() => countDraftCopies(stale)).toBe(0);
+      if (action !== "return") {
+        await postReviewDiscussion(stale);
+        const notes = stale.getByLabel("Private notes");
+        if (implicit) {
+          await expect(notes).toBeEditable();
+          await expect(notes).toHaveValue("");
+        } else {
+          await expect(notes).toHaveValue("Updated on the server");
+          await expect(notes).toBeDisabled();
+        }
+        await expect(
+          closed.getByRole("button", { name: "Export local edits" }),
+        ).toBeVisible();
+      }
+      const download = stale.waitForEvent("download");
+      await closed.getByRole("button", { name: "Export local edits" }).click();
+      const file = await download;
+      expect(file.suggestedFilename()).toBe(
+        `${assignmentId}-review-recovery.json`,
+      );
+      const contents = JSON.parse(await readFile(await file.path(), "utf8"));
+      expect(contents.privateNotes).toBe(text);
+      if (action !== "return") {
+        await stale
+          .locator(".review-queue-list a:not([aria-current])")
+          .first()
+          .click();
+        await expect(closed).toBeHidden();
+        await expect(stale.getByLabel("Private notes")).toBeEditable({
+          editable: !implicit,
+        });
+      }
+      await stale.close();
+    });
+  }
+
+  async function completeReviewScores(page: Page) {
+    const form = page.locator("#review-score-form");
+    await form.getByRole("radio", { name: /No conflict/ }).check();
+    for (const group of await form.locator("[data-review-scale]").all()) {
+      await group.getByRole("radio", { name: "4", exact: true }).check();
+    }
+    await form
+      .getByRole("radiogroup", { name: "Recommendation" })
+      .getByRole("radio", { name: "Accept" })
+      .check();
+    await form
+      .getByRole("radiogroup", { name: "Confidence" })
+      .getByRole("radio", { name: "4", exact: true })
+      .check();
+    await expect(page.locator(".review-save-state")).toHaveText("Saved");
+    await expect.poll(() => countDraftCopies(page)).toBe(0);
+  }
+
+  test("Back closes a submission confirmation before showing a different review", async ({
+    page,
+  }) => {
+    await openReviewWithSecondAssignment(page);
+    await completeReviewScores(page);
+    const current = page.locator('.review-queue-list a[aria-current="page"]');
+    const original = await current.getAttribute("href");
+    if (!original) throw new Error("Missing current assignment");
+    await openWorkspaceForSignOut(page, "success", original);
+    const next = page
+      .locator(
+        '.review-queue-list a:not([aria-current]):not([data-status="submitted"])',
+      )
+      .first();
+    const destination = await next.getAttribute("href");
+    if (!destination) throw new Error("Missing next assignment");
+    await next.click();
+    await expect(current).toHaveAttribute("href", destination);
+    await completeReviewScores(page);
+    const submit = page.getByRole("button", {
+      name: "Submit review",
+      exact: true,
+    });
+    await submit.click();
+    const dialog = page.getByRole("dialog", { name: "Submit this review?" });
+    await expect(dialog).toBeVisible();
+    await page.goBack();
+    await expect(current).toHaveAttribute("href", original);
+    await expect(dialog).toBeHidden({ timeout: 2500 });
+    await expect(submit).toBeEnabled();
+    await submit.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Continue editing" }).click();
+    await expect(submit).toBeFocused();
+    await expect(current).not.toHaveAttribute("data-status", "submitted");
+  });
+
+  test("a fresh assignment after a remote demo reset ignores the previous closure", async ({
+    page,
+    context,
+    request,
+  }) => {
+    await context.addCookies([
+      { url: e2eOrigin, name: "program_cue_demo_identity", value: "evaluator" },
+    ]);
+    await openWorkspaceForSignOut(page, "success", "/review/workbench");
+    const current = page.locator('.review-queue-list a[aria-current="page"]');
+    const original = await current.getAttribute("href");
+    if (!original) throw new Error("Missing current assignment");
+    await completeReviewScores(page);
+    await page
+      .getByRole("button", { name: "Submit review", exact: true })
+      .click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Submit review", exact: true })
+      .click();
+    await expect(current).toHaveAttribute("data-status", "submitted");
+    await resetDemoEvent(request);
+    await openWorkspaceForSignOut(page, "success", original);
+    await expect(current).toHaveAttribute("href", original);
+    await waitForReviewRecovery(page);
+    const notes = page.getByLabel("Private notes");
+    await expect(notes).toBeEditable({ timeout: 3000 });
+    await notes.fill("New evaluation after demo reset");
+    await expect(page.locator(".review-save-state")).toHaveText("Saved", {
+      timeout: 7500,
+    });
+    await page.reload();
+    await expect(notes).toHaveValue("New evaluation after demo reset");
+  });
+
+  test("a queued assignment after an ordinary review save cannot interrupt sign-out", async ({
+    page,
+  }) => {
+    await openReviewWithSecondAssignment(page);
+    const next = page.locator(
+      '.review-queue-list a:not([aria-current]):not([data-status="submitted"])',
+    );
+    const pending = await next.getAttribute("href");
+    if (!pending) throw new Error("Missing next review");
+    let finishSave!: () => void;
+    let finishExit!: () => void;
+    const heldSave = new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    const heldExit = new Promise<void>((resolve) => {
+      finishExit = resolve;
+    });
+    let saving = false;
+    let signingOut = false;
+    let responseSent = false;
+    const selections: string[] = [];
+    await page.route("**/review/workbench.data*", async (route) => {
+      const req = route.request();
+      if (req.method() === "POST") {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        saving = true;
+        await heldSave;
+        await route.fulfill({ response });
+        responseSent = true;
+        return;
+      }
+      if (new URL(req.url()).searchParams.get("assignment"))
+        selections.push(req.url());
+      return route.continue();
+    });
+    await page.route("**/sign-out.data*", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      signingOut = true;
+      await heldExit;
+      return route.continue();
+    });
+    try {
+      await page.getByLabel("Private notes").fill("Save before leaving");
+      await expect.poll(() => saving).toBe(true);
+      await next.click();
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await expect.poll(() => signingOut).toBe(true);
+      finishSave();
+      await expect.poll(() => responseSent).toBe(true);
+      await next.click();
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+    } finally {
+      finishSave();
+      finishExit();
+    }
+    await expect(page).toHaveURL(/\/demo$/);
+    expect(selections).toEqual([]);
+  });
+
+  async function returnWithWarning(route: Route, delayed: string) {
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    const id = new URLSearchParams(route.request().postData() ?? "").get(
+      "assignmentId",
+    );
+    expect(id).toBeTruthy();
+    // The assignment was returned. Simulate only the delayed notification.
+    const envelope = [
+      { _1: 2 },
+      "data",
+      { _3: 4, _5: 6, _7: 8, _9: 10 },
+      "ok",
+      false,
+      "committed",
+      true,
+      "clearedAssignmentId",
+      id,
+      "message",
+      delayed,
+    ];
+    return route.fulfill({
+      response,
+      status: 207,
+      body: `${JSON.stringify(envelope)}\n`,
+    });
+  }
+
+  for (const mode of [
+    "submit",
+    "abstain",
+    "conflict",
+    "abstain and revisit",
+    "conflict and revisit",
+    "sign out",
+    "switch event",
+    "switch event after retry",
+    "switch event superseded before retry",
+    "switch event superseded by Back before retry",
+    "switch event superseded by workbench link before retry",
+    "return to demo",
+    "return to demo after retry",
+    "select after Back",
+    "select after Back during retry",
+    "Back after selection",
+  ]) {
+    const intent = mode.startsWith("abstain")
+      ? "abstain"
+      : mode.startsWith("conflict")
+        ? "conflict"
+        : "submit";
+    const revisit = mode.endsWith("and revisit");
+    const delayed = "Assignment returned. Test-only live update warning.";
+    const switchEvent = mode.startsWith("switch event");
+    const returnToDemo = mode.startsWith("return to demo");
+    const retryCleanup = mode.endsWith("retry");
+    test(`Navigation during a pending review (${mode}) closes the original copy and refreshes the queue`, async ({
+      page,
+    }) => {
+      await openReviewWithSecondAssignment(page);
+      const current = page.locator('.review-queue-list a[aria-current="page"]');
+      const original = await current.getAttribute("href");
+      const next = page.locator(
+        '.review-queue-list a:not([aria-current]):not([data-status="submitted"])',
+      );
+      const destination = await next.getAttribute("href");
+      const third = page
+        .locator('.review-queue-list a[data-status="submitted"]')
+        .first();
+      const lastChoice = await third.getAttribute("href");
+      if (!original || !destination)
+        throw new Error("Missing assignments in reviewer queue");
+      const source = page.locator(`.review-queue-list a[href="${original}"]`);
+      if (revisit) {
+        // The default assignment can also have its own history entry.
+        await current.click();
+        await expect(page).toHaveURL(original);
+        await page.goBack();
+        await expect(page).toHaveURL(/\/review\/workbench$/);
+        await expect(current).toHaveAttribute("href", original);
+      } else {
+        await next.click();
+        await expect(current).toHaveAttribute("href", destination);
+        await source.click();
+        await expect(current).toHaveAttribute("href", original);
+      }
+      await waitForReviewRecovery(page);
+      if (intent === "submit") await completeReviewScores(page);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let sending = false;
+      const retrySubmission = mode === "select after Back during retry";
+      let reject = retrySubmission;
+      await page.route("**/review/workbench.data*", async (route) => {
+        if (route.request().method() === "POST") {
+          if (reject) {
+            reject = false;
+            const body = new URLSearchParams(route.request().postData() ?? "");
+            body.set("confidence", "invalid");
+            const response = await route.fetch({ postData: body.toString() });
+            expect(response.status()).toBe(422);
+            return route.fulfill({ response });
+          }
+          sending = true;
+          await held;
+          if (revisit && intent === "conflict")
+            return returnWithWarning(route, delayed);
+        }
+        await route.continue();
+      });
+      const note = "Private copy for the original assignment";
+      try {
+        await page.getByLabel("Private notes").fill(note);
+        if (intent === "submit") {
+          const submit = async () => {
+            await page
+              .getByRole("button", { name: "Submit review", exact: true })
+              .click();
+            await page
+              .getByRole("dialog")
+              .getByRole("button", { name: "Submit review", exact: true })
+              .click();
+          };
+          if (retrySubmission) {
+            await submit();
+            await expect(page.locator(".review-save-state")).toHaveText(
+              "Save failed",
+            );
+          }
+          await submit();
+        } else if (intent === "conflict") {
+          await page.getByRole("radio", { name: /I have a conflict/ }).check();
+          await page
+            .getByRole("button", { name: "Declare conflict and return" })
+            .click();
+          const dialog = page.getByRole("dialog", {
+            name: "Declare a conflict",
+          });
+          await expect.poll(() => readStoredDrafts(page)).toContain(note);
+          await dialog.getByLabel("Reason").fill("I know one of the speakers.");
+          await dialog
+            .getByRole("button", { name: "Declare and recuse" })
+            .click();
+        } else {
+          await page.getByRole("button", { name: "Cannot review" }).click();
+          const dialog = page.getByRole("dialog", {
+            name: "Cannot review this assignment",
+          });
+          await expect.poll(() => readStoredDrafts(page)).toContain(note);
+          await dialog.getByLabel("Reason").selectOption("unavailable");
+          await dialog
+            .getByRole("button", { name: "Return without review" })
+            .click();
+        }
+        await expect.poll(() => sending).toBe(true);
+        await expect.poll(() => readStoredDrafts(page)).toContain(note);
+        if (mode === "sign out") {
+          await page.getByRole("button", { name: "Sign out" }).click();
+          await expect(page).toHaveURL(/\/demo$/);
+          expect(
+            (await page.context().cookies()).some(
+              (cookie) => cookie.name === "program_cue_demo_identity",
+            ),
+          ).toBe(false);
+          await expect.poll(() => countDraftCopies(page)).toBe(0);
+          return;
+        }
+        if (switchEvent || returnToDemo) {
+          if (retryCleanup) await failNextDraftDelete(page);
+          if (returnToDemo)
+            await page
+              .getByRole("button", { name: "Return to organizer demo" })
+              .click();
+          else await page.getByRole("link", { name: "Switch event" }).click();
+          await expect(page).toHaveURL(/\/review\/workbench/);
+        } else {
+          if (mode === "Back after selection") await third.click();
+          if (revisit) await page.goForward();
+          else await page.goBack();
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => resolve()),
+                ),
+              ),
+          );
+          if (mode.startsWith("select after Back")) await third.click();
+        }
+      } finally {
+        release();
+      }
+      if (switchEvent || returnToDemo) {
+        if (retryCleanup) {
+          const retry = page.getByRole("button", {
+            name: "Retry review cleanup",
+          });
+          await expect(retry).toBeVisible();
+          await expect(page).toHaveURL(/\/review\/workbench/);
+          expect(await countDraftCopies(page)).toBe(1);
+          if (
+            mode === "switch event superseded by Back before retry" ||
+            mode === "switch event superseded by workbench link before retry"
+          ) {
+            if (mode === "switch event superseded by Back before retry")
+              await page.goBack();
+            else
+              await page
+                .getByRole("link", { name: "Program Cue review workbench" })
+                .click();
+            await expect(current).toHaveAttribute("href", destination);
+            await retry.click();
+            await expect(retry).toBeHidden();
+            await expect.poll(() => countDraftCopies(page)).toBe(0);
+            await expect(current).toHaveAttribute("href", destination);
+            return;
+          }
+          if (mode === "switch event superseded before retry") {
+            await third.click();
+            await expect(current).toHaveAttribute("href", lastChoice!);
+            await retry.click();
+            await expect(retry).toBeHidden();
+            await expect.poll(() => countDraftCopies(page)).toBe(0);
+            await expect(current).toHaveAttribute("href", lastChoice!);
+            return;
+          }
+          await retry.click();
+        }
+        await expect(page).toHaveURL(
+          returnToDemo ? /\/admin\/command/ : /\/events\/select/,
+        );
+        await expect.poll(() => countDraftCopies(page)).toBe(0);
+        return;
+      }
+      await expect(current).toHaveAttribute(
+        "href",
+        mode.startsWith("select after Back") ? lastChoice! : destination,
+      );
+      if (revisit) {
+        await expect(page).toHaveURL(/\/review\/workbench$/);
+        await expect(
+          page.getByRole("status").filter({
+            hasText:
+              intent === "conflict"
+                ? delayed
+                : "Assignment returned without a review.",
+          }),
+        ).toBeVisible({ timeout: 3000 });
+      }
+      if (intent === "submit")
+        await expect(source).toHaveAttribute("data-status", "submitted");
+      else await expect(source).toHaveCount(0);
+      await expect.poll(() => countDraftCopies(page)).toBe(0);
+      if (!mode.startsWith("select after Back"))
+        await expect(page.getByLabel("Private notes")).toBeEditable();
+      await expect(page.getByLabel("Private notes")).not.toHaveValue(note);
+    });
+  }
+
+  for (const mode of [
+    "exit after response",
+    "queue before cleanup",
+    "sign out before cleanup",
+  ]) {
+    test(`review closure waits for the current navigation choice (${mode})`, async ({
+      page,
+    }) => {
+      await openReviewWithSecondAssignment(page);
+      await completeReviewScores(page);
+      const next = page.locator(
+        '.review-queue-list a:not([aria-current]):not([data-status="submitted"])',
+      );
+      const destination = await next.getAttribute("href");
+      if (!destination) throw new Error("Missing next review");
+      let release!: () => void;
+      const responseHeld = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let confirmed = false;
+      let finishRead!: () => void;
+      let reading = false;
+      const readHeld = new Promise<void>((resolve) => {
+        finishRead = resolve;
+      });
+      await page.route("**/review/workbench.data*", async (route) => {
+        if (route.request().method() === "POST") {
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          confirmed = true;
+          await responseHeld;
+          return route.fulfill({ response });
+        }
+        if (
+          mode === "queue before cleanup" &&
+          new URL(route.request().url()).searchParams.get("assignment") ===
+            new URL(destination, e2eOrigin).searchParams.get("assignment")
+        ) {
+          reading = true;
+          await readHeld;
+        }
+        return route.continue();
+      });
+      const value = "Private notes during review closure";
+      const leave = page.getByRole("link", { name: "Switch event" });
+      try {
+        await page.getByLabel("Private notes").fill(value);
+        await page
+          .getByRole("button", { name: "Submit review", exact: true })
+          .click();
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: "Submit review", exact: true })
+          .click();
+        await expect.poll(() => confirmed).toBe(true);
+        await expect.poll(() => readStoredDrafts(page)).toContain(value);
+        if (mode !== "exit after response") await leave.click();
+        if (mode === "sign out before cleanup") {
+          await page.evaluate(delayNextRecoveryOpen);
+          await page.getByRole("button", { name: "Sign out" }).click();
+          release();
+          await expect
+            .poll(() => countDraftCopies(page), { timeout: 1800 })
+            .toBe(0);
+          await expect(page).toHaveURL(/\/review\/workbench/);
+          await page.evaluate(() =>
+            window.dispatchEvent(new Event("resume-recovery")),
+          );
+          await expect(page).toHaveURL(/\/demo$/);
+          return;
+        }
+        const unlock = await holdDraftTransaction(page);
+        try {
+          release();
+          await expect(
+            page.getByText("This review is submitted and locked."),
+          ).toBeVisible({ timeout: 2000 });
+          if (mode === "exit after response") {
+            await leave.click();
+            await expect(page).toHaveURL(/\/review\/workbench/, {
+              timeout: 500,
+            });
+          } else {
+            await next.click();
+            await expect.poll(() => reading, { timeout: 1500 }).toBe(true);
+          }
+        } finally {
+          await unlock.evaluate((resume) => resume());
+        }
+        await expect.poll(() => countDraftCopies(page)).toBe(0);
+      } finally {
+        release();
+        finishRead();
+      }
+      if (mode === "exit after response") {
+        await expect(page).toHaveURL(/\/events\/select/);
+      } else {
+        await expect(
+          page.locator('.review-queue-list a[aria-current="page"]'),
+        ).toHaveAttribute("href", destination);
+      }
+    });
+  }
+
+  for (const copy of ["current", "deployed"]) {
+    test(`reopening after submission in another browser retires only the prior review cycle (${copy})`, async ({
+      page,
+      context,
+      browser,
+    }) => {
+      await openReviewWithSecondAssignment(page);
+      await completeReviewScores(page);
+      const assignmentId = await page
+        .locator("#review-score-form input[name=assignmentId]")
+        .inputValue();
+      const path = `/review/workbench?assignment=${assignmentId}`;
+      const notes = page.getByLabel("Private notes");
+      const pause = page.getByRole("button", { name: "Cannot review" });
+      const stale = await context.newPage();
+      await openWorkspaceForSignOut(stale, "success", path);
+      await waitForReviewRecovery(stale);
+      const old = "Private copy before the review was submitted";
+      await notes.fill(old);
+      await pause.click();
+      await expect.poll(() => readStoredDrafts(page)).toContain(old);
+      if (copy === "deployed") await writeDeployedReviewKey(page, false);
+      await page.goto("about:blank");
+      const remote = await browser.newPage({
+        baseURL: e2eOrigin,
+        storageState: await context.storageState(),
+      });
+      try {
+        await openWorkspaceForSignOut(remote, "success", path);
+        await remote
+          .getByRole("button", { name: "Submit review", exact: true })
+          .click();
+        await remote
+          .getByRole("dialog")
+          .getByRole("button", { name: "Submit review", exact: true })
+          .click();
+        await expect(
+          remote.getByText("This review is submitted and locked."),
+        ).toBeVisible();
+      } finally {
+        await remote.close();
+      }
+      await reopenReview(browser, assignmentId);
+      await openWorkspaceForSignOut(page, "success", path);
+      await expect
+        .poll(() => countDraftCopies(page), { timeout: 3000 })
+        .toBe(0);
+      const restore = page.getByRole("button", { name: "Restore local edits" });
+      await expect(
+        stale.getByText("Review closed in another tab", { exact: true }),
+      ).toBeVisible({ timeout: 3000 });
+      await stale.close();
+      await expect(restore).toBeHidden();
+      await expect(
+        page.getByRole("radio", { name: /No conflict/ }),
+      ).not.toBeChecked();
+      await expect(notes).toHaveValue("");
+      const current = "Work started after reopening";
+      await notes.fill(current);
+      await pause.click();
+      await expect.poll(() => readStoredDrafts(page)).toContain(current);
+      await page.reload();
+      await restore.click();
+      await expect(notes).toHaveValue(current);
+      await expect(
+        page.getByRole("radio", { name: /No conflict/ }),
+      ).not.toBeChecked();
+    });
+  }
+
+  for (const reopen of [true, false]) {
+    test(`reselecting a remotely submitted review shows the ${reopen ? "reopened" : "locked"} server answers and allows navigation`, async ({
+      page,
+      context,
+      browser,
+    }) => {
+      await openReviewWithSecondAssignment(page);
+      await completeReviewScores(page);
+      const current = page.locator('.review-queue-list a[aria-current="page"]');
+      const original = await current.getAttribute("href");
+      if (!original) throw new Error("Missing current assignment");
+      const submitted = "Submitted assessment from the other tab";
+      await page.getByLabel("Private notes").fill(submitted);
+      await expect(page.locator(".review-save-state")).toHaveText("Saved");
+      await expect.poll(() => countDraftCopies(page)).toBe(0);
+      const stale = await context.newPage();
+      await openWorkspaceForSignOut(stale, "success", original);
+      const notes = stale.getByLabel("Private notes");
+      await expect(notes).toHaveValue(submitted);
+      await waitForReviewRecovery(stale);
+      await page
+        .getByRole("button", { name: "Submit review", exact: true })
+        .click();
+      const confirm = page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Submit review", exact: true });
+      await expect(confirm).toBeEnabled();
+      await stale.clock.install();
+      await stale.clock.pauseAt(new Date(Date.now() + 2000));
+      await notes.fill("Unsubmitted assessment in this tab");
+      await confirm.click();
+      await expect(
+        stale.getByText("Review closed in another tab", { exact: true }),
+      ).toBeVisible();
+      await stale.clock.resume();
+      const selected = stale.locator(
+        '.review-queue-list a[aria-current="page"]',
+      );
+      if (reopen)
+        await reopenReview(
+          browser,
+          await stale
+            .locator("#review-score-form input[name=assignmentId]")
+            .inputValue(),
+        );
+      await selected.click();
+      if (reopen) {
+        await expect(notes).toBeEditable();
+      } else {
+        await expect(
+          stale.getByText("This review is submitted and locked."),
+        ).toBeVisible();
+        await expect(notes).toBeDisabled();
+      }
+      await expect(notes).toHaveValue(submitted);
+      await expect(
+        stale.locator(".review-note-private .review-note-count"),
+      ).toContainText(`${submitted.length} /`);
+      if (reopen) {
+        await notes.fill("New notes after reopening");
+        await expect(stale.locator(".review-save-state")).toHaveText("Saved", {
+          timeout: 7500,
+        });
+        await stale.reload();
+        await expect(notes).toHaveValue("New notes after reopening");
+      }
+      const next = stale.locator(
+        '.review-queue-list a:not([aria-current]):not([data-status="submitted"])',
+      );
+      const destination = await next.getAttribute("href");
+      await next.click();
+      await expect(selected).toHaveAttribute("href", destination!);
+      await expect(notes).toBeEditable();
+      await stale.close();
+    });
+  }
+
+  async function submitWithWarning(route: Route, response: APIResponse) {
+    // Keep the real submission, revision and destination. Simulate
+    // only a downstream queue failure in the single-fetch reply.
+    const stream = new Response(new Uint8Array(await response.body())).body!;
+    const decoded = await UNSAFE_decodeViaTurboStream(stream, globalThis);
+    await decoded.done;
+    const { data } = decoded.value as {
+      data: {
+        revision: number;
+        submittedAssignmentId: string;
+        nextAssignmentId: string | null;
+      };
+    };
+    const body = `${JSON.stringify([{ _1: 2 }, "data", { _3: 4, _5: 6, _7: 8, _9: 10, _11: 12, _13: 14 }, "ok", false, "committed", true, "message", "Simulated webhook queueing failure.", "revision", data.revision, "submittedAssignmentId", data.submittedAssignmentId, "nextAssignmentId", data.nextAssignmentId])}\n`;
+    await route.fulfill({ response, status: 207, body });
+  }
+
+  for (const selection of ["explicit", "default"]) {
+    test(`a discussion refresh preserves a pending review submission for the ${selection} selection`, async ({
+      page,
+    }) => {
+      await openChairReviews(page);
+      const current = page.locator('.review-queue-list a[aria-current="page"]');
+      const original = await current.getAttribute("href");
+      if (!original) throw new Error("Missing assigned review");
+      if (selection === "explicit") {
+        await current.click();
+        await expect(page).toHaveURL(original);
+      }
+      await completeReviewScores(page);
+      const next = page
+        .locator(
+          '.review-queue-list a:not([aria-current]):not([data-status="submitted"])',
+        )
+        .first();
+      const destination = await next.getAttribute("href");
+      if (!destination) throw new Error("Missing next review");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let committed = false;
+      await page.route("**/review/workbench.data*", async (route) => {
+        if (
+          new URLSearchParams(route.request().postData() ?? "").get(
+            "intent",
+          ) !== "submit"
+        )
+          return route.continue();
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        committed = true;
+        await held;
+        return submitWithWarning(route, response);
+      });
+      const name =
+        selection === "explicit" ? "Submit and open next" : "Submit review";
+      try {
+        await page.getByLabel("Private notes").fill("Chair's final assessment");
+        await page.getByRole("button", { name, exact: true }).click();
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name, exact: true })
+          .click();
+        await expect.poll(() => committed).toBe(true);
+        await expect.poll(() => countDraftCopies(page)).toBe(1);
+        if (selection === "default") await next.click();
+        await postReviewDiscussion(page);
+      } finally {
+        release();
+      }
+      await expect(page).toHaveURL(destination, { timeout: 3500 });
+      await expect(current).toHaveAttribute("href", destination);
+      await expect(
+        page
+          .getByRole("status")
+          .filter({ hasText: "Simulated webhook queueing failure." }),
+      ).toBeVisible({ timeout: 3000 });
+      await expect.poll(() => countDraftCopies(page)).toBe(0);
+    });
+  }
+
+  for (const mode of [
+    "stay",
+    "stay with warning",
+    "open next",
+    "open next with warning",
+    "select another",
+    "rejected",
+    "reopen after failed cleanup",
+  ]) {
+    test(`submitting from the review queue retires only a confirmed draft (${mode})`, async ({
+      page,
+      context,
+      browser,
+    }) => {
+      await openReviewWithSecondAssignment(page);
+      const form = page.locator("#review-score-form");
+      const assignment = form.locator("input[name=assignmentId]");
+      const assignmentId = await assignment.inputValue();
+      await completeReviewScores(page);
+      const note = "Private assessment just before submission";
+      const rejected = mode === "rejected";
+      const restore = page.getByRole("button", { name: "Restore local edits" });
+      const discard = page.getByRole("button", {
+        name: "Discard recovery copy",
+      });
+      if (rejected) {
+        // Leave an unresolved choice visible, then submit the saved review.
+        await page.getByLabel("Private notes").fill(note);
+        await page.getByRole("button", { name: "Cannot review" }).click();
+        await expect.poll(() => readStoredDrafts(page)).toContain(note);
+        await page.reload();
+        await expect(restore).toBeEnabled();
+      }
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const intents: (string | null)[] = [];
+      await page.route("**/review/workbench.data*", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        const payload = new URLSearchParams(route.request().postData() ?? "");
+        const intent = payload.get("intent");
+        intents.push(intent);
+        if (intent !== "submit") return route.continue();
+        if (rejected) payload.delete("conflictAffirmed");
+        const response = await route.fetch(
+          rejected ? { postData: payload.toString() } : {},
+        );
+        expect(response.status()).toBe(rejected ? 422 : 200);
+        await held;
+        if (mode.endsWith("with warning")) {
+          return submitWithWarning(route, response);
+        }
+        await route.fulfill({ response });
+      });
+      const reopen = mode === "reopen after failed cleanup";
+      const choose = mode === "select another";
+      const other = page
+        .locator('.review-queue-list a[data-status="submitted"]')
+        .first();
+      const destination = choose ? await other.getAttribute("href") : null;
+      const submit =
+        mode.startsWith("stay") || choose
+          ? "Submit review"
+          : "Submit and open next";
+      try {
+        if (!rejected) await page.getByLabel("Private notes").fill(note);
+        await form.getByRole("button", { name: submit, exact: true }).click();
+        await expect(page.getByRole("dialog")).toContainText(
+          /permanently discard.*browser recovery copy/i,
+        );
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: submit, exact: true })
+          .click();
+        await expect.poll(() => readStoredDrafts(page)).toContain(note);
+        if (mode === "stay") {
+          await expect(page.getByLabel("Private notes")).toBeDisabled();
+          await expect(
+            form.getByRole("radio", { name: /No conflict/ }),
+          ).toBeDisabled();
+          await expect(
+            form.getByRole("radio", { name: "Accept" }),
+          ).toBeDisabled();
+          await expect(
+            form.getByText("This review is submitted and locked."),
+          ).toBeHidden();
+        }
+        if (rejected) {
+          await expect(restore).toBeDisabled();
+          await expect(discard).toBeDisabled();
+        }
+        if (choose) await other.click();
+        if (reopen) await failNextDraftDelete(page);
+      } finally {
+        release();
+      }
+      if (rejected) {
+        await expect(page.locator(".review-save-state")).toHaveText(
+          "Save failed",
+        );
+        await expect(assignment).toHaveValue(assignmentId);
+        await expect(page.getByLabel("Private notes")).toBeEditable();
+        await expect(restore).toBeEnabled();
+        await expect(discard).toBeEnabled();
+        await expect.poll(() => readStoredDrafts(page)).toContain(note);
+        return;
+      }
+      if (mode.startsWith("stay")) {
+        await expect(page).toHaveURL(
+          `/review/workbench?assignment=${assignmentId}`,
+        );
+        await expect(
+          form.getByText("This review is submitted and locked."),
+        ).toBeVisible();
+        await expect(assignment).toHaveValue(assignmentId);
+        await expect(page.getByLabel("Private notes")).toHaveValue(note);
+      } else if (choose) {
+        await expect
+          .poll(() => intents.length > 1 || page.url().endsWith(destination!))
+          .toBe(true);
+        expect(intents).toEqual(["submit"]);
+        await expect(page).toHaveURL(destination!);
+        await expect(assignment).not.toHaveValue(assignmentId);
+      } else {
+        await expect(assignment).not.toHaveValue(assignmentId);
+        await expect(page.getByLabel("Private notes")).toBeEditable();
+      }
+      if (mode.endsWith("with warning")) {
+        await expect(
+          page
+            .getByRole("status")
+            .filter({ hasText: "Simulated webhook queueing failure." }),
+        ).toBeVisible();
+      } else if (mode === "stay" || mode === "open next") {
+        await expect(
+          page
+            .getByRole("status")
+            .filter({ hasText: "Review submitted with a weighted score" }),
+        ).toBeVisible();
+      }
+      if (!reopen) {
+        await expect.poll(() => countDraftCopies(page)).toBe(0);
+        return;
+      }
+      const retry = page.getByRole("button", { name: "Retry review cleanup" });
+      await expect(retry).toBeVisible();
+      await reopenReview(browser, assignmentId);
+      const reopened = await context.newPage();
+      await openWorkspaceForSignOut(
+        reopened,
+        "success",
+        `/review/workbench?assignment=${assignmentId}`,
+      );
+      await expect
+        .poll(() => countDraftCopies(reopened), { timeout: 3000 })
+        .toBe(0);
+      await expect(
+        reopened.getByRole("button", { name: "Restore local edits" }),
+      ).toBeHidden();
+      await expect(
+        reopened.getByRole("button", { name: "Discard recovery copy" }),
+      ).toBeHidden();
+      const latest = "Work on the reopened assignment";
+      await reopened.getByLabel("Private notes").fill(latest);
+      await reopened.getByRole("button", { name: "Cannot review" }).click();
+      await expect.poll(() => readStoredDrafts(page)).toContain(latest);
+      await retry.click();
+      await expect(retry).toBeHidden();
+      expect(await readStoredDrafts(page)).toContain(latest);
+      await reopened.close();
+    });
+  }
+
+  for (const scenario of [
+    "debounce",
+    "queue navigation",
+    "expired copy",
+    "intervening edit",
+  ]) {
+    const navigate =
+      scenario === "queue navigation" || scenario === "expired copy";
+    test(`review autosave waits for Restore before ${scenario}`, async ({
+      page,
+      context,
+    }) => {
+      await context.addCookies([
+        {
+          url: e2eOrigin,
+          name: "program_cue_demo_identity",
+          value: "evaluator",
+        },
+      ]);
+      await openWorkspaceForSignOut(page, "success", "/review/workbench");
+      await waitForReviewRecovery(page);
+      const notes = page.getByLabel("Private notes");
+      const original = "Restore and save this version";
+      await notes.fill(original);
+      await page.getByRole("button", { name: "Cannot review" }).click();
+      await expect.poll(() => readStoredDrafts(page)).toContain(original);
+      await page.reload();
+      const restore = page.getByRole("button", { name: "Restore local edits" });
+      await expect(restore).toBeEnabled();
+      const saves: (string | null)[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          request.url().includes("review/workbench")
+        )
+          saves.push(
+            new URLSearchParams(request.postData() ?? "").get("privateNotes"),
+          );
+      });
+      const current = page.locator('.review-queue-list a[aria-current="page"]');
+      const href = await current.getAttribute("href");
+      await page.clock.install();
+      const advance =
+        scenario === "expired copy" ? 2 * 24 * 60 * 60 * 1000 : 2000;
+      await page.clock.pauseAt(new Date(Date.now() + advance));
+      await notes.fill("Replace this text without sending it");
+      await page.getByRole("radio", { name: /I have a conflict/ }).check();
+      await page.evaluate(delayNextRecoveryOpen);
+      await restore.click();
+      await expect(
+        page.getByRole("button", { name: "Discard recovery copy" }),
+      ).toBeDisabled();
+      await expect(
+        page.getByRole("button", { name: "Declare conflict and return" }),
+      ).toBeDisabled({ timeout: 1000 });
+      if (navigate)
+        await page
+          .locator(".review-queue-list a:not([aria-current])")
+          .first()
+          .click();
+      if (scenario === "intervening edit")
+        await notes.fill("Changed while restoring");
+      await page.clock.fastForward(1200);
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("resume-recovery")),
+      );
+      if (scenario === "intervening edit" || scenario === "expired copy") {
+        await expect(
+          page.getByText(
+            scenario === "intervening edit"
+              ? /You edited during the recovery check/
+              : /The recovery copy changed, expired or was removed/,
+          ),
+        ).toBeVisible();
+        await page.clock.fastForward(1500);
+        await expect(current).toHaveAttribute("href", href!);
+        expect(saves).toEqual([]);
+        await expect(page.getByText(/Review autosave is paused/)).toBeVisible();
+        if (scenario === "expired copy") {
+          await page.getByRole("button", { name: "Retry recovery" }).click();
+          await expect(
+            page.getByRole("button", { name: "Retry recovery" }),
+          ).toBeHidden();
+          await page.clock.fastForward(1500);
+          expect(saves).toEqual([]);
+          await notes.fill("Use this reviewed text");
+          await page.getByRole("button", { name: "Save draft" }).click();
+          await page.clock.resume();
+          await expect(current).not.toHaveAttribute("href", href!);
+          expect(saves).toEqual(["Use this reviewed text"]);
+          return;
+        }
+        await restore.click();
+        await expect(notes).toHaveValue(original);
+      }
+      await page.clock.resume();
+      await expect.poll(() => saves).toEqual([original]);
+      if (navigate) await expect(current).not.toHaveAttribute("href", href!);
+      else {
+        await expect(notes).toHaveValue(original);
+        await expect(page.locator(".review-save-state")).toHaveText("Saved");
+      }
+      expect(saves).toEqual([original]);
+    });
+  }
+
+  for (const change of ["discarded", "replaced", "expired", "unchanged"]) {
+    test(`review recovery rechecks the ${change} copy without a channel`, async ({
+      page,
+      context,
+    }) => {
+      await context.addCookies([
+        {
+          url: e2eOrigin,
+          name: "program_cue_demo_identity",
+          value: "evaluator",
+        },
+      ]);
+      await openWorkspaceForSignOut(page, "success", "/review/workbench");
+      await waitForReviewRecovery(page);
+      const original = "Private notes from a previous edit";
+      const notes = page.getByLabel("Private notes");
+      await notes.fill(original);
+      await page.getByRole("button", { name: "Cannot review" }).click();
+      await expect.poll(() => readStoredDrafts(page)).toContain(original);
+
+      const stale = await context.newPage();
+      await stale.addInitScript(() => {
+        Object.defineProperty(window, "BroadcastChannel", { value: undefined });
+      });
+      const saves: string[] = [];
+      stale.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          request.url().includes("review/workbench")
+        )
+          saves.push(request.url());
+      });
+      await openWorkspaceForSignOut(stale, "success", "/review/workbench");
+      const restore = stale.getByRole("button", {
+        name: "Restore local edits",
+      });
+      await expect(restore).toBeVisible();
+      const editor = stale.getByLabel("Private notes");
+      const baseline = await editor.inputValue();
+      const replacement = "Replacement from a later edit";
+      if (change === "unchanged") {
+        await stale.evaluate(delayNextRecoveryOpen);
+        await restore.click();
+        await expect(
+          stale.getByRole("button", { name: "Discard recovery copy" }),
+        ).toBeDisabled();
+        const latest = "I typed while checking the previous notes";
+        await editor.fill(latest);
+        await stale.evaluate(() =>
+          window.dispatchEvent(new Event("resume-recovery")),
+        );
+        await expect(
+          stale.getByText(/You edited during the recovery check/),
+        ).toBeVisible();
+        await expect(editor).toHaveValue(latest);
+        await expect(restore).toBeEnabled();
+        return;
+      }
+      if (change === "expired") {
+        await stale.clock.setFixedTime(
+          new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+        );
+      } else if (change === "replaced") {
+        await page.keyboard.press("Escape");
+        await notes.fill(replacement);
+        await page.getByRole("button", { name: "Cannot review" }).click();
+        await expect.poll(() => readStoredDrafts(page)).toContain(replacement);
+      } else {
+        await page.reload();
+        await page
+          .getByRole("button", { name: "Discard recovery copy" })
+          .click();
+        await expect.poll(() => countDraftCopies(page)).toBe(0);
+      }
+      await restore.click();
+      await expect(
+        stale.getByText(/The recovery copy changed, expired or was removed/),
+      ).toBeVisible();
+      await expect(restore).toBeHidden();
+      await expect(editor).toHaveValue(baseline);
+      await stale.getByRole("button", { name: "Retry recovery" }).click();
+      if (change === "replaced") {
+        await restore.click();
+        await expect(editor).toHaveValue(replacement);
+      } else {
+        await expect.poll(() => countDraftCopies(page)).toBe(0);
+        await expect(restore).toBeHidden();
+      }
+      expect(saves).toEqual([]);
+    });
+  }
+
+  for (const action of ["abstain", "conflict"]) {
+    test(`rejected ${action} keeps the review reason and returns keyboard focus`, async ({
+      page,
+      context,
+    }) => {
+      await context.addCookies([
+        {
+          url: e2eOrigin,
+          name: "program_cue_demo_identity",
+          value: "evaluator",
+        },
+      ]);
+      await openWorkspaceForSignOut(page, "success", "/review/workbench");
+      const conflict = action === "conflict";
+      if (conflict)
+        await page.getByRole("radio", { name: /I have a conflict/ }).check();
+      const trigger = page.getByRole("button", {
+        name: conflict ? "Declare conflict and return" : "Cannot review",
+        exact: true,
+      });
+      await trigger.click();
+      const dialog = page.getByRole("dialog", {
+        name: conflict ? "Declare a conflict" : "Cannot review this assignment",
+      });
+      const reason = dialog.getByLabel("Reason");
+      const value = conflict ? "I know one of the speakers." : "unavailable";
+      if (conflict) await reason.fill(value);
+      else await reason.selectOption(value);
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route("**/review/workbench.data*", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        const body = new URLSearchParams(route.request().postData() ?? "");
+        body.set("reason", conflict ? "short" : "invalid");
+        const response = await route.fetch({ postData: body.toString() });
+        expect(response.status()).toBe(422);
+        await wait;
+        await route.fulfill({ response });
+      });
+      const response = page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().includes("/review/workbench.data"),
+      );
+      await dialog
+        .getByRole("button", {
+          name: conflict ? "Declare and recuse" : "Return without review",
+        })
+        .click();
+      try {
+        await expect(reason).toBeDisabled({ timeout: 2500 });
+      } finally {
+        release();
+      }
+      expect((await response).status()).toBe(422);
+      await expect(dialog.getByRole("alert")).toBeFocused();
+      await expect(reason).toHaveValue(value);
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+    });
+  }
+
+  for (const missed of [false, true]) {
+    test(`returning a review cancels a debounced write in another tab ${missed ? "without notification" : "with notification"}`, async ({
+      page,
+      context,
+    }) => {
+      await context.addCookies([
+        {
+          url: e2eOrigin,
+          name: "program_cue_demo_identity",
+          value: "evaluator",
+        },
+      ]);
+      await openWorkspaceForSignOut(page, "success", "/review/workbench");
+      const closing = await context.newPage();
+      await openWorkspaceForSignOut(closing, "success", "/review/workbench");
+      if (missed)
+        await closing.evaluate(() => {
+          BroadcastChannel.prototype.postMessage = () => {};
+        });
+      const queue = closing
+        .getByRole("navigation", { name: "Assigned review sources" })
+        .getByRole("link");
+      await expect(queue).toHaveCount(2);
+      await closing.getByRole("button", { name: "Cannot review" }).click();
+      const dialog = closing.getByRole("dialog", {
+        name: "Cannot review this assignment",
+      });
+      await dialog.getByLabel("Reason").selectOption("unavailable");
+      await waitForReviewRecovery(page);
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 2000));
+      const notes = page.getByLabel("Private notes");
+      await notes.fill(
+        "Private notes typed just before another tab returned the assignment",
+      );
+      await expect.poll(() => readStoredDrafts(page)).toBe("[]");
+      await dialog
+        .getByRole("button", { name: "Return without review" })
+        .click();
+      await expect(queue).toHaveCount(1);
+      if (!missed) await expect(notes).toBeDisabled({ timeout: 2000 });
+      await page.clock.fastForward(750);
+      await page.clock.resume();
+      await expect.poll(() => readStoredDrafts(page)).toBe("[]");
+      await expect(notes).toBeDisabled({ timeout: 3000 });
+      await expect(
+        page.getByText("Review closed in another tab", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Save draft", exact: true }),
+      ).toBeDisabled();
+      await expect.poll(() => readStoredDrafts(page)).toBe("[]");
+      await closing.close();
+    });
+  }
+
+  for (const action of [
+    "abstain",
+    "conflict",
+    "retry cleanup",
+    "abstain with deployed copy",
+    "abstain with warning",
+    "conflict with warning",
+  ]) {
+    test(`returning an assignment clears its unresolved private review copy (${action})`, async ({
+      page,
+      context,
+    }) => {
+      const conflict = action.startsWith("conflict");
+      const warning = action.endsWith("with warning");
+      const delayed = "Assignment returned. Test-only live update warning.";
+      await context.addCookies([
+        {
+          url: e2eOrigin,
+          name: "program_cue_demo_identity",
+          value: "evaluator",
+        },
+      ]);
+      await openWorkspaceForSignOut(page, "success", "/review/workbench");
+      const queue = page
+        .getByRole("navigation", { name: "Assigned review sources" })
+        .getByRole("link");
+      await expect(queue).toHaveCount(2);
+      await waitForReviewRecovery(page);
+      await page
+        .getByLabel("Private notes")
+        .fill("Private assessment pending review");
+      // Pause the server debounce without interrupting the local write.
+      await page.getByRole("button", { name: "Cannot review" }).click();
+      await expect
+        .poll(() => readStoredDrafts(page))
+        .toContain("Private assessment pending review");
+      await page.reload();
+      await expect(
+        page.getByRole("button", { name: "Restore local edits" }),
+      ).toBeVisible();
+      if (action === "retry cleanup") await failNextDraftDelete(page);
+      if (action === "abstain with deployed copy")
+        await writeDeployedReviewKey(page, false);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const intents: (string | null)[] = [];
+      let returning = false;
+      await page.route("**/review/workbench.data*", async (route) => {
+        if (route.request().method() === "POST") {
+          intents.push(
+            new URLSearchParams(route.request().postData() ?? "").get("intent"),
+          );
+          if (warning) {
+            return returnWithWarning(route, delayed);
+          }
+        } else {
+          const routes = new URL(route.request().url()).searchParams.get(
+            "_routes",
+          );
+          if (
+            !routes ||
+            routes.split(",").includes("routes/review-workbench")
+          ) {
+            returning = true;
+            await held;
+          }
+        }
+        await route.continue();
+      });
+      if (conflict) {
+        await page.getByRole("radio", { name: /I have a conflict/ }).check();
+        await page
+          .getByRole("button", { name: "Declare conflict and return" })
+          .click();
+        const dialog = page.getByRole("dialog", { name: "Declare a conflict" });
+        await dialog.getByLabel("Reason").fill("I know one of the speakers.");
+        await dialog
+          .getByRole("button", { name: "Declare and recuse" })
+          .click();
+      } else {
+        await page.getByRole("button", { name: "Cannot review" }).click();
+        const dialog = page.getByRole("dialog", {
+          name: "Cannot review this assignment",
+        });
+        await dialog.getByLabel("Reason").selectOption("unavailable");
+        await dialog
+          .getByRole("button", { name: "Return without review" })
+          .click();
+      }
+      try {
+        await expect.poll(() => returning).toBe(true);
+        await expect(page.locator(".review-save-state")).not.toHaveText(
+          "Saving…",
+        );
+        await expect(
+          page.getByRole("button", { name: "Save draft" }),
+        ).toBeDisabled({ timeout: 1000 });
+        await page
+          .locator("#review-score-form")
+          .evaluate((form: HTMLFormElement) =>
+            form.requestSubmit(
+              form.querySelector<HTMLButtonElement>('button[value="save"]'),
+            ),
+          );
+      } finally {
+        release();
+      }
+      await expect(queue).toHaveCount(1);
+      const message = warning
+        ? delayed
+        : conflict
+          ? "Conflict declared. The assignment was returned for reassignment."
+          : "Assignment returned without a review.";
+      await expect(
+        page.getByRole("status").filter({ hasText: message }),
+      ).toBeVisible({ timeout: 3000 });
+      expect(intents).toEqual([conflict ? "conflict" : "abstain"]);
+      const retry = page.getByRole("button", { name: "Retry review cleanup" });
+      if (action === "retry cleanup") {
+        await expect(retry).toBeVisible();
+        expect(await readStoredDrafts(page)).toContain(
+          "Private assessment pending review",
+        );
+        await retry.click();
+      }
+      await expect.poll(() => countDraftCopies(page)).toBe(0);
+      await expect(retry).toBeHidden();
+      await expect(
+        page.getByRole("button", { name: "Restore local edits" }),
+      ).toBeHidden();
+    });
+  }
+
+  test("slow review storage preserves feedback while the server save is pending", async ({
+    page,
+    context,
+  }) => {
+    await context.addCookies([
+      { url: e2eOrigin, name: "program_cue_demo_identity", value: "evaluator" },
+    ]);
+    await openWorkspaceForSignOut(page, "success", "/review/workbench");
+    const feedback = page.getByLabel("Applicant feedback");
+    await expect(feedback).toBeEditable();
+    await waitForReviewRecovery(page);
+    const unlock = await holdDraftTransaction(page);
+    let release!: () => void;
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let pending = false;
+    await page.route("**/review/workbench.data*", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      pending = true;
+      await resume;
+      await route.continue();
+    });
+    try {
+      await feedback.fill("Pending assessment");
+      await expect.poll(() => pending).toBe(true);
+      await unlock.evaluate((resume) => resume());
+      await expect
+        .poll(() => readStoredDrafts(page))
+        .toContain("Pending assessment");
+    } finally {
+      release();
+    }
+    await expect.poll(() => countDraftCopies(page)).toBe(0);
+    await page.reload();
+    await expect(feedback).toHaveValue("Pending assessment");
+  });
+
+  test("continued review edits retire the last acknowledged browser copy", async ({
+    page,
+    context,
+  }) => {
+    await context.addCookies([
+      { url: e2eOrigin, name: "program_cue_demo_identity", value: "evaluator" },
+    ]);
+    await openWorkspaceForSignOut(page, "success", "/review/workbench");
+    const feedback = page.getByLabel("Applicant feedback");
+    const revision = page.locator("#review-score-form input[name=revision]");
+    await expect(feedback).toBeEditable();
+    await waitForReviewRecovery(page);
+    const initial = Number(await revision.inputValue());
+    let release!: () => void;
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let saves = 0;
+    await page.route("**/review/workbench.data*", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      const response = await route.fetch();
+      if (++saves === 1) await resume;
+      await route.fulfill({ response });
+    });
+    try {
+      await feedback.fill("First assessment");
+      await expect.poll(() => saves).toBe(1);
+      await feedback.fill("Updated assessment");
+      await expect
+        .poll(() => readStoredDrafts(page))
+        .toContain("Updated assessment");
+    } finally {
+      release();
+    }
+    await expect(revision).toHaveValue(String(initial + 2), { timeout: 10000 });
+    await expect.poll(() => countDraftCopies(page)).toBe(0);
+    await page.reload();
+    await expect(feedback).toHaveValue("Updated assessment");
+    await waitForReviewRecovery(page);
+    await expect(
+      page.getByRole("button", { name: "Restore local edits" }),
+    ).toHaveCount(0);
   });
 
   test("resource navigation before the first local write preserves the new editor", async ({

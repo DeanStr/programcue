@@ -185,6 +185,7 @@ async function getReviewerWorkspaceD1(
   const assignments = await context.env.DB.prepare(
     `
       SELECT a.id, a.round_id AS roundId, a.status, a.revision, a.due_at AS dueAt,
+             a.assigned_at AS assignedAt,
              a.submission_id AS submissionId, a.session_id AS sessionId,
              submission.public_reference AS submissionReference,
              submission.submitted_snapshot_json AS submissionSnapshotJson,
@@ -228,6 +229,7 @@ async function getReviewerWorkspaceD1(
       roundId: string;
       status: string;
       revision: number;
+      assignedAt: number;
       dueAt: number | null;
       submissionId: string | null;
       sessionId: string | null;
@@ -327,7 +329,7 @@ async function getReviewerWorkspaceD1(
       recommendationChoices: [],
       attachments: [],
     };
-  const [criteria, source, review, attachments] = await Promise.all([
+  const [criteria, source, selectedReview, attachments] = await Promise.all([
     context.env.DB.prepare(
       `
         SELECT c.id, c.name, c.description, c.input_type AS inputType,
@@ -389,10 +391,15 @@ async function getReviewerWorkspaceD1(
       }>(),
     context.env.DB.prepare(
       `
-        SELECT r.id, r.status, r.scores_json AS scoresJson, r.weighted_score AS weightedScore,
+        SELECT a.status AS assignmentStatus, a.revision AS assignmentRevision,
+               a.assigned_at AS assignmentTime,
+               r.id, r.status, r.scores_json AS scoresJson, r.weighted_score AS weightedScore,
                r.recommendation, r.confidence, r.submitter_feedback AS submitterFeedback,
                r.private_notes AS privateNotes,
                r.conflict_affirmed_at AS conflictAffirmedAt, r.revision,
+               (SELECT MAX(history.revision_number) FROM review_revisions history
+                 WHERE history.event_id = r.event_id AND history.review_id = r.id
+                   AND history.save_kind = 'reopened') AS reopenedRevision,
                r.ai_suggestion_id AS aiSuggestionId,
                r.imported_criterion_ids_json AS importedCriterionIdsJson,
                r.confirmed_ai_criterion_ids_json AS confirmedAiCriterionIdsJson,
@@ -418,6 +425,9 @@ async function getReviewerWorkspaceD1(
     )
       .bind(viewer.organisationId, selected.id, viewer.eventId, viewer.personId)
       .first<{
+        assignmentStatus: string;
+        assignmentRevision: number;
+        assignmentTime: number;
         id: string;
         status: string;
         scoresJson: string;
@@ -428,6 +438,7 @@ async function getReviewerWorkspaceD1(
         privateNotes: string | null;
         conflictAffirmedAt: number | null;
         revision: number;
+        reopenedRevision: number | null;
         aiSuggestionId: string | null;
         importedCriterionIdsJson: string;
         confirmedAiCriterionIdsJson: string;
@@ -490,27 +501,50 @@ async function getReviewerWorkspaceD1(
       `Evaluation assignment ${selected.id} lost its source target.`,
     );
   }
-  if (review) {
+  if (!selectedReview && selected.status === "submitted")
+    throw new EvaluationStateError("The submitted assignment has no review.");
+  let review = null;
+  if (selectedReview) {
+    // Submission or reopening can overtake the queue read. The selected
+    // entry also belongs to the queue. Pair its state with the review
+    // from the same statement before the browser records a closure.
+    const { assignmentStatus, assignmentRevision, assignmentTime, ...details } =
+      selectedReview;
+    if (
+      assignmentTime !== selected.assignedAt ||
+      assignmentStatus === "recused" ||
+      assignmentStatus === "cancelled"
+    )
+      throw new Response("Review assignment not found", { status: 404 });
+    const closed =
+      details.status === "submitted" || details.status === "locked";
+    if ((assignmentStatus === "submitted") !== closed)
+      throw new EvaluationStateError(
+        "The assignment and review have inconsistent submission statuses.",
+      );
+    selected.status = assignmentStatus;
+    selected.revision = assignmentRevision;
     const snapshot = parseRecommendationChoicesJson(
-      review.recommendationChoicesSnapshotJson,
-      `Review ${review.id}`,
+      details.recommendationChoicesSnapshotJson,
+      `Review ${details.id}`,
     );
     if (
       JSON.stringify(snapshot) !==
       JSON.stringify(selected.recommendationChoices)
     ) {
       throw new EvaluationStateError(
-        `Review ${review.id} does not match its assigned recommendation choices.`,
+        `Review ${details.id} does not match its assigned recommendation choices.`,
       );
     }
     if (
-      review.recommendation !== null &&
-      !snapshot.some((choice) => choice.id === review.recommendation)
+      details.recommendation !== null &&
+      !snapshot.some((choice) => choice.id === details.recommendation)
     ) {
       throw new EvaluationStateError(
-        `Review ${review.id} has an invalid persisted recommendation.`,
+        `Review ${details.id} has an invalid persisted recommendation.`,
       );
     }
+    review = details;
   }
   let selectedSubmissionSnapshot: ReturnType<
     typeof requireSubmittedSnapshot

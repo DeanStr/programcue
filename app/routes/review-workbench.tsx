@@ -14,11 +14,18 @@ export function shouldRevalidate({
   actionResult,
   defaultShouldRevalidate,
 }: ShouldRevalidateFunctionArgs) {
-  return actionResult &&
+  // The workbench keeps the closing fetcher mounted through history
+  // navigation. It retires recovery and loads the intended queue entry.
+  // An earlier unqualified read could select another assignment first.
+  if (
+    actionResult &&
     typeof actionResult === "object" &&
-    "clearedAssignmentId" in actionResult
-    ? false
-    : defaultShouldRevalidate;
+    ("clearedAssignmentId" in actionResult ||
+      ("submittedAssignmentId" in actionResult &&
+        actionResult.submittedAssignmentId))
+  )
+    return false;
+  return defaultShouldRevalidate;
 }
 
 export default function ReviewWorkbench({ loaderData }: Route.ComponentProps) {

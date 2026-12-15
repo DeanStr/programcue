@@ -1,16 +1,49 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useFetcher, useNavigate } from "react-router";
 import {
-  clearDraftRecoveryScope,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  useBlocker,
+  useFetcher,
+  useLocation,
+  useNavigate,
+  useNavigation,
+} from "react-router";
+import {
+  closeReviewRecovery,
+  type DraftRecoveryScope,
+  draftRecoveryKey,
+  isDraftSignOutPending,
   useDraftRecovery,
 } from "~/platform/drafts/draft-recovery";
 import { useReviewWorkbenchAi } from "./review-workbench-ai";
 import {
   isReviewRecoveryPayload,
+  type RetainedReviewEdits,
   type ReviewRecoveryPayload,
   type ReviewWorkbenchAction,
+  type ReviewWorkbenchActionData,
   type ReviewWorkbenchLoaderData,
 } from "./review-workbench-contract";
+
+type ClosedReview = {
+  scope: DraftRecoveryScope;
+  submittedRevision: number | null;
+};
+
+function awaitingReviewRemoval(
+  pending: Set<ClosedReview>,
+  owner: { eventId: string; personId: string },
+) {
+  return [...pending].some(
+    ({ scope }) =>
+      scope.eventId === owner.eventId && scope.personId === owner.personId,
+  );
+}
 
 export function reviewSaveCoversCurrentEdits(
   savedEditGeneration: number | null,
@@ -30,9 +63,52 @@ export function reviewCanAdoptServerPayload(
 }
 export function useReviewWorkbenchDraft({
   viewer,
-  workspace,
+  workspace: loaded,
 }: ReviewWorkbenchLoaderData) {
-  const assignmentKey = workspace.selected?.id ?? "no-assignment";
+  // An independent discussion post can revalidate the submitted revision
+  // or select a different default assignment before the POST returns.
+  // Keep the closing request, queue and cleanup on their original record.
+  const { pathname, search, key: locationKey } = useLocation();
+  const [pendingClose, setPendingClose] = useState<{
+    locationKey: string;
+    eventId: string;
+    personId: string;
+    workspace: ReviewWorkbenchLoaderData["workspace"];
+  }>();
+  const pinned =
+    pendingClose?.locationKey === locationKey &&
+    pendingClose.eventId === viewer.eventId &&
+    pendingClose.personId === viewer.personId;
+  const workspace = pinned ? pendingClose.workspace : loaded;
+  // An assignment ID can be reused after a demo reset. Drafts and closure
+  // markers belong to one assignment, including its later review revisions.
+  const selectedAssignmentId = workspace.selected?.id ?? null;
+  const assignedAt = workspace.selected?.assignedAt;
+  const reopenedRevision = workspace.review?.reopenedRevision;
+  const reviewScope = useMemo(
+    () =>
+      selectedAssignmentId
+        ? {
+            eventId: viewer.eventId,
+            personId: viewer.personId,
+            recordType: "review",
+            recordId: selectedAssignmentId,
+            assignedAt,
+          }
+        : null,
+    [viewer.eventId, viewer.personId, selectedAssignmentId, assignedAt],
+  );
+  // Submission and reopening both start a fresh form. The last reopen
+  // stays stable as subsequent autosaves advance the editable revision.
+  const assignmentKey = JSON.stringify([
+    viewer.eventId,
+    viewer.personId,
+    selectedAssignmentId,
+    assignedAt,
+    workspace.selected?.status === "submitted"
+      ? workspace.review?.revision
+      : reopenedRevision,
+  ]);
   const fetcher = useFetcher<ReviewWorkbenchAction>({
     key: `review-workbench:${assignmentKey}`,
   });
@@ -42,7 +118,13 @@ export function useReviewWorkbenchDraft({
   const editGeneration = useRef(0);
   const serverSyncedEditGeneration = useRef(0);
   const inFlightSaveGeneration = useRef<number | null>(null);
-  const recoveryAssignmentKey = useRef(assignmentKey);
+  const visit = JSON.stringify([viewer.eventId, viewer.personId, locationKey]);
+  const previousEditor = useRef({
+    visit,
+    assignmentKey,
+    selected: workspace.selected,
+  });
+  const [retainedEdits, setRetainedEdits] = useState<RetainedReviewEdits[]>([]);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [abstentionOpen, setAbstentionOpen] = useState(false);
   const [submitMode, setSubmitMode] = useState<"stay" | "next" | null>(null);
@@ -56,23 +138,152 @@ export function useReviewWorkbenchDraft({
     workspace.review?.revision ?? 0,
   );
   const acknowledgedRevisionRef = useRef(acknowledgedRevision);
-  const [pendingNavigation, setPendingNavigation] = useState<{
+  const [queuedNavigation, setQueuedNavigation] = useState<{
+    assignmentKey: string;
     href: string;
-    sawSaveInFlight: boolean;
   } | null>(null);
-  const readOnly = workspace.selected?.status === "submitted";
+  // A history change or an ordinary queue link can supersede a blocked
+  // selection. Ignore it before effects can submit the newly mounted form.
+  const pendingNavigation =
+    queuedNavigation?.assignmentKey === assignmentKey
+      ? queuedNavigation.href
+      : null;
+  const returned =
+    !!selectedAssignmentId &&
+    fetcher.state === "idle" &&
+    fetcher.data?.clearedAssignmentId === selectedAssignmentId;
+  // The result belongs to this assignment until its explicit destination
+  // loads. A reopened review has a higher revision than this submission.
+  const submission =
+    selectedAssignmentId &&
+    fetcher.state === "idle" &&
+    fetcher.data?.submittedAssignmentId === selectedAssignmentId &&
+    typeof fetcher.data.revision === "number" &&
+    fetcher.data.revision >= (workspace.review?.revision ?? 0)
+      ? fetcher.data
+      : null;
+  const readOnly = workspace.selected?.status === "submitted" || !!submission;
+  // A final request must freeze the submitted values without claiming
+  // success or stopping local recovery before it is acknowledged.
+  const intent = fetcher.formData?.get("intent");
+  const [closedReview, setClosedReview] = useState<{
+    assignmentKey: string;
+    revision: number;
+  } | null>(null);
+  const closedElsewhere =
+    !readOnly &&
+    !returned &&
+    closedReview?.assignmentKey === assignmentKey &&
+    closedReview.revision === acknowledgedRevision;
+  const onReviewClosed = useCallback(() => {
+    setClosedReview({ assignmentKey, revision: acknowledgedRevision });
+    setConflictOpen(false);
+    setAbstentionOpen(false);
+    setSubmitMode(null);
+    setQueuedNavigation(null);
+  }, [assignmentKey, acknowledgedRevision]);
+  const closing =
+    intent === "submit" || intent === "conflict" || intent === "abstain";
+  useEffect(() => {
+    if (closing && !pinned) {
+      setPendingClose({
+        locationKey,
+        eventId: viewer.eventId,
+        personId: viewer.personId,
+        workspace,
+      });
+    } else if (
+      pendingClose &&
+      (!pinned || (!closing && !submission && !returned))
+    ) {
+      setPendingClose(undefined);
+    }
+  }, [
+    closing,
+    locationKey,
+    pendingClose,
+    pinned,
+    returned,
+    submission,
+    viewer.eventId,
+    viewer.personId,
+    workspace,
+  ]);
+  // Keep the keyed fetcher mounted until it acknowledges the closure.
+  // The event switcher and demo role switch perform full document loads,
+  // so they must also wait for IndexedDB to commit before leaving.
+  // Sign-out performs its own global cleanup and must never wait for
+  // an unrelated request or be replaced by its queue navigation.
+  const signingOut = useNavigation().location?.pathname === "/sign-out";
+  const pendingRemovals = useRef(new Set<ClosedReview>());
+  const documentExit = useRef<{
+    leave: () => void;
+    awaitingResponse: boolean;
+    eventId: string;
+    personId: string;
+  } | null>(null);
+  const blockedNavigation = useBlocker(({ nextLocation }) => {
+    // All subsequent router navigation supersedes a deferred document
+    // exit, even while the new destination or cleanup is pending.
+    documentExit.current = null;
+    if (nextLocation.pathname === "/sign-out") return false;
+    return closing || signingOut || isDraftSignOutPending();
+  });
+  function deferDocumentExit(leave: () => void) {
+    if (isDraftSignOutPending() || signingOut) return true;
+    if (!closing && !awaitingReviewRemoval(pendingRemovals.current, viewer))
+      return false;
+    if (blockedNavigation.state === "blocked") blockedNavigation.reset();
+    setQueuedNavigation(null);
+    documentExit.current = {
+      leave,
+      awaitingResponse: closing,
+      eventId: viewer.eventId,
+      personId: viewer.personId,
+    };
+    return true;
+  }
+  const editingLocked = closedElsewhere || readOnly || returned || closing;
+  const submittedRevision =
+    submission?.revision ??
+    (workspace.selected?.status === "submitted"
+      ? workspace.review?.revision
+      : null);
   const revision = acknowledgedRevision;
   const committedWarning = Boolean(
     fetcher.data &&
       "committed" in fetcher.data &&
       fetcher.data.committed === true,
   );
+  // A retry retains the previous action data until it settles. A queue
+  // selection during that request belongs to the new attempt.
   const saveFailed = Boolean(
-    fetcher.data &&
+    fetcher.state === "idle" &&
+      fetcher.data &&
       !committedWarning &&
       ("error" in fetcher.data || ("ok" in fetcher.data && !fetcher.data.ok)),
   );
-  const handledSubmission = useRef<string | null>(null);
+  const handledClosure = useRef<typeof fetcher.data>(undefined);
+  // The destination has a fresh form and fetcher. Carry only the completed
+  // submission or return notice across this navigation, never its editing state.
+  const [carriedNotice, setCarriedNotice] = useState<{
+    eventId: string;
+    personId: string;
+    destination: string;
+    result: ReviewWorkbenchActionData;
+  }>();
+  const completionNotice =
+    carriedNotice?.destination === pathname + search &&
+    carriedNotice.eventId === viewer.eventId &&
+    carriedNotice.personId === viewer.personId &&
+    fetcher.state === "idle" &&
+    !fetcher.data
+      ? carriedNotice.result
+      : undefined;
+  useEffect(() => {
+    if (carriedNotice && !submission && !returned && !completionNotice)
+      setCarriedNotice(undefined);
+  }, [carriedNotice, submission, returned, completionNotice]);
   const serverRecoveryPayload = useMemo<ReviewRecoveryPayload>(
     () => ({
       scores: Object.fromEntries(
@@ -107,7 +318,7 @@ export function useReviewWorkbenchDraft({
     unchangedAiCriterionIds,
     applyReviewerAiSuggestion,
     setAiCriterionConfirmed,
-  } = useReviewWorkbenchAi(workspace, recoveryPayload, readOnly);
+  } = useReviewWorkbenchAi(workspace, recoveryPayload, editingLocked);
   const restoreReview = useCallback(
     (payload: ReviewRecoveryPayload) => {
       const form = formRef.current;
@@ -158,22 +369,21 @@ export function useReviewWorkbenchDraft({
     [setSuggestionImport, setConfirmedAiCriterionIds],
   );
   const recovery = useDraftRecovery({
-    scope: workspace.selected
-      ? {
-          eventId: viewer.eventId,
-          personId: viewer.personId,
-          recordType: "review",
-          recordId: workspace.selected.id,
-        }
-      : null,
+    scope: reviewScope,
     serverRevision: revision,
     payload: recoveryPayload,
     dirty,
     onRestore: restoreReview,
+    onRecordClosed: onReviewClosed,
+    // Reopening increments the submitted revision. A different browser
+    // may never have seen the review while it was locked.
+    reviewClosedThrough:
+      reopenedRevision == null ? undefined : reopenedRevision - 1,
     isPayloadCompatible: isReviewRecoveryPayload,
-    enabled: Boolean(workspace.selected && !readOnly),
+    enabled: Boolean(
+      workspace.selected && !readOnly && !returned && !closedElsewhere,
+    ),
   });
-  const selectedAssignmentId = workspace.selected?.id ?? null;
   const clearAutosaveTimer = useCallback(() => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = null;
@@ -182,14 +392,21 @@ export function useReviewWorkbenchDraft({
     clearAutosaveTimer();
     setDirty(false);
   }, [clearAutosaveTimer]);
+  const actionsLocked =
+    editingLocked ||
+    recovery.pendingChoice !== null ||
+    fetcher.state !== "idle";
+  // A failed restore or discard must not send the text the reviewer was
+  // trying to replace. An explicit Save draft remains available.
+  const autosavePaused = actionsLocked || recovery.choiceFailed;
   const flushAutosave = useCallback(() => {
     // Fetcher idleness can arrive before the acknowledgement effect advances
     // the revision. Keep ownership of that save until it is processed, so a
     // queued navigation cannot submit newer edits with the previous revision.
     if (
+      autosavePaused ||
       !dirty ||
       saveFailed ||
-      fetcher.state !== "idle" ||
       inFlightSaveGeneration.current !== null ||
       !formRef.current
     )
@@ -198,63 +415,94 @@ export function useReviewWorkbenchDraft({
     values.set("intent", "save");
     values.set("revision", String(revision));
     inFlightSaveGeneration.current = editGeneration.current;
-    cancelAutosave();
+    // Keep recovery eligible until the server acknowledges this edit.
+    clearAutosaveTimer();
+    recovery.beginSubmission();
     void fetcher.submit(values, { method: "post" });
     return true;
   }, [
-    cancelAutosave,
+    clearAutosaveTimer,
     dirty,
-    fetcher.state,
+    autosavePaused,
     fetcher.submit,
+    recovery.beginSubmission,
     revision,
     saveFailed,
   ]);
+  // A submitted or returned assignment is closed. Remove its private
+  // snapshot even when the editor never adopted that recovery copy.
+  const [unremoved, setUnremoved] = useState<ClosedReview[]>([]);
+  const removeClosedReview = useCallback(async (closed: ClosedReview) => {
+    const { scope, submittedRevision } = closed;
+    const key = draftRecoveryKey(scope);
+    const matches = (item: ClosedReview) =>
+      draftRecoveryKey(item.scope) === key &&
+      item.submittedRevision === submittedRevision;
+    pendingRemovals.current.add(closed);
+    try {
+      await closeReviewRecovery(scope, submittedRevision);
+      setUnremoved((previous) => previous.filter((item) => !matches(item)));
+    } catch {
+      setUnremoved((previous) => [
+        ...previous.filter((item) => !matches(item)),
+        closed,
+      ]);
+      return;
+    }
+    for (const entry of pendingRemovals.current) {
+      if (matches(entry)) pendingRemovals.current.delete(entry);
+    }
+    const exit = documentExit.current;
+    if (
+      exit &&
+      !exit.awaitingResponse &&
+      !awaitingReviewRemoval(pendingRemovals.current, exit)
+    ) {
+      documentExit.current = null;
+      if (!isDraftSignOutPending()) exit.leave();
+    }
+  }, []);
+  const failedCleanup = unremoved.find(
+    ({ scope }) =>
+      scope.eventId === viewer.eventId && scope.personId === viewer.personId,
+  );
   useEffect(() => {
-    if (!readOnly || !selectedAssignmentId) return;
-    void clearDraftRecoveryScope({
-      eventId: viewer.eventId,
-      personId: viewer.personId,
-      recordType: "review",
-      recordId: selectedAssignmentId,
-    });
-  }, [readOnly, selectedAssignmentId, viewer.eventId, viewer.personId]);
+    // Loading an already submitted review also retires any unresolved
+    // copy. The submitting fetcher handles its own acknowledgement below.
+    if (!readOnly || submission || !reviewScope) return;
+    if (submittedRevision === undefined)
+      throw new Error("The submitted review revision is missing.");
+    void removeClosedReview({ scope: reviewScope, submittedRevision });
+  }, [
+    readOnly,
+    submission,
+    submittedRevision,
+    removeClosedReview,
+    reviewScope,
+  ]);
   const handledSavedRevision = useRef<number | null>(null);
-  const handledConflict = useRef<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each edit generation deliberately restarts the autosave timer even though the generation value is not submitted.
   useEffect(() => {
     if (
-      readOnly ||
+      autosavePaused ||
       conflictOpen ||
       abstentionOpen ||
       submitMode !== null ||
       saveFailed ||
-      !dirty ||
-      fetcher.state !== "idle"
+      !dirty
     )
       return;
     if (!formRef.current) return;
-    saveTimer.current = setTimeout(() => {
-      if (!formRef.current) return;
-      const values = new FormData(formRef.current);
-      values.set("intent", "save");
-      values.set("revision", String(revision));
-      inFlightSaveGeneration.current = editGeneration.current;
-      setDirty(false);
-      void fetcher.submit(values, { method: "post" });
-    }, 1_000);
-    return () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    };
+    saveTimer.current = setTimeout(flushAutosave, 1_000);
+    return clearAutosaveTimer;
   }, [
     abstentionOpen,
+    clearAutosaveTimer,
     conflictOpen,
     dirty,
     editVersion,
-    fetcher,
-    fetcher.state,
-    readOnly,
-    revision,
+    flushAutosave,
+    autosavePaused,
     saveFailed,
     submitMode,
   ]);
@@ -262,60 +510,145 @@ export function useReviewWorkbenchDraft({
     if (saveFailed && !readOnly) setDirty(true);
   }, [readOnly, saveFailed]);
   useEffect(() => {
-    if (!pendingNavigation) return;
-    if (fetcher.state !== "idle") {
-      if (!pendingNavigation.sawSaveInFlight) {
-        setPendingNavigation((current) =>
-          current ? { ...current, sawSaveInFlight: true } : null,
+    const leavingSession = signingOut || isDraftSignOutPending();
+    if (leavingSession) {
+      documentExit.current = null;
+      setQueuedNavigation(null);
+      if (blockedNavigation.state === "blocked") blockedNavigation.reset();
+      // A closure still owns cleanup. Ordinary saves have no destination
+      // once sign-out starts, regardless of when they are acknowledged.
+      if (!returned && !submission) return;
+    }
+    // A confirmed submission or return has already settled this draft.
+    // Honour a later queue selection without sending a second form POST.
+    if (returned || submission) {
+      if (handledClosure.current === fetcher.data) return;
+      handledClosure.current = fetcher.data;
+      setConflictOpen(false);
+      setAbstentionOpen(false);
+      setDirty(false);
+      setQueuedNavigation(null);
+      if (!reviewScope || submittedRevision === undefined)
+        throw new Error(
+          "The closed review is missing its assignment or revision.",
         );
+      if (blockedNavigation.state === "blocked") documentExit.current = null;
+      const closed = { scope: reviewScope, submittedRevision };
+      if (documentExit.current) documentExit.current.awaitingResponse = false;
+      void removeClosedReview(closed);
+      if (documentExit.current || leavingSession) return;
+      const destination = submission?.nextAssignmentId ?? selectedAssignmentId;
+      const href =
+        submission && destination
+          ? `/review/workbench?assignment=${encodeURIComponent(destination)}`
+          : "/review/workbench";
+      const historyTarget =
+        blockedNavigation.state === "blocked"
+          ? blockedNavigation.location
+          : null;
+      const target = historyTarget
+        ? historyTarget.pathname + historyTarget.search
+        : (pendingNavigation ?? href);
+      if (fetcher.data?.message) {
+        // The loader redirects a recused selection to the default queue.
+        // Match only the assignment this action actually returned.
+        const requested = new URL(target, window.location.origin);
+        const recused =
+          returned &&
+          requested.pathname === "/review/workbench" &&
+          requested.searchParams.get("assignment") === selectedAssignmentId;
+        setCarriedNotice({
+          eventId: viewer.eventId,
+          personId: viewer.personId,
+          destination: recused ? "/review/workbench" : target,
+          result: fetcher.data,
+        });
       }
+      if (blockedNavigation.state === "blocked") {
+        blockedNavigation.proceed();
+        return;
+      }
+      void navigate(target, {
+        replace: !pendingNavigation && !submission?.nextAssignmentId,
+      });
       return;
     }
-    if (!pendingNavigation.sawSaveInFlight) return;
+    if (fetcher.state === "idle") {
+      if (documentExit.current?.awaitingResponse) documentExit.current = null;
+      if (blockedNavigation.state === "blocked") blockedNavigation.reset();
+    }
+    // A queued selection must wait for the recovery decision as well as a
+    // pending save. Flush only the resulting editor contents.
+    if (!pendingNavigation || autosavePaused) return;
     if (saveFailed) {
-      setPendingNavigation(null);
+      setQueuedNavigation(null);
       return;
     }
     if (dirty) {
-      const started = flushAutosave();
-      if (started) {
-        setPendingNavigation((current) =>
-          current ? { ...current, sawSaveInFlight: false } : null,
-        );
-      }
+      flushAutosave();
       return;
     }
-    const href = pendingNavigation.href;
-    setPendingNavigation(null);
-    void navigate(href);
+    setQueuedNavigation(null);
+    void navigate(pendingNavigation);
   }, [
     dirty,
+    autosavePaused,
+    fetcher.data,
     fetcher.state,
+    blockedNavigation,
+    signingOut,
+    removeClosedReview,
+    reviewScope,
+    submittedRevision,
     flushAutosave,
     navigate,
     pendingNavigation,
+    returned,
     saveFailed,
+    selectedAssignmentId,
+    submission,
+    viewer.eventId,
+    viewer.personId,
   ]);
+  const retainEdits = useEffectEvent(
+    (previous: typeof previousEditor.current) => {
+      // A discussion refresh can lock the review or advance the default
+      // selection. Its browser copy is gone after submission. Keep unsaved
+      // edits only for export during this visit, separate from the new form.
+      const prior = previous.selected;
+      if (previous.visit === visit && prior && dirty) {
+        setRetainedEdits((edits) => [
+          ...edits,
+          {
+            editorKey: previous.assignmentKey,
+            assignmentId: prior.id,
+            title: prior.title,
+            payload: recoveryPayload,
+          },
+        ]);
+      }
+    },
+  );
   useEffect(() => {
-    if (
-      fetcher.state !== "idle" ||
-      !fetcher.data ||
-      !("submittedAssignmentId" in fetcher.data) ||
-      !fetcher.data.submittedAssignmentId ||
-      handledSubmission.current === fetcher.data.submittedAssignmentId
-    ) {
-      return;
-    }
-    handledSubmission.current = fetcher.data.submittedAssignmentId;
-    if ("nextAssignmentId" in fetcher.data && fetcher.data.nextAssignmentId) {
-      void navigate(
-        `/review/workbench?assignment=${fetcher.data.nextAssignmentId}`,
-      );
-    }
-  }, [fetcher.data, fetcher.state, navigate]);
-  useEffect(() => {
-    if (recoveryAssignmentKey.current !== assignmentKey) {
-      recoveryAssignmentKey.current = assignmentKey;
+    const previous = previousEditor.current;
+    previousEditor.current = {
+      visit,
+      assignmentKey,
+      selected: workspace.selected,
+    };
+    if (previous.visit !== visit) setRetainedEdits([]);
+    if (previous.assignmentKey !== assignmentKey) {
+      retainEdits(previous);
+      const exit = documentExit.current;
+      if (
+        exit &&
+        (exit.personId !== viewer.personId || exit.eventId !== viewer.eventId)
+      )
+        documentExit.current = null;
+      setSubmitMode(null);
+      setConflictOpen(false);
+      setAbstentionOpen(false);
+      setQueuedNavigation(null);
       editGeneration.current = 0;
       serverSyncedEditGeneration.current = 0;
       inFlightSaveGeneration.current = null;
@@ -347,6 +680,10 @@ export function useReviewWorkbenchDraft({
     }
   }, [
     assignmentKey,
+    visit,
+    workspace.selected,
+    viewer.eventId,
+    viewer.personId,
     serverRecoveryPayload,
     workspace.review?.aiSuggestionId,
     workspace.review?.confirmedAiCriterionIds,
@@ -356,19 +693,8 @@ export function useReviewWorkbenchDraft({
     setConfirmedAiCriterionIds,
   ]);
   useEffect(() => {
-    if (fetcher.state !== "idle" || !fetcher.data) return;
-    if (
-      "clearedAssignmentId" in fetcher.data &&
-      typeof fetcher.data.clearedAssignmentId === "string" &&
-      fetcher.data.clearedAssignmentId === workspace.selected?.id &&
-      handledConflict.current !== fetcher.data.clearedAssignmentId
-    ) {
-      handledConflict.current = fetcher.data.clearedAssignmentId;
-      void recovery
-        .clear()
-        .finally(() => navigate("/review/workbench", { replace: true }));
+    if (fetcher.state !== "idle" || !fetcher.data || returned || submission)
       return;
-    }
     if (
       "revision" in fetcher.data &&
       typeof fetcher.data.revision === "number" &&
@@ -389,6 +715,11 @@ export function useReviewWorkbenchDraft({
       }
       acknowledgedRevisionRef.current = fetcher.data.revision;
       setAcknowledgedRevision(fetcher.data.revision);
+      // Recovery follows the acknowledged revision even when the editor
+      // already contains a later generation of feedback or scores.
+      void recovery.finishSubmission(selectedAssignmentId, {
+        revision: String(fetcher.data.revision),
+      });
       if (
         reviewSaveCoversCurrentEdits(
           savedEditGeneration,
@@ -396,19 +727,20 @@ export function useReviewWorkbenchDraft({
         )
       ) {
         serverSyncedEditGeneration.current = editGeneration.current;
-        void recovery.markServerSaved();
+        setDirty(false);
       }
     } else if (saveFailed) {
       inFlightSaveGeneration.current = null;
+      void recovery.finishSubmission(null);
     }
   }, [
     fetcher.data,
     fetcher.state,
-    navigate,
-    recovery.clear,
-    recovery.markServerSaved,
+    returned,
+    submission,
+    recovery.finishSubmission,
     saveFailed,
-    workspace.selected?.id,
+    selectedAssignmentId,
   ]);
   useEffect(() => {
     const serverRevision = workspace.review?.revision ?? 0;
@@ -455,18 +787,36 @@ export function useReviewWorkbenchDraft({
     });
   }
   function requestAssignmentNavigation(href: string) {
-    if (saveFailed) return;
-    if (dirty || fetcher.state !== "idle") {
-      setPendingNavigation({
-        href,
-        sawSaveInFlight: fetcher.state !== "idle",
-      });
-      if (fetcher.state === "idle") flushAutosave();
+    if (signingOut || isDraftSignOutPending()) {
+      setQueuedNavigation(null);
       return;
     }
+    // An explicit choice made after Back or a full-page exit supersedes it.
+    if (blockedNavigation.state === "blocked") blockedNavigation.reset();
+    documentExit.current = null;
+    if (closedElsewhere) {
+      void navigate(href);
+      return;
+    }
+    if (saveFailed) return;
+    if (dirty || fetcher.state !== "idle" || recovery.pendingChoice) {
+      setQueuedNavigation({ assignmentKey, href });
+      return;
+    }
+    setQueuedNavigation(null);
     void navigate(href);
   }
   return {
+    // Discussion has its own fetcher. Refresh its thread only for the
+    // same selection while waiting for review acknowledgement.
+    workspace:
+      pinned &&
+      loaded.selected?.id === workspace.selected?.id &&
+      loaded.selected?.assignedAt === workspace.selected?.assignedAt
+        ? { ...workspace, discussion: loaded.discussion }
+        : workspace,
+    editorKey: assignmentKey,
+    deferDocumentExit,
     fetcher,
     formRef,
     editGeneration,
@@ -479,17 +829,26 @@ export function useReviewWorkbenchDraft({
     setSubmitMode,
     dirty,
     readOnly,
+    closedElsewhere,
+    retainedEdits: previousEditor.current.visit === visit ? retainedEdits : [],
+    editingLocked,
+    actionsLocked,
     revision,
+    completionNotice,
     committedWarning,
     saveFailed,
     recoveryPayload,
     recovery,
+    retryReviewCleanup: failedCleanup
+      ? () => removeClosedReview(failedCleanup)
+      : null,
     suggestionImport,
     unchangedAiCriterionIds,
     confirmedAiCriterionIds,
     applyReviewerAiSuggestion: () => applyReviewerAiSuggestion(restoreReview),
     setAiCriterionConfirmed,
     clearAutosaveTimer,
+    clearQueuedNavigation: () => setQueuedNavigation(null),
     cancelAutosave,
     markDirty,
     captureRecoveryPayload,

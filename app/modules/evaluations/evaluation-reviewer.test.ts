@@ -574,6 +574,73 @@ describe("evaluation vertical slice", () => {
       await resetEvaluationFixture();
     });
 
+    it("keeps a review reopened between the queue and detail reads editable", async () => {
+      const { assignmentId, initialReview, service, testEnv } =
+        await prepareReviewerAiGenerationFixture(
+          `eval-reopen-read-${crypto.randomUUID()}`,
+        );
+      const submitted = await service.saveReview(
+        evaluator,
+        completeReviewInput(assignmentId, initialReview.revision, "submit"),
+        "participant_ui",
+      );
+      // Finish the real assignment query, then reopen before the selected
+      // review is queried. Only the list result predates the new revision.
+      let reopened = false;
+      const DB = new Proxy(testEnv.DB, {
+        get(target, property) {
+          if (property !== "prepare") {
+            const value = Reflect.get(target, property);
+            return typeof value === "function" ? value.bind(target) : value;
+          }
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (
+              reopened ||
+              !sql.includes("FROM evaluator_assignments a") ||
+              !sql.includes("AS assignedAt")
+            )
+              return statement;
+            return {
+              bind: (...args: unknown[]) => ({
+                async all() {
+                  const rows = await statement.bind(...args).all();
+                  await service.reopenReview(
+                    admin,
+                    {
+                      assignmentId,
+                      reason:
+                        "Update this assessment with the missing context.",
+                      confirmed: true,
+                    },
+                    "admin_ui",
+                  );
+                  reopened = true;
+                  return rows;
+                },
+              }),
+            };
+          };
+        },
+      });
+      const workspace = await new EvaluationService({
+        ...evaluationEnvironment(testEnv),
+        DB,
+      }).getReviewerWorkspace(evaluator, assignmentId);
+      expect(reopened).toBe(true);
+      expect(workspace.review).toMatchObject({
+        status: "reopened",
+        revision: submitted.revision + 1,
+        reopenedRevision: submitted.revision + 1,
+      });
+      expect(workspace.selected?.status).toBe("reopened");
+      expect(
+        workspace.assignments.find((item) => item.id === assignmentId)?.status,
+      ).toBe("reopened");
+      const fresh = await service.getReviewerWorkspace(evaluator, assignmentId);
+      expect(workspace.selected).toEqual(fresh.selected);
+    });
+
     it("returns an assignment for a typed non-conflict reason without creating a conflict", async () => {
       const { assignmentId, initialReview, service, testEnv } =
         await prepareReviewerAiGenerationFixture(

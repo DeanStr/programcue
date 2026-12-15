@@ -20,6 +20,7 @@ import {
   heroImagePathSchema,
   resolveApplicantFormStepId,
   reviewerVisibleAnswers,
+  revisionAnswers,
   saveFormSchema,
   storedFormSchemaSchema,
   upgradeStoredFormSchema,
@@ -69,6 +70,19 @@ const chainedSchema = formSchemaSchema.parse({
 });
 
 describe("submission form rules", () => {
+  it("keeps local edits only for revisionable answers", () => {
+    const edits = { title: "Later title", video: "https:/" };
+    const uploads = { video: { assetId: "file", versionId: "version" } };
+    expect(
+      revisionAnswers(edits, { answers: { title: "Submitted" }, uploads }),
+    ).toEqual({ title: "Later title" });
+    expect(revisionAnswers(edits, { answers: { video: "" }, uploads })).toEqual(
+      { title: "Later title", video: "" },
+    );
+    expect(revisionAnswers(edits, { answers: {}, uploads: {} })).toEqual(edits);
+    expect(edits.video).toBe("https:/");
+  });
+
   it("accepts 120-character event choice labels and rejects longer labels", () => {
     const schema = structuredClone(DEFAULT_FORM_SCHEMA);
     const tracks = schema.fields.find((field) => field.id === "category")!;

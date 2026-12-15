@@ -16,15 +16,28 @@ export const applicationNoticeKindSchema = z.enum([
   "submission_blocked",
 ]);
 
-const applicationNoticePayloadSchema = z.object({
-  version: z.literal(1),
-  slug: z.string().min(1).max(160),
-  kind: applicationNoticeKindSchema,
-  submissionId: z.string().min(1).max(160).nullable(),
-  webhookWarning: z.boolean(),
-  realtimeWarning: z.boolean(),
-  expiresAt: z.number().int().positive(),
-});
+const applicationNoticePayloadSchema = z
+  .object({
+    version: z.literal(1),
+    slug: z.string().min(1).max(160),
+    kind: applicationNoticeKindSchema,
+    revision: z.number().int().positive().optional(),
+    submissionId: z.string().min(1).max(160).nullable(),
+    webhookWarning: z.boolean(),
+    realtimeWarning: z.boolean(),
+    expiresAt: z.number().int().positive(),
+  })
+  .refine(
+    (notice) =>
+      ["saved", "submitted", "revised", "submission_blocked"].includes(
+        notice.kind,
+      ) ===
+      (notice.revision !== undefined),
+    {
+      message:
+        "Application save receipts require the committed revision. Other notices must omit it.",
+    },
+  );
 
 export type ApplicationNotice = z.infer<typeof applicationNoticePayloadSchema>;
 export type ApplicationNoticeInput = Omit<

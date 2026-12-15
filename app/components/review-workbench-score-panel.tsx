@@ -91,7 +91,7 @@ function ReviewNoteField({
 export function ReviewScorePanel() {
   const {
     workspace,
-    assignmentKey,
+    editorKey,
     fetcher,
     formRef,
     submitReviewTriggerRef,
@@ -100,11 +100,13 @@ export function ReviewScorePanel() {
     abstentionTriggerRef,
     editGeneration,
     inFlightSaveGeneration,
+    recovery,
     setConflictOpen,
     setAbstentionOpen,
     setShortcutsOpen,
     saveDraftTriggerRef,
     dirty,
+    closedElsewhere,
     saveFailed,
     submitMode,
     setSubmitMode,
@@ -118,11 +120,13 @@ export function ReviewScorePanel() {
     confirmedAiCriterionIds,
     setAiCriterionConfirmed,
     readOnly,
+    editingLocked,
+    actionsLocked,
     revision,
     markDirty,
     captureRecoveryPayload,
-    cancelAutosave,
     clearAutosaveTimer,
+    clearQueuedNavigation,
   } = useReviewWorkbenchModel();
   const selected = workspace.selected;
   const submission = workspace.submission;
@@ -133,7 +137,7 @@ export function ReviewScorePanel() {
     (criterion) =>
       criterion.inputType === "scale_5" || criterion.inputType === "scale_10",
   );
-  const scoringLocked = readOnly || conflictChoice === "conflict";
+  const scoringLocked = editingLocked || conflictChoice === "conflict";
   const unconfirmedAiCriterionIds = unchangedAiCriterionIds.filter(
     (criterionId) => !confirmedAiCriterionIds.has(criterionId),
   );
@@ -166,11 +170,11 @@ export function ReviewScorePanel() {
     <section className="card review-score" aria-labelledby="review-score-title">
       <fetcher.Form
         id="review-score-form"
-        key={assignmentKey}
+        key={editorKey}
         method="post"
         ref={formRef}
         onChange={(event) => {
-          if (!readOnly) {
+          if (!editingLocked) {
             const control = event.target;
             const criterionId =
               control instanceof HTMLInputElement ||
@@ -185,14 +189,26 @@ export function ReviewScorePanel() {
           }
         }}
         onSubmit={(event) => {
+          if (actionsLocked) {
+            event.preventDefault();
+            return;
+          }
           const submitter = (event.nativeEvent as SubmitEvent).submitter;
           if (
             submitter instanceof HTMLButtonElement &&
-            (submitter.value === "save" || submitter.value === "submit")
+            submitter.value === "save"
           ) {
+            recovery.beginSubmission();
             inFlightSaveGeneration.current = editGeneration.current;
+          } else if (
+            submitter instanceof HTMLButtonElement &&
+            submitter.value === "submit"
+          ) {
+            // Confirmation supersedes earlier queue clicks. An explicit
+            // selection made while this request runs still takes precedence.
+            clearQueuedNavigation();
           }
-          cancelAutosave();
+          clearAutosaveTimer();
           setSubmitMode(null);
         }}
         className="review-score-form"
@@ -269,6 +285,7 @@ export function ReviewScorePanel() {
           {!readOnly ? (
             <fieldset
               className="review-conflict-gate"
+              disabled={editingLocked}
               data-state={conflictChoice}
             >
               <legend className="review-conflict-legend">
@@ -294,7 +311,9 @@ export function ReviewScorePanel() {
                     type="radio"
                     name="conflictAffirmed"
                     value="affirmed"
-                    defaultChecked={conflictChoice === "affirmed"}
+                    defaultChecked={Boolean(
+                      workspace.review?.conflictAffirmedAt,
+                    )}
                   />
                   <span>
                     <strong>No conflict</strong>
@@ -309,7 +328,6 @@ export function ReviewScorePanel() {
                     type="radio"
                     name="conflictAffirmed"
                     value="conflict"
-                    defaultChecked={conflictChoice === "conflict"}
                   />
                   <span>
                     <strong>I have a conflict</strong>
@@ -327,6 +345,7 @@ export function ReviewScorePanel() {
                   </p>
                   <Button
                     ref={conflictTriggerRef}
+                    disabled={actionsLocked}
                     variant="danger"
                     size="small"
                     onClick={() => {
@@ -400,6 +419,7 @@ export function ReviewScorePanel() {
                       <label className="review-ai-confirmation">
                         <input
                           type="checkbox"
+                          disabled={editingLocked}
                           checked={confirmedAiCriterionIds.has(criterion.id)}
                           onChange={(event) =>
                             setAiCriterionConfirmed(
@@ -555,7 +575,7 @@ export function ReviewScorePanel() {
                         workspace.review?.recommendation === choice.id
                       }
                       required
-                      disabled={readOnly}
+                      disabled={editingLocked}
                     />
                     <span>{choice.label}</span>
                   </label>
@@ -587,7 +607,7 @@ export function ReviewScorePanel() {
                         String(score)
                       }
                       required
-                      disabled={readOnly}
+                      disabled={editingLocked}
                     />
                     <span className="pc-num">{score}</span>
                   </label>
@@ -604,7 +624,7 @@ export function ReviewScorePanel() {
               help="Sent to the applicant when administrators publish this decision."
               defaultValue={workspace.review?.submitterFeedback ?? ""}
               length={recoveryPayload.submitterFeedback.length}
-              disabled={readOnly}
+              disabled={editingLocked}
             />
             <ReviewNoteField
               name="privateNotes"
@@ -614,7 +634,7 @@ export function ReviewScorePanel() {
               help="Never shown to the applicant. Visible to administrators and the evaluation committee."
               defaultValue={workspace.review?.privateNotes ?? ""}
               length={recoveryPayload.privateNotes.length}
-              disabled={readOnly}
+              disabled={editingLocked}
             />
           </div>
         </div>
@@ -629,15 +649,17 @@ export function ReviewScorePanel() {
                 className={`review-save-state${saveFailed ? " is-failed" : dirty ? " is-dirty" : workspace.review ? " is-saved" : ""}`}
                 role="status"
               >
-                {fetcher.state !== "idle"
-                  ? "Saving…"
-                  : saveFailed
-                    ? "Save failed"
-                    : dirty
-                      ? "Unsaved"
-                      : workspace.review
-                        ? "Saved"
-                        : "No draft yet"}
+                {closedElsewhere
+                  ? "Review closed"
+                  : fetcher.state !== "idle"
+                    ? "Saving…"
+                    : saveFailed
+                      ? "Save failed"
+                      : dirty
+                        ? "Unsaved"
+                        : workspace.review
+                          ? "Saved"
+                          : "No draft yet"}
               </span>
               <div className="review-action-group">
                 {conflictChoice !== "conflict" ? (
@@ -649,7 +671,7 @@ export function ReviewScorePanel() {
                       clearAutosaveTimer();
                       setAbstentionOpen(true);
                     }}
-                    disabled={fetcher.state !== "idle"}
+                    disabled={actionsLocked}
                   >
                     Cannot review
                   </Button>
@@ -661,14 +683,14 @@ export function ReviewScorePanel() {
                   name="intent"
                   value="save"
                   formNoValidate
-                  disabled={fetcher.state !== "idle"}
+                  disabled={actionsLocked}
                 >
                   Save draft
                 </Button>
                 <Button
                   ref={submitReviewTriggerRef}
                   className="review-submit-stay"
-                  disabled={fetcher.state !== "idle" || !submitAllowed}
+                  disabled={actionsLocked || !submitAllowed}
                   title={submitBlockedReason}
                   onClick={() => {
                     if (!formRef.current?.reportValidity()) return;
@@ -681,7 +703,7 @@ export function ReviewScorePanel() {
                 <Button
                   ref={submitNextTriggerRef}
                   variant="primary"
-                  disabled={fetcher.state !== "idle" || !submitAllowed}
+                  disabled={actionsLocked || !submitAllowed}
                   title={submitBlockedReason}
                   onClick={() => {
                     if (!formRef.current?.reportValidity()) return;

@@ -8,10 +8,12 @@ import { viewerRoleLabel } from "~/platform/auth/viewer-role-label";
 export function ReviewerShell({
   viewer,
   eventName,
+  deferDocumentExit,
   children,
 }: {
   viewer: { name: string; role: ViewerRole; demo: boolean };
   eventName: string;
+  deferDocumentExit(leave: () => void): boolean;
   children: React.ReactNode;
 }) {
   const location = useLocation();
@@ -42,7 +44,27 @@ export function ReviewerShell({
           <strong>{eventName}</strong>
         </div>
         <div className="review-session-actions">
-          <ButtonLink size="small" to={eventSelectionHref} reloadDocument>
+          <ButtonLink
+            size="small"
+            to={eventSelectionHref}
+            reloadDocument
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+              if (
+                deferDocumentExit(() =>
+                  window.location.assign(eventSelectionHref),
+                )
+              )
+                event.preventDefault();
+            }}
+          >
             Switch event
           </ButtonLink>
           {viewer.demo ? (
@@ -50,6 +72,11 @@ export function ReviewerShell({
               method="post"
               action="/demo/role"
               className="review-demo-return"
+              onSubmit={(event) => {
+                const form = event.currentTarget;
+                if (deferDocumentExit(() => form.submit()))
+                  event.preventDefault();
+              }}
             >
               <input type="hidden" name="identity" value="administrator" />
               <Button type="submit" size="small">

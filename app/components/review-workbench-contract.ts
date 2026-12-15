@@ -71,12 +71,20 @@ export function isReviewRecoveryPayload(
   );
 }
 
+export type RetainedReviewEdits = {
+  editorKey: string;
+  assignmentId: string;
+  title: string;
+  payload: ReviewRecoveryPayload;
+};
+
 export type ReviewWorkbenchModel = {
   viewer: ReviewWorkbenchLoaderData["viewer"];
   workspace: ReviewWorkspace;
   eventName: string;
   eventTimezone: string;
   assignmentKey: string;
+  editorKey: string;
   fetcher: FetcherWithComponents<ReviewWorkbenchActionData>;
   formRef: RefObject<HTMLFormElement | null>;
   saveDraftTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -100,7 +108,13 @@ export type ReviewWorkbenchModel = {
   weightedScore: number | null;
   conflictChoice: ReviewConflictChoice;
   readOnly: boolean;
+  closedElsewhere: boolean;
+  retainedEdits: RetainedReviewEdits[];
+  editingLocked: boolean;
+  actionsLocked: boolean;
+  retryReviewCleanup: (() => Promise<void>) | null;
   revision: number;
+  completionNotice: ReviewWorkbenchActionData | undefined;
   committedWarning: boolean;
   saveFailed: boolean;
   selectedIndex: number;
@@ -117,8 +131,10 @@ export type ReviewWorkbenchModel = {
   applyReviewerAiSuggestion(): void;
   setAiCriterionConfirmed(criterionId: string, confirmed: boolean): void;
   clearAutosaveTimer(): void;
+  clearQueuedNavigation(): void;
   cancelAutosave(): void;
   markDirty(criterionId?: string): void;
   captureRecoveryPayload(form: HTMLFormElement): void;
   requestAssignmentNavigation(href: string): void;
+  deferDocumentExit(leave: () => void): boolean;
 };
