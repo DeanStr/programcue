@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,7 +15,10 @@ import {
 } from "~/components/draft-recovery-feedback";
 import { Button, ButtonLink } from "~/components/ui/button";
 import { CharacterCount } from "~/components/ui/character-count";
-import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
+import {
+  DomainStatusBadge,
+  statusPresentation,
+} from "~/components/ui/domain-status-badge";
 import { ScopedStyle } from "~/components/ui/scoped-style";
 import { requireValue } from "~/lib/required-value";
 import type { ScheduleEditLock } from "~/modules/schedule/schedule-edit-lock";
@@ -24,36 +28,83 @@ import type {
 } from "~/modules/schedule/schedule-service.server";
 import { useDraftRecovery } from "~/platform/drafts/draft-recovery";
 import {
-  commandId,
+  CurrentPlannerLink,
   downloadRecovery,
   type EditorActionData,
-  fingerprint,
+  type EditorField,
   formatDate,
   formatTime,
+  type OnPlannerRefresh,
+  PausedScheduleExport,
   PersistenceStatus,
   type RecoveryScope,
   type ScheduleCalendarPreview,
+  ScheduleOverwriteButton,
   ScheduleReadOnlyMarker,
+  ScheduleSaveError,
   type SessionContentDraft,
   statusFor,
-  useOnlineState,
   useScheduleAutosave,
+  useScheduleSaveFailure,
+  useScheduleSaveWarnings,
+  useScheduleServerCopy,
 } from "./schedule-content-editor-shared";
-import { sessionFormatLabel } from "./schedule-planner-workspace-helpers";
+import {
+  scheduleTrackChoices,
+  scheduleTrackLabel,
+  UNASSIGNED_TRACK_LABEL,
+} from "./schedule-planner-workspace-helpers";
 
-type SessionContentEditorProps = {
+export type SessionEditorRecord = {
   workspace: ScheduleWorkspace;
   session: ScheduleSession;
-  editLock: ScheduleEditLock;
-  recoveryScope: RecoveryScope;
   calendarPreview: ScheduleCalendarPreview | null;
 };
 
+export type PendingSessionEditor = SessionEditorRecord & {
+  keepOnSwitch: boolean;
+};
+
+type SessionContentEditorProps = SessionEditorRecord & {
+  inspectorOpen: boolean;
+  selected: boolean;
+  replaced: boolean;
+  onPending: (id: string, editor: PendingSessionEditor | null) => void;
+  editLock: ScheduleEditLock;
+  recoveryScope: RecoveryScope;
+  onPlannerRefresh: OnPlannerRefresh;
+};
+
+function editorFormatLabel(
+  formats: ScheduleWorkspace["sessionFormats"],
+  key: string,
+) {
+  return (
+    formats.find((format) => format.key === key)?.label ??
+    `${key} (unavailable)`
+  );
+}
+
+function trimTitle(current: SessionContentDraft) {
+  return { ...current, title: current.title.trim() };
+}
+
+// Compare server baselines and local edits with the same title rule.
+// A stored title can include padding even before anyone edits it.
+function fingerprint(draft: SessionContentDraft) {
+  return JSON.stringify(trimTitle(draft));
+}
+
 function useSessionContentEditorState({
   workspace,
+  inspectorOpen,
+  selected,
+  replaced,
+  onPending,
   session,
   editLock,
   recoveryScope,
+  onPlannerRefresh,
   calendarPreview,
 }: SessionContentEditorProps) {
   const version = workspace.version;
@@ -71,7 +122,10 @@ function useSessionContentEditorState({
     [session],
   );
   const [draft, setDraft] = useState(initialDraft);
-  const draftRef = useRef(draft);
+  // Keep the text being typed intact until blur. Recovery, retries and
+  // acknowledgements all use the same trimmed title as the server.
+  const content = useMemo(() => trimTitle(draft), [draft]);
+  const draftRef = useRef(content);
   const [savedFingerprint, setSavedFingerprint] = useState(() =>
     fingerprint(initialDraft),
   );
@@ -79,8 +133,6 @@ function useSessionContentEditorState({
   const [scheduleRevision, setScheduleRevision] = useState(
     version?.revision ?? 0,
   );
-  const [serverError, setServerError] = useState<string | null>(null);
-  const [warning, setWarning] = useState<string | null>(null);
   const [conflict, setConflict] = useState<{
     session: ScheduleSession;
     version: NonNullable<ScheduleWorkspace["version"]>;
@@ -91,65 +143,177 @@ function useSessionContentEditorState({
   );
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const fetcher = useFetcher<EditorActionData>();
-  const online = useOnlineState();
-  const currentFingerprint = fingerprint(draft);
-  const dirty = currentFingerprint !== savedFingerprint;
-  const operationRef = useRef<{ key: string; fingerprint: string } | null>(
-    null,
-  );
-  const submittedRef = useRef<{
-    fingerprint: string;
+  const [handledData, setHandledData] = useState<EditorActionData>();
+  const { reportWarning, warningNotice } = useScheduleSaveWarnings();
+  const currentFingerprint = fingerprint(content);
+  const {
+    commandId,
+    saveIdError,
+    setFailure,
+    serverError,
+    retryable,
+    saveBlocked,
+  } = useScheduleSaveFailure(currentFingerprint, fetcher.state);
+  // A pending save may already have committed. Even the prior baseline
+  // needs local recovery through the render that processes the response.
+  const pendingSave =
+    retryable ||
+    fetcher.state !== "idle" ||
+    (!!fetcher.data && fetcher.data !== handledData);
+  const dirty = currentFingerprint !== savedFingerprint || pendingSave;
+  // The key covers the revisions as well as the content, including on retry.
+  const operationRef = useRef<{
+    key: string;
+    scope: RecoveryScope;
+    restoredAfterSubmit: boolean;
+    payload: SessionContentDraft;
     sessionRevision: number;
     scheduleRevision: number;
+    reviewedEventRevision?: number;
   } | null>(null);
-  const handledDataRef = useRef<EditorActionData | null>(null);
-  draftRef.current = draft;
-  const restore = useCallback((payload: SessionContentDraft) => {
-    setDraft({ ...payload, requiredResources: [...payload.requiredResources] });
-    setSaved(false);
-    setServerError(null);
-  }, []);
+  draftRef.current = content;
+  const recoveryRevision = `${version?.id ?? "none"}:${serverRevision}:${scheduleRevision}`;
+  const [restoredRevision, setRestoredRevision] = useState<string | null>(null);
   const recovery = useDraftRecovery({
-    scope: editable
-      ? {
-          ...recoveryScope,
-          recordType: "session_content",
-          recordId: session.id,
-        }
-      : null,
-    serverRevision: `${version?.id ?? "none"}:${serverRevision}:${scheduleRevision}`,
-    payload: draft,
-    dirty,
-    onRestore: restore,
-    enabled: editable,
+    clearOnRevert: true,
+    pauseOnDiscard: true,
+    scope: {
+      ...recoveryScope,
+      recordType: "session_content",
+      recordId: session.id,
+    },
+    serverRevision: restoredRevision ?? recoveryRevision,
+    payload: content,
+    dirty: dirty || !!conflict,
+    onRestore: (payload, snapshotRevision) => {
+      // Restoring browser text does not authorize replacing newer server data.
+      // Replaying an older request cannot authorize a later restore.
+      const pending = operationRef.current;
+      if (pending) pending.restoredAfterSubmit = true;
+      const stale = !!pending || snapshotRevision !== recoveryRevision;
+      setRestoredRevision(stale ? snapshotRevision : null);
+      if (version && (stale || !editable))
+        setConflict((current) => current ?? { session, version });
+      setDraft({
+        ...payload,
+        requiredResources: [...payload.requiredResources],
+      });
+      setSaved(false);
+    },
+    // A published schedule can still have local edits to review or export.
+    enabled: !!version,
   });
+  const { online } = recovery;
+  const {
+    loadingServer,
+    readServer,
+    loadServer,
+    plannerChanged,
+    loadError,
+    loadDialog,
+    loadButton,
+    panel,
+  } = useScheduleServerCopy(
+    inspectorOpen && selected,
+    recoveryScope,
+    onPlannerRefresh,
+    conflict?.version ?? null,
+    replaced || fetcher.data?.plannerChanged === true,
+    conflict?.session,
+    workspace.event.revision,
+  );
+  // The local copy contains the latest edit, not the earlier request and
+  // its idempotency key. Keep both until the server outcome is known.
+  const keepOnSwitch =
+    !!recovery.pendingChoice ||
+    recovery.cleanupPending ||
+    // A durable copy alone does not tell the operator that the save
+    // failed or that an acknowledged commit needs follow-up.
+    !!warningNotice ||
+    !!serverError ||
+    !!conflict ||
+    pendingSave ||
+    // A restore is an explicit choice. Preserve the restored editor
+    // until the user can reselect it and resolve or save the edits.
+    recovery.state === "restored" ||
+    (dirty && (plannerChanged || recovery.state !== "saved"));
+  const pendingEdits = keepOnSwitch || dirty || recovery.unresolved;
+  useLayoutEffect(() => {
+    onPending(
+      session.id,
+      pendingEdits
+        ? { workspace, session, calendarPreview, keepOnSwitch }
+        : null,
+    );
+    return () => onPending(session.id, null);
+  }, [
+    pendingEdits,
+    keepOnSwitch,
+    workspace,
+    session,
+    calendarPreview,
+    onPending,
+  ]);
+  const idle = !loadingServer && fetcher.state === "idle";
+  const canLoadServer = idle && !plannerChanged && !recovery.candidate;
+  // A retry already has a key and must reuse it.
+  const canSubmit =
+    selected &&
+    editable &&
+    !!version &&
+    online &&
+    idle &&
+    !plannerChanged &&
+    !recovery.pendingChoice &&
+    !loadDialog &&
+    (retryable || !saveIdError);
   const submit = useCallback(
-    (revisionOverride?: { session: number; schedule: number }) => {
-      if (!editable || !version || !online || fetcher.state !== "idle") return;
-      const payload = draftRef.current;
-      const payloadFingerprint = fingerprint(payload);
+    (
+      revisionOverride?:
+        | { session: number; schedule: number; event: number }
+        | "retry",
+    ) => {
+      if (!canSubmit) return;
+      // Returning to the unresolved edit also retries it. The original
+      // request can have committed even if its acknowledgement failed.
+      const pending = operationRef.current;
       if (
-        !operationRef.current ||
-        operationRef.current.fingerprint !== payloadFingerprint
+        revisionOverride !== "retry" &&
+        (revisionOverride !== undefined ||
+          !pending ||
+          fingerprint(pending.payload) !== fingerprint(draftRef.current))
       ) {
+        const key = commandId();
+        if (!key) return;
         operationRef.current = {
-          key: commandId(),
-          fingerprint: payloadFingerprint,
+          key,
+          scope: recoveryScope,
+          restoredAfterSubmit: false,
+          payload: draftRef.current,
+          sessionRevision: revisionOverride?.session ?? serverRevision,
+          scheduleRevision: revisionOverride?.schedule ?? scheduleRevision,
+          reviewedEventRevision: revisionOverride?.event,
         };
       }
+      const operation = requireValue(
+        operationRef.current,
+        "The submitted session is unavailable for retry.",
+      );
+      const { payload } = operation;
       const values = new FormData();
       values.set("intent", "save-session-content");
+      values.set("personId", operation.scope.personId);
+      values.set("eventId", operation.scope.eventId);
       values.set("scheduleVersionId", version.id);
-      values.set(
-        "scheduleRevision",
-        String(revisionOverride?.schedule ?? scheduleRevision),
-      );
+      values.set("scheduleRevision", String(operation.scheduleRevision));
       values.set("sessionId", session.id);
-      values.set(
-        "sessionRevision",
-        String(revisionOverride?.session ?? serverRevision),
-      );
-      values.set("idempotencyKey", operationRef.current.key);
+      values.set("sessionRevision", String(operation.sessionRevision));
+      if (operation.reviewedEventRevision !== undefined)
+        values.set(
+          "reviewedEventRevision",
+          String(operation.reviewedEventRevision),
+        );
+      values.set("idempotencyKey", operation.key);
       values.set("title", payload.title);
       values.set("description", payload.description);
       values.set("format", payload.format);
@@ -158,20 +322,16 @@ function useSessionContentEditorState({
       values.set("visibility", payload.visibility);
       for (const resource of payload.requiredResources)
         values.append("requiredResource", resource);
-      submittedRef.current = {
-        fingerprint: payloadFingerprint,
-        sessionRevision: revisionOverride?.session ?? serverRevision,
-        scheduleRevision: revisionOverride?.schedule ?? scheduleRevision,
-      };
-      setServerError(null);
-      setWarning(null);
       setSaved(false);
+      recovery.beginSubmission(payload);
       void fetcher.submit(values, { method: "post" });
     },
     [
-      editable,
+      canSubmit,
+      commandId,
       fetcher,
-      online,
+      recovery.beginSubmission,
+      recoveryScope,
       scheduleRevision,
       serverRevision,
       session.id,
@@ -179,181 +339,337 @@ function useSessionContentEditorState({
     ],
   );
   useScheduleAutosave({
-    enabled: editable,
+    canSubmit,
     dirty,
-    online,
-    blocked: Boolean(serverError || conflict),
-    fetcherState: fetcher.state,
+    blocked: saveBlocked || (!!conflict && !retryable),
     recoveryState: recovery.state,
+    verifySavedCopy: recovery.verifySavedCopy,
     changeToken: currentFingerprint,
     submit,
   });
   useEffect(() => {
     const result = fetcher.data;
+    if (fetcher.state !== "idle" || !result || result === handledData) return;
+    setHandledData(result);
+    const submitted = requireValue(
+      operationRef.current,
+      "The submitted session is unavailable.",
+    );
+    const submittedToken = fingerprint(submitted.payload);
     if (
-      fetcher.state !== "idle" ||
-      !result ||
-      result === handledDataRef.current ||
-      result.intent !== "save-session-content"
-    )
-      return;
-    handledDataRef.current = result;
-    if (result.ok && result.sessionId === session.id) {
+      result.ok &&
+      result.intent === "save-session-content" &&
+      result.sessionId === session.id
+    ) {
+      const nextRevision = requireValue(
+        result.revision,
+        "Required result.revision is unavailable.",
+      );
+      const nextScheduleRevision = requireValue(
+        result.scheduleRevision,
+        "Required result.scheduleRevision is unavailable.",
+      );
+      operationRef.current = null;
+      setFailure(null);
+      // Delivery is independent of whether this revision can be adopted.
+      reportWarning(result.warning);
+      // A newer session or schedule still needs an explicit resolution.
+      // Keep the original revision guard and the recoverable local edit.
       if (
-        !Number.isSafeInteger(result.revision) ||
-        !Number.isSafeInteger(result.scheduleRevision)
+        submitted.restoredAfterSubmit ||
+        (conflict &&
+          (conflict.session.revision > nextRevision ||
+            conflict.version.revision > nextScheduleRevision)) ||
+        session.revision > nextRevision ||
+        (version && version.revision > nextScheduleRevision)
       ) {
-        setServerError("The server saved content without returning revisions.");
+        void recovery.finishSubmission(null);
         return;
       }
-      setServerRevision(
-        requireValue(
-          result.revision,
-          "Required result.revision is unavailable.",
-        ),
-      );
-      setScheduleRevision(
-        requireValue(
-          result.scheduleRevision,
-          "Required result.scheduleRevision is unavailable.",
-        ),
-      );
-      setWarning(result.warning ?? null);
-      const submitted = submittedRef.current;
-      if (
-        submitted &&
-        submitted.fingerprint === fingerprint(draftRef.current)
-      ) {
-        setSavedFingerprint(submitted.fingerprint);
-        setSaved(true);
-        void recovery.markServerSaved();
+      setRestoredRevision(null);
+      setConflict(null);
+      setServerRevision(nextRevision);
+      setScheduleRevision(nextScheduleRevision);
+      if (version?.id) {
+        const current = submittedToken === fingerprint(draftRef.current);
+        setSavedFingerprint(submittedToken);
+        setSaved(current);
+        void recovery.finishSubmission(session.id, {
+          revision: `${version.id}:${nextRevision}:${nextScheduleRevision}`,
+        });
       }
-      operationRef.current = null;
-      submittedRef.current = null;
       return;
+    }
+    // A definitive rejection applies only to the submitted edit. Keep
+    // an uncertain operation intact so retry can replay the same request.
+    if (result.plannerChanged) {
+      operationRef.current = null;
+      void recovery.finishSubmission(null);
+      setFailure(null);
+      return;
+    }
+    const corrected =
+      result.retryable === false && recovery.hasSubmissionEdits();
+    if (result.retryable === false || result.conflict) {
+      void recovery.finishSubmission(null);
+      if (result.retryable === false) operationRef.current = null;
+      if (corrected) {
+        setFailure(null);
+        return;
+      }
     }
     if (result.conflict && result.currentSession && result.currentVersion) {
       setConflict({
         session: result.currentSession,
         version: result.currentVersion,
       });
-      setServerError(null);
+      setFailure(null);
       return;
     }
-    setServerError(result.error ?? "Session content could not be saved.");
-  }, [fetcher.data, fetcher.state, recovery.markServerSaved, session.id]);
+    setFailure({
+      message: result.error ?? "Session content could not be saved.",
+      submitted: result.retryable === false ? null : submittedToken,
+      replay: false,
+    });
+  }, [
+    conflict,
+    fetcher.data,
+    fetcher.state,
+    handledData,
+    recovery.finishSubmission,
+    recovery.hasSubmissionEdits,
+    reportWarning,
+    setFailure,
+    session.id,
+    session.revision,
+    version,
+  ]);
   useEffect(() => {
-    if (session.revision === serverRevision) return;
+    // Loading the version supplied by a conflict must not roll back to
+    // older loader data while waiting for the next revalidation.
+    if (session.revision <= serverRevision) return;
     if (fetcher.state !== "idle") return;
-    const ownSave =
+    // The result effect above has queued the acknowledged revision.
+    // The loader may still describe the earlier conflict in this render.
+    if (
+      fetcher.data !== handledData &&
       fetcher.data?.ok === true &&
       fetcher.data.intent === "save-session-content" &&
       fetcher.data.sessionId === session.id &&
-      fetcher.data.revision === session.revision;
-    if (ownSave) {
-      setServerRevision(session.revision);
-      if (version && fetcher.data?.scheduleRevision === version.revision) {
-        setScheduleRevision(version.revision);
-      }
+      typeof fetcher.data.revision === "number" &&
+      fetcher.data.revision >= session.revision
+    )
+      return;
+    if (dirty || conflict) {
+      if (
+        version &&
+        (!conflict || session.revision > conflict.session.revision)
+      )
+        setConflict({ session, version });
       return;
     }
-    if (dirty) {
-      if (version) setConflict({ session, version });
-      return;
-    }
+    operationRef.current = null;
+    setFailure(null);
     setDraft(initialDraft);
     setSavedFingerprint(fingerprint(initialDraft));
     setServerRevision(session.revision);
     setScheduleRevision(version?.revision ?? 0);
     setSaved(false);
   }, [
+    conflict,
     dirty,
     fetcher.data,
     fetcher.state,
+    handledData,
     initialDraft,
     serverRevision,
+    setFailure,
     session,
     version,
   ]);
   useEffect(() => {
-    if (!version || version.revision === scheduleRevision) return;
+    // A 409 can provide a newer version than the last loader response.
+    if (!version || version.revision <= scheduleRevision) return;
     if (fetcher.state !== "idle") return;
-    const ownSave =
+    // The result effect above has queued the acknowledged revision.
+    // The loader may still describe the earlier conflict in this render.
+    if (
+      fetcher.data !== handledData &&
       fetcher.data?.ok === true &&
       fetcher.data.intent === "save-session-content" &&
-      fetcher.data.scheduleRevision === version.revision;
-    if (ownSave) {
-      setScheduleRevision(version.revision);
+      fetcher.data.sessionId === session.id &&
+      typeof fetcher.data.scheduleRevision === "number" &&
+      fetcher.data.scheduleRevision >= version.revision
+    )
+      return;
+    if (dirty || conflict) {
+      if (!conflict || version.revision > conflict.version.revision)
+        setConflict({ session, version });
       return;
     }
-    if (dirty) {
-      setConflict({ session, version });
-      return;
-    }
+    operationRef.current = null;
+    setFailure(null);
     setScheduleRevision(version.revision);
-  }, [dirty, fetcher.data, fetcher.state, scheduleRevision, session, version]);
-  const inventory = useMemo(
-    () =>
-      [...new Set(workspace.rooms.flatMap((room) => room.resources))].sort(),
-    [workspace.rooms],
-  );
+  }, [
+    conflict,
+    dirty,
+    fetcher.data,
+    fetcher.state,
+    handledData,
+    scheduleRevision,
+    setFailure,
+    session,
+    version,
+  ]);
+  const inventory = useMemo(() => {
+    const available = new Set(
+      workspace.rooms.flatMap((room) => room.resources),
+    );
+    return [...new Set([...available, ...draft.requiredResources])]
+      .sort()
+      .map((resource) => ({ resource, available: available.has(resource) }));
+  }, [workspace.rooms, draft.requiredResources]);
   const entry = workspace.entries.find((item) => item.sessionId === session.id);
   const room = entry
     ? workspace.rooms.find((candidate) => candidate.id === entry.roomId)
     : null;
   const status = statusFor({
-    conflict: Boolean(conflict),
+    saveIdUnavailable: !!saveIdError,
+    retryable,
+    conflict: plannerChanged || Boolean(conflict),
     online,
     serverError,
     submitting: fetcher.state !== "idle",
     dirty,
     saved,
-    restored: recovery.state === "restored",
+    recoveryState: recovery.state,
   });
   const acceptServer = () => {
-    if (!conflict) return;
-    const next = {
-      title: conflict.session.title,
-      description: conflict.session.description,
-      format: conflict.session.format,
-      durationMinutes: conflict.session.durationMinutes,
-      trackId: conflict.session.trackId,
-      visibility: conflict.session.visibility,
-      requiredResources: [...conflict.session.requiredResources],
-    } satisfies SessionContentDraft;
-    setDraft(next);
-    setSavedFingerprint(fingerprint(next));
-    setServerRevision(conflict.session.revision);
-    setScheduleRevision(conflict.version.revision);
-    setConflict(null);
-    setServerError(null);
-    setSaved(false);
-    operationRef.current = null;
-    void recovery.clear();
+    if (!conflict || !canLoadServer) return;
+    void loadServer(recovery.clear, (schedule, current, refreshed) => {
+      const server = requireValue(
+        current,
+        "The server session is unavailable.",
+      );
+      return {
+        fields: compareFields(server, refreshed),
+        apply() {
+          void recovery.finishSubmission(null);
+          const next = {
+            title: server.title,
+            description: server.description,
+            format: server.format,
+            durationMinutes: server.durationMinutes,
+            trackId: server.trackId,
+            visibility: server.visibility,
+            requiredResources: [...server.requiredResources],
+          } satisfies SessionContentDraft;
+          setDraft(next);
+          setSavedFingerprint(fingerprint(next));
+          setServerRevision(server.revision);
+          setScheduleRevision(schedule.revision);
+          setRestoredRevision(null);
+          setConflict(null);
+          setFailure(null);
+          setSaved(false);
+          operationRef.current = null;
+        },
+      };
+    });
   };
+  const trackChoices = useMemo(
+    () => scheduleTrackChoices(workspace.tracks),
+    [workspace.tracks],
+  );
+  function retryFields() {
+    return compareFields(
+      requireValue(
+        operationRef.current,
+        "The submitted session is unavailable for retry.",
+      ).payload,
+    );
+  }
+  function compareFields(
+    earlier: SessionContentDraft,
+    metadata: ScheduleWorkspace = workspace,
+  ): EditorField[] {
+    const choices =
+      metadata.tracks === workspace.tracks
+        ? trackChoices
+        : scheduleTrackChoices(metadata.tracks);
+    const track = (id: string) => scheduleTrackLabel(choices, id, "comparison");
+    return [
+      ["Title", earlier.title, content.title],
+      ["Description", earlier.description, draft.description],
+      [
+        "Format",
+        earlier.format,
+        draft.format,
+        (value) => editorFormatLabel(metadata.sessionFormats, value),
+      ],
+      [
+        "Duration in minutes",
+        String(earlier.durationMinutes),
+        String(draft.durationMinutes),
+      ],
+      ["Track", earlier.trackId ?? "", draft.trackId ?? "", track],
+      ["Visibility", earlier.visibility, draft.visibility],
+      [
+        "Required resources",
+        earlier.requiredResources.join("\n"),
+        draft.requiredResources.join("\n"),
+      ],
+    ];
+  }
+  function overwriteFields(server: ScheduleSession) {
+    const fields = compareFields(server);
+    // Saving always returns the content to draft, even if all editable
+    // values already match. Loading server content leaves approval intact.
+    if (server.contentStatus !== "draft")
+      fields.push([
+        "Content status",
+        statusPresentation("content", server.contentStatus).label,
+        server.contentStatus === "approved"
+          ? "Draft. Saving removes approval. Public sessions need approval before publication."
+          : "Draft",
+      ]);
+    return fields;
+  }
+  function refreshComparison(show: (revision: string) => void) {
+    // Track names and format labels can change without advancing the
+    // schedule revision. Refresh them before describing the overwrite.
+    void readServer((schedule, latest, refreshed) => {
+      if (!latest || schedule.status !== "draft") return;
+      show(
+        `${schedule.revision}:${latest.revision}:${refreshed.event.revision}`,
+      );
+    });
+  }
   const overwrite = () => {
     if (!conflict) return;
     const revisions = {
       session: conflict.session.revision,
       schedule: conflict.version.revision,
+      event: workspace.event.revision,
     };
-    setServerRevision(revisions.session);
-    setScheduleRevision(revisions.schedule);
-    setConflict(null);
-    operationRef.current = null;
-    window.setTimeout(() => submit(revisions), 0);
+    submit(revisions);
   };
   return {
     workspace,
     session,
     calendarPreview,
-    editable,
+    dirty,
+    editable: editable && !loadingServer && !plannerChanged,
+    saveIdError: editable && (dirty || conflict) ? saveIdError : null,
     editLock,
     draft,
     setDraft,
     serverError,
-    setServerError,
-    warning,
+    retryable,
+    retryFields,
+    overwriteFields,
+    trackChoices,
+    warningNotice,
     conflict,
     setSaved,
     surface,
@@ -367,6 +683,15 @@ function useSessionContentEditorState({
     room,
     status,
     acceptServer,
+    plannerChanged,
+    loadError,
+    loadDialog,
+    loadButton,
+    panel,
+    idle,
+    canLoadServer,
+    canSubmit,
+    refreshComparison,
     overwrite,
   };
 }
@@ -382,16 +707,21 @@ function useSessionContentEditorModel() {
 }
 
 function SessionContentFieldsPanel() {
+  const titleInput = useRef<HTMLInputElement>(null);
   const {
     workspace,
     session,
     editable,
+    saveIdError,
     editLock,
     draft,
     setDraft,
     serverError,
-    setServerError,
-    warning,
+    retryable,
+    retryFields,
+    overwriteFields,
+    trackChoices,
+    warningNotice,
     conflict,
     setSaved,
     recovery,
@@ -399,11 +729,22 @@ function SessionContentFieldsPanel() {
     inventory,
     status,
     acceptServer,
+    plannerChanged,
+    loadError,
+    loadDialog,
+    loadButton,
+    panel,
+    idle,
+    canLoadServer,
+    canSubmit,
+    refreshComparison,
     overwrite,
   } = useSessionContentEditorModel();
   return (
     <section
       className="schedule-inspector-panel"
+      ref={panel}
+      tabIndex={-1}
       aria-labelledby="session-content-title"
       data-testid="session-content-editor"
     >
@@ -432,35 +773,41 @@ function SessionContentFieldsPanel() {
         </span>
       </div>
       {editLock.reason ? <ScheduleReadOnlyMarker /> : null}
-      <DraftRecoveryFeedback recovery={recovery} />
-      {serverError ? (
-        <div className="validation-item error mb" role="alert">
-          <strong>Retry required</strong>
-          <span>{serverError}</span>
-          <Button
-            size="small"
-            className="right"
-            type="button"
-            onClick={() => submit()}
-          >
-            Retry the same save
-          </Button>
-        </div>
+      {loadDialog}
+      {saveIdError}
+      <DraftRecoveryFeedback recovery={recovery} disabled={!idle} />
+      {serverError && !plannerChanged ? (
+        <ScheduleSaveError
+          editorInput={editable ? titleInput : panel}
+          message={serverError}
+          retryable={retryable}
+          canSubmit={canSubmit}
+          fields={retryFields}
+          retry={() => submit("retry")}
+        />
       ) : null}
-      {warning ? (
-        <div className="validation-item warn mb" role="status">
-          <span>{warning}</span>
-        </div>
-      ) : null}
-      {conflict ? (
+      {warningNotice}
+      {plannerChanged || conflict ? (
         <div className="validation-item error card pad mb" role="alert">
           <strong>Session-content conflict</strong>
-          <span>
-            The server changed after this editor loaded. Nothing was
-            overwritten. Compare the current server title “
-            {conflict.session.title}” with your local title “{draft.title}”,
-            then choose which version to keep.
-          </span>
+          {loadError ? (
+            <span>{loadError}</span>
+          ) : conflict ? (
+            <span>
+              The server changed after this editor loaded. Compare the last
+              known server title “{conflict.session.title}” with your local
+              title “{draft.title}”.{" "}
+              {retryable
+                ? "Retry the same save to check whether it completed, or load the server version to discard your local edits."
+                : "Choose which version to keep."}
+            </span>
+          ) : null}
+          {recovery.candidate && !plannerChanged ? (
+            <span>
+              Restore or discard the browser copy before resolving this
+              conflict.
+            </span>
+          ) : null}
           <span className="row-actions right">
             <Button
               size="small"
@@ -471,17 +818,30 @@ function SessionContentFieldsPanel() {
             >
               Export local edits
             </Button>
-            <Button size="small" type="button" onClick={acceptServer}>
-              Load server version
-            </Button>
-            <Button
-              variant="primary"
-              size="small"
-              type="button"
-              onClick={overwrite}
-            >
-              Save my version
-            </Button>
+            {plannerChanged ? (
+              <CurrentPlannerLink />
+            ) : conflict ? (
+              <>
+                <Button
+                  size="small"
+                  type="button"
+                  ref={loadButton}
+                  disabled={!canLoadServer}
+                  onClick={acceptServer}
+                >
+                  Load server version
+                </Button>
+                <ScheduleOverwriteButton
+                  disabled={!canSubmit || retryable || !!recovery.candidate}
+                  revision={`${conflict.version.revision}:${conflict.session.revision}:${workspace.event.revision}`}
+                  refreshComparison={refreshComparison}
+                  editorInput={editable ? titleInput : panel}
+                  fields={overwriteFields(conflict.session)}
+                  label="Save my version"
+                  overwrite={overwrite}
+                />
+              </>
+            ) : null}
           </span>
         </div>
       ) : null}
@@ -490,6 +850,7 @@ function SessionContentFieldsPanel() {
           Title
           <input
             className="field"
+            ref={titleInput}
             value={draft.title}
             maxLength={240}
             disabled={!editable}
@@ -498,15 +859,9 @@ function SessionContentFieldsPanel() {
                 ...current,
                 title: event.target.value,
               }));
-              setServerError(null);
               setSaved(false);
             }}
-            onBlur={() =>
-              setDraft((current) => ({
-                ...current,
-                title: current.title.trim(),
-              }))
-            }
+            onBlur={() => setDraft(trimTitle)}
           />
         </label>
         <label className="label">
@@ -527,10 +882,16 @@ function SessionContentFieldsPanel() {
                     ? current.durationMinutes
                     : selected.defaultDurationMinutes,
               }));
-              setServerError(null);
               setSaved(false);
             }}
           >
+            {!workspace.sessionFormats.some(
+              (format) => format.key === draft.format,
+            ) ? (
+              <option value={draft.format} disabled>
+                {editorFormatLabel(workspace.sessionFormats, draft.format)}
+              </option>
+            ) : null}
             {workspace.sessionFormats.map((format) => (
               <option key={format.key} value={format.key}>
                 {format.label}
@@ -551,7 +912,6 @@ function SessionContentFieldsPanel() {
                 ...current,
                 description: event.target.value,
               }));
-              setServerError(null);
               setSaved(false);
             }}
           />
@@ -571,7 +931,6 @@ function SessionContentFieldsPanel() {
                 ...current,
                 durationMinutes: Number(event.target.value),
               }));
-              setServerError(null);
               setSaved(false);
             }}
           />
@@ -587,14 +946,19 @@ function SessionContentFieldsPanel() {
                 ...current,
                 trackId: event.target.value || null,
               }));
-              setServerError(null);
               setSaved(false);
             }}
           >
-            <option value="">No track</option>
-            {workspace.tracks.map((track) => (
+            <option value="">{UNASSIGNED_TRACK_LABEL}</option>
+            {draft.trackId &&
+            !trackChoices.some((track) => track.id === draft.trackId) ? (
+              <option value={draft.trackId} disabled>
+                {scheduleTrackLabel(trackChoices, draft.trackId, "preview")}
+              </option>
+            ) : null}
+            {trackChoices.map((track) => (
               <option key={track.id} value={track.id}>
-                {track.name}
+                {track.label}
               </option>
             ))}
           </select>
@@ -611,7 +975,6 @@ function SessionContentFieldsPanel() {
                 visibility: event.target
                   .value as SessionContentDraft["visibility"],
               }));
-              setServerError(null);
               setSaved(false);
             }}
           >
@@ -623,7 +986,7 @@ function SessionContentFieldsPanel() {
         <fieldset className="stack">
           <legend className="label">Required resources</legend>
           {inventory.length ? (
-            inventory.map((resource) => (
+            inventory.map(({ resource, available }) => (
               <label className="toggle" key={resource}>
                 <input
                   type="checkbox"
@@ -638,11 +1001,11 @@ function SessionContentFieldsPanel() {
                             (candidate) => candidate !== resource,
                           ),
                     }));
-                    setServerError(null);
                     setSaved(false);
                   }}
                 />{" "}
                 {resource}
+                {available ? null : " (unavailable, remove before saving)"}
               </label>
             ))
           ) : (
@@ -659,6 +1022,7 @@ function SessionContentPreviewPanel() {
     workspace,
     session,
     calendarPreview,
+    trackChoices,
     draft,
     surface,
     setSurface,
@@ -716,7 +1080,7 @@ function SessionContentPreviewPanel() {
         {surface === "card" ? (
           <article>
             <span className="pill">
-              {sessionFormatLabel(workspace.sessionFormats, draft.format)}
+              {editorFormatLabel(workspace.sessionFormats, draft.format)}
             </span>
             <h3>{draft.title || "Untitled session"}</h3>
             <p className="help">
@@ -741,8 +1105,7 @@ function SessionContentPreviewPanel() {
               <div>
                 <dt>Track</dt>
                 <dd>
-                  {workspace.tracks.find((track) => track.id === draft.trackId)
-                    ?.name ?? "No track"}
+                  {scheduleTrackLabel(trackChoices, draft.trackId, "preview")}
                 </dd>
               </div>
               <div>
@@ -804,10 +1167,73 @@ function SessionContentPreviewPanel() {
 
 export function SessionContentEditor(props: SessionContentEditorProps) {
   const model = useSessionContentEditorState(props);
+  const pausedExport =
+    model.dirty || model.conflict || model.recovery.state === "restored" ? (
+      <PausedScheduleExport
+        label={`Export session edits for ${model.session.title}`}
+        filename={`${model.session.slug}-session-recovery.json`}
+        value={model.draft}
+      />
+    ) : null;
+  if (!props.selected) {
+    const { session, recovery, dirty, conflict, draft, plannerChanged, idle } =
+      model;
+    const heading =
+      model.warningNotice &&
+      !dirty &&
+      !conflict &&
+      recovery.state !== "restored"
+        ? `Save result for ${session.title}`
+        : `Recover edits for ${session.title}`;
+    return (
+      <section className="schedule-inspector-panel" aria-label={heading}>
+        <h2>{heading}</h2>
+        {pausedExport}
+        {model.warningNotice}
+        {model.serverError && !model.retryable ? (
+          <div className="validation-item error mb" role="alert">
+            <strong>Save rejected</strong>
+            <span>
+              {model.serverError} Select this session again to correct the edit.
+            </span>
+          </div>
+        ) : null}
+        {conflict && !plannerChanged && !model.retryable ? (
+          <p role="alert">
+            Session content has changed. Select this session again to resolve
+            the conflict.
+          </p>
+        ) : null}
+        <DraftRecoveryStatus state={recovery.state} />
+        <DraftRecoveryFeedback recovery={recovery} disabled={!idle} />
+        {model.retryable && !plannerChanged ? (
+          <p role="status">
+            Save unconfirmed. Select this session again to retry.
+          </p>
+        ) : null}
+        {dirty || conflict || recovery.state === "restored" ? (
+          <>
+            <p>{draft.title}</p>
+            <Button
+              size="small"
+              type="button"
+              onClick={() =>
+                downloadRecovery(`${session.slug}-session-recovery.json`, draft)
+              }
+            >
+              Export local edits
+            </Button>
+          </>
+        ) : null}
+        {plannerChanged ? <CurrentPlannerLink /> : null}
+      </section>
+    );
+  }
   return (
     <SessionContentEditorContext.Provider value={model}>
+      {pausedExport}
       <SessionContentFieldsPanel />
-      <SessionContentPreviewPanel />
+      {!model.plannerChanged ? <SessionContentPreviewPanel /> : null}
     </SessionContentEditorContext.Provider>
   );
 }

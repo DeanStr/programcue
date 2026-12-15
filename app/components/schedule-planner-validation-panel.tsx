@@ -46,7 +46,12 @@ export function ScheduleValidationPanel({
           <strong>Conflict policies</strong>
           <span className="help"> · Authoritative at publication</span>
         </summary>
-        <fetcher.Form method="post" className="stack mt">
+        {/* Uncontrolled fields and their revision must come from the same read. */}
+        <fetcher.Form
+          key={workspace.policyRevision}
+          method="post"
+          className="stack mt"
+        >
           <input type="hidden" name="intent" value="update-policies" />
           <input
             type="hidden"

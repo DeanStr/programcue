@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useFetcher } from "react-router";
 import {
   DraftRecoveryFeedback,
@@ -17,182 +23,366 @@ import type {
 } from "~/modules/schedule/schedule-service.server";
 import { useDraftRecovery } from "~/platform/drafts/draft-recovery";
 import {
-  commandId,
+  CurrentPlannerLink,
   downloadRecovery,
   type EditorActionData,
+  type OnPlannerRefresh,
+  PausedScheduleExport,
   PersistenceStatus,
   type RecoveryScope,
   type ScheduleCalendarPreview,
+  ScheduleOverwriteButton,
   ScheduleReadOnlyMarker,
+  ScheduleSaveError,
   statusFor,
-  useOnlineState,
   useScheduleAutosave,
+  useScheduleSaveFailure,
+  useScheduleSaveWarnings,
+  useScheduleServerCopy,
 } from "./schedule-content-editor-shared";
-import { SessionContentEditor } from "./schedule-session-content-editor";
+import {
+  type PendingSessionEditor,
+  SessionContentEditor,
+  type SessionEditorRecord,
+} from "./schedule-session-content-editor";
 
 export type { ScheduleCalendarPreview } from "./schedule-content-editor-shared";
 
 function ScheduleNotesEditor({
+  active,
   workspace,
+  replaced,
+  onPending,
   editLock,
   recoveryScope,
+  onPlannerRefresh,
 }: {
+  active: boolean;
   workspace: ScheduleWorkspace;
+  replaced: boolean;
+  onPending: (workspace: ScheduleWorkspace | null) => void;
   editLock: ScheduleEditLock;
   recoveryScope: RecoveryScope;
+  onPlannerRefresh: OnPlannerRefresh;
 }) {
   const version = workspace.version;
   const editable = editLock.editable;
   const [notes, setNotes] = useState(version?.notes ?? "");
   const notesRef = useRef(notes);
+  const notesInput = useRef<HTMLTextAreaElement>(null);
   const [savedNotes, setSavedNotes] = useState(version?.notes ?? "");
   const [scheduleRevision, setScheduleRevision] = useState(
     version?.revision ?? 0,
   );
-  const [serverError, setServerError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<NonNullable<
     ScheduleWorkspace["version"]
   > | null>(null);
   const [saved, setSaved] = useState(false);
+  const { reportWarning, warningNotice } = useScheduleSaveWarnings();
   const fetcher = useFetcher<EditorActionData>();
-  const online = useOnlineState();
-  const dirty = notes !== savedNotes;
-  const operationRef = useRef<{ key: string; notes: string } | null>(null);
-  const submittedNotesRef = useRef<string | null>(null);
-  const handledDataRef = useRef<EditorActionData | null>(null);
+  const [handledData, setHandledData] = useState<EditorActionData>();
+  const {
+    commandId,
+    saveIdError,
+    setFailure,
+    serverError,
+    retryable,
+    saveBlocked,
+  } = useScheduleSaveFailure(notes, fetcher.state);
+  // A pending save may already have committed. Even the prior baseline
+  // needs local recovery through the render that processes the response.
+  const dirty =
+    notes !== savedNotes ||
+    retryable ||
+    fetcher.state !== "idle" ||
+    (!!fetcher.data && fetcher.data !== handledData);
+  const operationRef = useRef<{
+    key: string;
+    scope: RecoveryScope;
+    restoredAfterSubmit: boolean;
+    notes: string;
+    scheduleRevision: number;
+  } | null>(null);
   notesRef.current = notes;
+  const recoveryRevision = `${version?.id ?? "none"}:${scheduleRevision}`;
+  const [restoredRevision, setRestoredRevision] = useState<string | null>(null);
   const recovery = useDraftRecovery({
-    scope:
-      editable && version
-        ? {
-            ...recoveryScope,
-            recordType: "schedule_notes",
-            recordId: version.id,
-          }
-        : null,
-    serverRevision: `${version?.id ?? "none"}:${scheduleRevision}`,
+    clearOnRevert: true,
+    pauseOnDiscard: true,
+    scope: version
+      ? {
+          ...recoveryScope,
+          recordType: "schedule_notes",
+          recordId: version.id,
+        }
+      : null,
+    serverRevision: restoredRevision ?? recoveryRevision,
     payload: { notes },
-    dirty,
-    onRestore: (payload) => {
+    dirty: dirty || !!conflict,
+    onRestore: (payload, snapshotRevision) => {
+      // Restoring browser text does not authorize replacing newer server data.
+      // Replaying an older request cannot authorize a later restore.
+      const pending = operationRef.current;
+      if (pending) pending.restoredAfterSubmit = true;
+      const stale = !!pending || snapshotRevision !== recoveryRevision;
+      setRestoredRevision(stale ? snapshotRevision : null);
+      if (version && (stale || !editable))
+        setConflict((current) => current ?? version);
       setNotes(payload.notes);
       setSaved(false);
-      setServerError(null);
     },
-    enabled: editable,
+    // A published schedule can still have local edits to review or export.
+    enabled: !!version,
   });
+  // Notes are keyed by version. Once the board advances there is no
+  // other way to reach an unresolved copy from the previous version.
+  const pendingNotes =
+    dirty ||
+    !!conflict ||
+    recovery.unresolved ||
+    recovery.cleanupPending ||
+    !!warningNotice;
+  useLayoutEffect(() => {
+    onPending(pendingNotes ? workspace : null);
+  }, [pendingNotes, workspace, onPending]);
+  const { online } = recovery;
+  const {
+    loadingServer,
+    loadServer,
+    plannerChanged,
+    loadError,
+    loadDialog,
+    loadButton,
+    panel,
+  } = useScheduleServerCopy(
+    active,
+    recoveryScope,
+    onPlannerRefresh,
+    conflict,
+    replaced || fetcher.data?.plannerChanged === true,
+  );
+  const idle = !loadingServer && fetcher.state === "idle";
+  const canLoadServer = idle && !plannerChanged && !recovery.candidate;
+  // A retry already has a key and must reuse it.
+  const canSubmit =
+    editable &&
+    !!version &&
+    online &&
+    idle &&
+    !plannerChanged &&
+    !recovery.pendingChoice &&
+    !loadDialog &&
+    (retryable || !saveIdError);
   const submit = useCallback(
-    (revisionOverride?: number) => {
-      if (!editable || !version || !online || fetcher.state !== "idle") return;
-      const currentNotes = notesRef.current;
-      if (!operationRef.current || operationRef.current.notes !== currentNotes)
-        operationRef.current = { key: commandId(), notes: currentNotes };
+    (revisionOverride?: number | "retry") => {
+      if (!canSubmit) return;
+      // Returning to the unresolved edit also retries it. The original
+      // request can have committed even if its acknowledgement failed.
+      const pending = operationRef.current;
+      if (
+        revisionOverride !== "retry" &&
+        (revisionOverride !== undefined ||
+          !pending ||
+          pending.notes !== notesRef.current)
+      ) {
+        const key = commandId();
+        if (!key) return;
+        operationRef.current = {
+          key,
+          scope: recoveryScope,
+          restoredAfterSubmit: false,
+          notes: notesRef.current,
+          scheduleRevision: revisionOverride ?? scheduleRevision,
+        };
+      }
+      const operation = requireValue(
+        operationRef.current,
+        "The submitted notes are unavailable for retry.",
+      );
       const values = new FormData();
       values.set("intent", "save-schedule-notes");
+      values.set("personId", operation.scope.personId);
+      values.set("eventId", operation.scope.eventId);
       values.set("scheduleVersionId", version.id);
-      values.set(
-        "scheduleRevision",
-        String(revisionOverride ?? scheduleRevision),
-      );
-      values.set("idempotencyKey", operationRef.current.key);
-      values.set("notes", currentNotes);
-      submittedNotesRef.current = currentNotes;
-      setServerError(null);
+      values.set("scheduleRevision", String(operation.scheduleRevision));
+      values.set("idempotencyKey", operation.key);
+      values.set("notes", operation.notes);
       setSaved(false);
+      recovery.beginSubmission({ notes: operation.notes });
       void fetcher.submit(values, { method: "post" });
     },
-    [editable, fetcher, online, scheduleRevision, version],
+    [
+      canSubmit,
+      commandId,
+      fetcher,
+      recovery.beginSubmission,
+      recoveryScope,
+      scheduleRevision,
+      version,
+    ],
   );
 
   useScheduleAutosave({
-    enabled: editable,
+    canSubmit,
     dirty,
-    online,
-    blocked: Boolean(serverError || conflict),
-    fetcherState: fetcher.state,
+    blocked: saveBlocked || (!!conflict && !retryable),
     recoveryState: recovery.state,
+    verifySavedCopy: recovery.verifySavedCopy,
     changeToken: notes,
     submit,
   });
 
   useEffect(() => {
     const result = fetcher.data;
+    if (fetcher.state !== "idle" || !result || result === handledData) return;
+    setHandledData(result);
+    const submitted = requireValue(
+      operationRef.current,
+      "The submitted notes are unavailable.",
+    );
+    const submittedToken = submitted.notes;
     if (
-      fetcher.state !== "idle" ||
-      !result ||
-      result === handledDataRef.current ||
-      result.intent !== "save-schedule-notes"
-    )
-      return;
-    handledDataRef.current = result;
-    if (result.ok && result.scheduleVersionId === version?.id) {
-      if (!Number.isSafeInteger(result.scheduleRevision)) {
-        setServerError("The server saved notes without returning a revision.");
+      result.ok &&
+      result.intent === "save-schedule-notes" &&
+      result.scheduleVersionId === version?.id
+    ) {
+      const nextRevision = requireValue(
+        result.scheduleRevision,
+        "Required result.scheduleRevision is unavailable.",
+      );
+      operationRef.current = null;
+      setFailure(null);
+      reportWarning(result.warning);
+      // A replay confirms the earlier write. If a later revision has already
+      // superseded it, keep the local copy until the user resolves the conflict.
+      if (
+        submitted.restoredAfterSubmit ||
+        (conflict && conflict.revision > nextRevision) ||
+        (version && version.revision > nextRevision)
+      ) {
+        void recovery.finishSubmission(null);
         return;
       }
-      setScheduleRevision(
-        requireValue(
-          result.scheduleRevision,
-          "Required result.scheduleRevision is unavailable.",
-        ),
-      );
-      if (submittedNotesRef.current === notesRef.current) {
-        setSavedNotes(notesRef.current);
-        setSaved(true);
-        void recovery.markServerSaved();
+      setRestoredRevision(null);
+      setConflict(null);
+      setScheduleRevision(nextRevision);
+      if (version?.id) {
+        const current = submitted.notes === notesRef.current;
+        setSavedNotes(submitted.notes);
+        setSaved(current);
+        void recovery.finishSubmission(version.id, {
+          revision: `${version.id}:${nextRevision}`,
+        });
       }
-      operationRef.current = null;
-      submittedNotesRef.current = null;
       return;
+    }
+    // A definitive rejection applies only to the submitted edit. Keep
+    // an uncertain operation intact so retry can replay the same request.
+    if (result.plannerChanged) {
+      operationRef.current = null;
+      void recovery.finishSubmission(null);
+      setFailure(null);
+      return;
+    }
+    const corrected =
+      result.retryable === false && recovery.hasSubmissionEdits();
+    if (result.retryable === false || result.conflict) {
+      void recovery.finishSubmission(null);
+      if (result.retryable === false) operationRef.current = null;
+      if (corrected) {
+        setFailure(null);
+        return;
+      }
     }
     if (result.conflict && result.currentVersion) {
       setConflict(result.currentVersion);
-      setServerError(null);
+      setFailure(null);
       return;
     }
-    setServerError(result.error ?? "Schedule notes could not be saved.");
-  }, [fetcher.data, fetcher.state, recovery.markServerSaved, version?.id]);
+    setFailure({
+      message: result.error ?? "Schedule notes could not be saved.",
+      submitted: result.retryable === false ? null : submittedToken,
+      replay: false,
+    });
+  }, [
+    conflict,
+    fetcher.data,
+    fetcher.state,
+    handledData,
+    recovery.finishSubmission,
+    recovery.hasSubmissionEdits,
+    reportWarning,
+    setFailure,
+    version,
+  ]);
 
   useEffect(() => {
-    if (!version || version.revision === scheduleRevision) return;
+    // A 409 can provide a newer version than the last loader response.
+    if (!version || version.revision <= scheduleRevision) return;
     if (fetcher.state !== "idle") return;
-    const ownSave =
+    // The result effect above has queued the acknowledged revision.
+    // The loader may still describe the earlier conflict in this render.
+    if (
+      fetcher.data !== handledData &&
       fetcher.data?.ok === true &&
       fetcher.data.intent === "save-schedule-notes" &&
       fetcher.data.scheduleVersionId === version.id &&
-      fetcher.data.scheduleRevision === version.revision;
-    if (ownSave) {
-      setScheduleRevision(version.revision);
+      typeof fetcher.data.scheduleRevision === "number" &&
+      fetcher.data.scheduleRevision >= version.revision
+    )
+      return;
+    if (dirty || conflict) {
+      if (!conflict || version.revision > conflict.revision)
+        setConflict(version);
       return;
     }
-    if (dirty) {
-      setConflict(version);
-      return;
-    }
+    operationRef.current = null;
+    setFailure(null);
     setNotes(version.notes);
     setSavedNotes(version.notes);
     setScheduleRevision(version.revision);
     setSaved(false);
-  }, [dirty, fetcher.data, fetcher.state, scheduleRevision, version]);
+  }, [
+    conflict,
+    dirty,
+    fetcher.data,
+    fetcher.state,
+    handledData,
+    scheduleRevision,
+    setFailure,
+    version,
+  ]);
 
+  // An acknowledged save may have only a cleanup or delivery notice left.
+  // Show its version without describing the saved text as a conflict.
+  const showConflict =
+    !!conflict || (plannerChanged && (dirty || recovery.unresolved));
   const status = statusFor({
-    conflict: Boolean(conflict),
+    saveIdUnavailable: !!saveIdError,
+    retryable,
+    conflict: showConflict,
     online,
     serverError,
     submitting: fetcher.state !== "idle",
     dirty,
     saved,
-    restored: recovery.state === "restored",
+    recoveryState: recovery.state,
   });
   return (
     <section
       className="schedule-inspector-panel"
+      ref={panel}
+      tabIndex={-1}
       aria-labelledby="schedule-notes-title"
       data-testid="schedule-notes-editor"
     >
       <div className="card-title">
         <div>
           <span className="pc-page-eyebrow">Draft-only operations context</span>
-          <h2 id="schedule-notes-title">Schedule notes</h2>
+          <h2 id="schedule-notes-title">
+            Schedule notes
+            {replaced && version ? ` · Version ${version.versionNumber}` : null}
+          </h2>
         </div>
         <span className="row-actions right">
           {status ? <PersistenceStatus {...status} /> : null}
@@ -200,66 +390,108 @@ function ScheduleNotesEditor({
         </span>
       </div>
       {editLock.reason ? <ScheduleReadOnlyMarker /> : null}
-      <DraftRecoveryFeedback recovery={recovery} />
-      {serverError ? (
-        <div className="validation-item error mb" role="alert">
-          <strong>Retry required</strong>
-          <span>{serverError}</span>
-          <Button
-            size="small"
-            className="right"
-            type="button"
-            onClick={() => submit()}
-          >
-            Retry the same save
-          </Button>
-        </div>
+      {loadDialog}
+      {editable && (dirty || conflict) ? saveIdError : null}
+      <DraftRecoveryFeedback recovery={recovery} disabled={!idle} />
+      {dirty || conflict ? (
+        <PausedScheduleExport
+          label="Export schedule notes"
+          filename="schedule-notes-recovery.json"
+          value={{ notes }}
+        />
       ) : null}
-      {conflict ? (
+      {warningNotice}
+      {serverError && !plannerChanged ? (
+        <ScheduleSaveError
+          editorInput={editable ? notesInput : panel}
+          message={serverError}
+          retryable={retryable}
+          canSubmit={canSubmit}
+          fields={() => [
+            [
+              "Schedule notes",
+              requireValue(
+                operationRef.current,
+                "The submitted notes are unavailable for retry.",
+              ).notes,
+              notes,
+            ],
+          ]}
+          retry={() => submit("retry")}
+        />
+      ) : null}
+      {showConflict ? (
         <div className="validation-item error card pad mb" role="alert">
           <strong>Schedule-notes conflict</strong>
-          <span>
-            The draft changed after these notes loaded. Nothing was overwritten.
-          </span>
+          {loadError ? (
+            <span>{loadError}</span>
+          ) : conflict ? (
+            <span>
+              The draft changed after these notes loaded.{" "}
+              {retryable
+                ? "Retry the same save to check whether it completed, or load the server notes to discard your local edits."
+                : "Choose which version to keep."}
+            </span>
+          ) : null}
+          {recovery.candidate && !plannerChanged ? (
+            <span>
+              Restore or discard the browser copy before resolving this
+              conflict.
+            </span>
+          ) : null}
           <span className="row-actions right">
-            <Button
-              size="small"
-              type="button"
-              onClick={() =>
-                downloadRecovery("schedule-notes-recovery.json", { notes })
-              }
-            >
-              Export local notes
-            </Button>
-            <Button
-              size="small"
-              type="button"
-              onClick={() => {
-                setNotes(conflict.notes);
-                setSavedNotes(conflict.notes);
-                setScheduleRevision(conflict.revision);
-                setConflict(null);
-                setServerError(null);
-                operationRef.current = null;
-                void recovery.clear();
-              }}
-            >
-              Load server notes
-            </Button>
-            <Button
-              variant="primary"
-              size="small"
-              type="button"
-              onClick={() => {
-                const revision = conflict.revision;
-                setScheduleRevision(revision);
-                setConflict(null);
-                operationRef.current = null;
-                window.setTimeout(() => submit(revision), 0);
-              }}
-            >
-              Save my notes
-            </Button>
+            {plannerChanged && !dirty && !conflict ? (
+              recovery.candidate ? (
+                <span>Restore the browser copy to export its notes.</span>
+              ) : null
+            ) : (
+              <Button
+                size="small"
+                type="button"
+                onClick={() =>
+                  downloadRecovery("schedule-notes-recovery.json", { notes })
+                }
+              >
+                Export local notes
+              </Button>
+            )}
+            {plannerChanged ? (
+              <CurrentPlannerLink />
+            ) : conflict ? (
+              <>
+                <Button
+                  size="small"
+                  type="button"
+                  ref={loadButton}
+                  disabled={!canLoadServer}
+                  onClick={() =>
+                    void loadServer(recovery.clear, (server) => ({
+                      fields: [["Schedule notes", server.notes, notes]],
+                      apply() {
+                        void recovery.finishSubmission(null);
+                        setNotes(server.notes);
+                        setSavedNotes(server.notes);
+                        setScheduleRevision(server.revision);
+                        setRestoredRevision(null);
+                        setConflict(null);
+                        setFailure(null);
+                        operationRef.current = null;
+                      },
+                    }))
+                  }
+                >
+                  Load server notes
+                </Button>
+                <ScheduleOverwriteButton
+                  disabled={!canSubmit || retryable || !!recovery.candidate}
+                  revision={String(conflict.revision)}
+                  editorInput={editable ? notesInput : panel}
+                  fields={[["Schedule notes", conflict.notes, notes]]}
+                  label="Save my notes"
+                  overwrite={() => submit(conflict.revision)}
+                />
+              </>
+            ) : null}
           </span>
         </div>
       ) : null}
@@ -272,11 +504,11 @@ function ScheduleNotesEditor({
             ? `Schedule notes. Read-only. ${editLock.reason.remedy}.`
             : "Schedule notes"
         }
+        ref={notesInput}
         value={notes}
-        disabled={!editable}
+        disabled={!editable || loadingServer || plannerChanged}
         onChange={(event) => {
           setNotes(event.target.value);
-          setServerError(null);
           setSaved(false);
         }}
       />
@@ -291,35 +523,100 @@ function ScheduleNotesEditor({
 }
 
 export function ScheduleContentWorkflows({
+  inspectorOpen,
+  refreshFailed,
   workspace,
   session,
   recoveryScope,
+  onPlannerRefresh,
   calendarPreview,
 }: {
+  inspectorOpen: boolean;
+  refreshFailed: boolean;
   workspace: ScheduleWorkspace;
   session: ScheduleSession | null;
   recoveryScope: RecoveryScope;
+  onPlannerRefresh: OnPlannerRefresh;
   calendarPreview: ScheduleCalendarPreview | null;
 }) {
-  const editLock = scheduleEditLock(workspace.version);
+  // The board can advance while a save is in flight. Keep an outstanding
+  // editor mounted with its original version and recovery key for export.
+  // Editors with no local work can switch to the new version immediately.
+  const [pendingNotes, setPendingNotes] = useState<ScheduleWorkspace | null>(
+    null,
+  );
+  const [pendingSessions, setPendingSessions] = useState<
+    PendingSessionEditor[]
+  >([]);
+  const onPending = useCallback(
+    (id: string, editor: PendingSessionEditor | null) => {
+      setPendingSessions((current) => {
+        const remaining = current.filter((entry) => entry.session.id !== id);
+        if (editor) return [...remaining, editor];
+        return remaining.length === current.length ? current : remaining;
+      });
+    },
+    [],
+  );
+  // Inert controls stop user interaction. Also stop the server autosave
+  // timers while allowing the pending local recovery writes to finish.
+  function editorLock(version: ScheduleWorkspace["version"]) {
+    const lock = scheduleEditLock(version);
+    return refreshFailed ? { ...lock, editable: false } : lock;
+  }
+  const oldNotes =
+    !!pendingNotes && pendingNotes.version?.id !== workspace.version?.id;
+  const notesWorkspace = oldNotes ? pendingNotes : workspace;
+  // Render the live selection and outstanding editors as keyed siblings.
+  // Never show an archived session's fields or preview under another title.
+  const editors: (SessionEditorRecord & { replaced: boolean })[] = [];
+  for (const pending of pendingSessions) {
+    const current =
+      pending.workspace.version?.id === workspace.version?.id
+        ? workspace.sessions.find((item) => item.id === pending.session.id)
+        : undefined;
+    if (!current) {
+      editors.push({ ...pending, replaced: true });
+    } else if (pending.keepOnSwitch && current.id !== session?.id) {
+      // A background acknowledgement must see the same server revisions
+      // as the active editor. Only the selection renders a calendar preview.
+      editors.push({
+        workspace,
+        session: current,
+        calendarPreview: null,
+        replaced: false,
+      });
+    }
+  }
+  if (session && !editors.some((item) => item.session.id === session.id))
+    editors.unshift({ workspace, session, calendarPreview, replaced: false });
   return (
     <>
       <ScheduleNotesEditor
-        key={`notes:${workspace.version?.id ?? "none"}`}
-        workspace={workspace}
-        editLock={editLock}
+        key={`notes:${notesWorkspace.version?.id ?? "none"}`}
+        active={inspectorOpen}
+        workspace={notesWorkspace}
+        replaced={oldNotes}
+        onPending={setPendingNotes}
+        editLock={editorLock(notesWorkspace.version)}
         recoveryScope={recoveryScope}
+        onPlannerRefresh={onPlannerRefresh}
       />
-      {session ? (
+      {editors.map((editor) => (
         <SessionContentEditor
-          key={`session:${workspace.version?.id ?? "none"}:${session.id}`}
-          workspace={workspace}
-          session={session}
-          editLock={editLock}
+          key={`session:${editor.workspace.version?.id ?? "none"}:${editor.session.id}`}
+          workspace={editor.workspace}
+          session={editor.session}
+          inspectorOpen={inspectorOpen}
+          selected={editor.session.id === session?.id}
+          replaced={editor.replaced}
+          onPending={onPending}
+          editLock={editorLock(editor.workspace.version)}
           recoveryScope={recoveryScope}
-          calendarPreview={calendarPreview}
+          onPlannerRefresh={onPlannerRefresh}
+          calendarPreview={editor.calendarPreview}
         />
-      ) : null}
+      ))}
     </>
   );
 }

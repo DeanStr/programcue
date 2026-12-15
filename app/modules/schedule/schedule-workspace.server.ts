@@ -171,12 +171,13 @@ export async function loadScheduleWorkspaceD1(
           resourcesJson: string;
         }>(),
       env.DB.prepare(
-        "SELECT id, name, exclusive, is_public AS isPublic FROM tracks WHERE event_id = ? ORDER BY position, name",
+        "SELECT id, name, slug, exclusive, is_public AS isPublic FROM tracks WHERE event_id = ? ORDER BY position, name",
       )
         .bind(viewer.eventId)
         .all<{
           id: string;
           name: string;
+          slug: string;
           exclusive: number;
           isPublic: number;
         }>(),

@@ -1,3 +1,4 @@
+import { useCallback, useState } from "react";
 import {
   isRouteErrorResponse,
   Outlet,
@@ -20,9 +21,14 @@ import {
   requireCurrentEventRole,
 } from "~/platform/auth/current-event.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
-import { CommandPaletteService } from "~/platform/operations/command-palette-service.server";
+import {
+  CommandPaletteService,
+  type RecentCommandRecord,
+} from "~/platform/operations/command-palette-service.server";
 import { SavedViewService } from "~/platform/operations/saved-view-service.server";
 import type { Route } from "./+types/admin-layout";
+
+export { shouldRevalidateScheduleParent as shouldRevalidate } from "~/modules/schedule/schedule-editor-revalidation";
 
 function formatEventDateRange(startDate: string, endDate: string) {
   const start = new Date(`${startDate}T12:00:00Z`);
@@ -74,6 +80,17 @@ export function adminErrorReturn(
   });
 }
 
+const scheduleConflictsHref = "/admin/schedule?filter=conflicts";
+
+export type AdminOutletContext = {
+  eventId: string;
+  personId: string;
+  updateScheduleSummary: (
+    count: number,
+    recentRecords: RecentCommandRecord[],
+  ) => void;
+};
+
 export async function loader({ request, context }: Route.LoaderArgs) {
   const { env } = getCloudflareContext(context);
   const pathname = new URL(request.url).pathname.replace(/\/$/, "");
@@ -99,6 +116,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     },
     eventOptions: shellContext.eventOptions,
     viewer: {
+      personId: viewer.personId,
       name: viewer.name,
       email: viewer.email,
       role: viewer.role,
@@ -123,7 +141,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
             {
               label: "Blocking schedule conflicts",
               count: shellContext.notificationCounts.scheduleConflicts,
-              href: "/admin/schedule?filter=conflicts",
+              href: scheduleConflictsHref,
               severity: "danger" as const,
               detail: "Blocks publication until resolved",
             },
@@ -133,20 +151,57 @@ export async function loader({ request, context }: Route.LoaderArgs) {
               href: "/admin/operations?status=failed",
               severity: "warning" as const,
             },
-          ].filter((notification) => notification.count > 0),
+          ],
   };
 }
 
 export default function AdminLayout({ loaderData }: Route.ComponentProps) {
+  const { notifications } = loaderData;
+  // Editor saves refresh only the planner. Keep its count and activity
+  // together until a fresh admin read replaces both.
+  const [planner, setPlanner] = useState<{
+    source: typeof notifications;
+    count: number;
+    recentRecords: RecentCommandRecord[];
+  }>();
+  const updateScheduleSummary = useCallback(
+    (count: number, recentRecords: RecentCommandRecord[]) => {
+      setPlanner({ source: notifications, count, recentRecords });
+    },
+    [notifications],
+  );
+  const currentNotifications =
+    planner?.source === notifications
+      ? notifications.map((item) =>
+          item.href === scheduleConflictsHref
+            ? { ...item, count: planner.count }
+            : item,
+        )
+      : notifications;
   return (
     <AdminShell
       event={loaderData.event}
       eventOptions={loaderData.eventOptions}
       viewer={loaderData.viewer}
-      notifications={loaderData.notifications}
-      commandPalette={loaderData.commandPalette}
+      notifications={currentNotifications.filter((item) => item.count > 0)}
+      commandPalette={
+        planner?.source === notifications
+          ? {
+              ...loaderData.commandPalette,
+              recentRecords: planner.recentRecords,
+            }
+          : loaderData.commandPalette
+      }
     >
-      <Outlet />
+      <Outlet
+        context={
+          {
+            eventId: loaderData.event.id,
+            personId: loaderData.viewer.personId,
+            updateScheduleSummary,
+          } satisfies AdminOutletContext
+        }
+      />
     </AdminShell>
   );
 }
@@ -217,7 +272,7 @@ export function ErrorBoundary({ error, loaderData }: Route.ErrorBoundaryProps) {
       event={loaderData.event}
       eventOptions={loaderData.eventOptions}
       viewer={loaderData.viewer}
-      notifications={loaderData.notifications}
+      notifications={loaderData.notifications.filter((item) => item.count > 0)}
       commandPalette={loaderData.commandPalette}
     >
       {errorContent}

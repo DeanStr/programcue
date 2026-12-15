@@ -1195,30 +1195,6 @@ export function useDraftRecovery<T>({
 
   const failedCleanup = unremoved.find((cleanup) => cleanup.target === key);
 
-  const markServerSaved = useCallback(async () => {
-    if (!key) return;
-    operationGuard.invalidate("load");
-    operationGuard.invalidate("save");
-    const operation = operationGuard.begin("mutation");
-    try {
-      await indexedDbDraftSnapshotStore.delete(key);
-      if (!operationGuard.isCurrent(operation)) return;
-      broadcast({ type: "cleared", key });
-      restoredPayloadFingerprintRef.current = null;
-      setCandidate(null);
-      setMessage(null);
-      setState("saved");
-    } catch (error) {
-      if (!operationGuard.isCurrent(operation)) return;
-      setState("retry_required");
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "The saved server draft could not clear its browser snapshot.",
-      );
-    }
-  }, [broadcast, key, operationGuard]);
-
   // Confirmation dialogs keep the callback from the render that opened
   // them. Capture the reviewed copy, including its absence, in that closure.
   const snapshot =
@@ -1340,7 +1316,6 @@ export function useDraftRecovery<T>({
         setPendingChoice(null);
       }
     },
-    markServerSaved,
     retry: async () => {
       if (choice.current) return;
       // Reading an existing database cannot establish a writer identity

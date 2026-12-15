@@ -24,8 +24,13 @@ import {
   ScheduleService,
   ScheduleUndoUnavailableError,
 } from "~/modules/schedule/schedule-service.server";
-import { requireCurrentEventRole } from "~/platform/auth/current-event.server";
+import type { Viewer } from "~/platform/auth/authorize.server";
+import {
+  loadBlockingScheduleConflictCount,
+  requireCurrentEventRole,
+} from "~/platform/auth/current-event.server";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
+import { CommandPaletteService } from "~/platform/operations/command-palette-service.server";
 import {
   WebhookService,
   webhookActorForAudit,
@@ -75,8 +80,24 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     "owner",
     "administrator",
   ]);
+  // Framework data requests can revalidate an already mounted planner.
+  // The client loader distinguishes a new focus from the existing focus.
+  const source = new URL(request.url).pathname.endsWith(".data")
+    ? "data"
+    : "navigation";
+  return loadSchedulePlanner(request, env, viewer, source);
+}
+
+export async function loadSchedulePlanner(
+  request: Request,
+  env: CloudflareEnvironment,
+  viewer: Viewer,
+  source: "navigation" | "data" | "editor",
+) {
   const service = new ScheduleService(env);
-  const workspace = await service.getWorkspace(viewer);
+  const workspace = await service.getWorkspace(viewer, {
+    bypassCache: source === "editor",
+  });
   const scenarios = await service.listScenarios(viewer, workspace);
   const autoPlacementReadiness = getAutoPlacementReadiness(workspace);
   const calendarPreviews = Object.fromEntries(
@@ -148,7 +169,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   )
     ? requestedSessionId
     : null;
-  if (requestedSessionId && !focusedSessionId) {
+  // An old link can name an archived session. A background editor read
+  // checks its own target independently of that initial navigation focus.
+  if (source === "navigation" && requestedSessionId && !focusedSessionId) {
     throw new Response("Schedule session not found in this event", {
       status: 404,
     });
@@ -165,23 +188,33 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   if (
     (created !== null && created !== "1") ||
     (attention !== null && attention !== "1") ||
-    ((created === "1" || attention === "1") && !focusedSessionId)
+    ((created === "1" || attention === "1") && !requestedSessionId)
   ) {
     throw new Response("Invalid direct-session creation result", {
       status: 400,
     });
   }
-  const requestedConflictId = searchParams.get("conflict")?.trim() ?? "";
-  if (requestedConflictId.length > 200)
-    throw new Response("Invalid schedule conflict focus", { status: 400 });
+  const conflictValues = searchParams.getAll("conflict");
+  const requestedConflictId = conflictValues[0]?.trim();
   if (
-    requestedConflictId &&
-    !workspace.conflicts.some((conflict) => conflict.id === requestedConflictId)
+    conflictValues.length > 1 ||
+    (requestedConflictId !== undefined &&
+      (!requestedConflictId || requestedConflictId.length > 200))
   )
-    throw new Response("Schedule conflict not found in this event", {
-      status: 404,
-    });
-  const [reviewLinkList, reviewLinkSummary] = await Promise.all([
+    throw new Response("Invalid schedule conflict focus", { status: 400 });
+  // Publication regenerates conflict IDs. Report an unavailable link
+  // without unmounting the planner or dropping an outstanding local edit.
+  const focusedConflictId =
+    workspace.conflicts.find((conflict) => conflict.id === requestedConflictId)
+      ?.id ?? null;
+  const [
+    blockingConflictCount,
+    recentRecords,
+    reviewLinkList,
+    reviewLinkSummary,
+  ] = await Promise.all([
+    loadBlockingScheduleConflictCount(env, viewer),
+    new CommandPaletteService(env).recent(viewer),
     service.listReviewLinks(viewer),
     service.summarizeReviewLinks(viewer, workspace),
   ]);
@@ -191,9 +224,14 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     activeFilter,
     filteredSessionIds,
     focusedSessionId,
+    sessionUnavailable: !!requestedSessionId && !focusedSessionId,
     createdSessionId: created === "1" ? focusedSessionId : null,
-    createdSessionNeedsAttention: attention === "1",
-    focusedConflictId: requestedConflictId || null,
+    createdSessionNeedsAttention: !!focusedSessionId && attention === "1",
+    focusedConflictId,
+    conflictUnavailable:
+      requestedConflictId !== undefined && !focusedConflictId,
+    blockingConflictCount,
+    recentRecords,
     recoveryScope: { eventId: viewer.eventId, personId: viewer.personId },
     intentId: crypto.randomUUID(),
     calendarPreviews,
@@ -218,6 +256,44 @@ export async function action({ request, context }: Route.ActionArgs) {
   const values = await request.formData();
   const service = new ScheduleService(env);
   const intent = String(values.get("intent") ?? "");
+  if (intent === "save-session-content" || intent === "save-schedule-notes") {
+    // Idempotency is scoped to the authenticated actor. A retry in a tab
+    // left open across a workspace switch would otherwise be a new write.
+    const personId = values.get("personId");
+    const eventId = values.get("eventId");
+    if (
+      typeof personId !== "string" ||
+      !personId ||
+      typeof eventId !== "string" ||
+      !eventId
+    ) {
+      return data(
+        {
+          ok: false,
+          intent,
+          retryable: false,
+          error:
+            "The original account and event are required to save schedule edits.",
+        },
+        { status: 400 },
+      );
+    }
+    if (personId !== viewer.personId || eventId !== viewer.eventId) {
+      return data(
+        {
+          ok: false,
+          intent,
+          retryable: false,
+          workspaceChanged: true,
+          error: "Your event or account changed. This save was not applied.",
+        },
+        { status: 409 },
+      );
+    }
+  }
+  const versionField = values.get("scheduleVersionId");
+  const submittedVersionId =
+    typeof versionField === "string" ? versionField.trim() : null;
   const autoPlacementIntent =
     intent === "auto-place-preview" || intent === "auto-place-confirm"
       ? intent
@@ -340,7 +416,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       }
       case "place": {
         const result = await service.place(viewer, {
-          scheduleVersionId: values.get("scheduleVersionId"),
+          scheduleVersionId: submittedVersionId,
           scheduleRevision: values.get("scheduleRevision"),
           sessionId: values.get("sessionId"),
           roomId: values.get("roomId"),
@@ -361,6 +437,7 @@ export async function action({ request, context }: Route.ActionArgs) {
               intent,
               committed: true,
               warnings: result.warnings,
+              scheduleVersionId: submittedVersionId,
               scheduleRevision: result.scheduleRevision,
               placement: result.entry,
               session: result.session,
@@ -377,6 +454,7 @@ export async function action({ request, context }: Route.ActionArgs) {
             ? `Session placed with ${result.warnings.length} warning${result.warnings.length === 1 ? "" : "s"}.`
             : "Session placed.",
           warnings: result.warnings,
+          scheduleVersionId: submittedVersionId,
           scheduleRevision: result.scheduleRevision,
           placement: result.entry,
           session: result.session,
@@ -386,7 +464,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       }
       case "unassign": {
         const result = await service.unassign(viewer, {
-          scheduleVersionId: values.get("scheduleVersionId"),
+          scheduleVersionId: submittedVersionId,
           scheduleRevision: values.get("scheduleRevision"),
           entryId: values.get("entryId"),
         });
@@ -400,6 +478,7 @@ export async function action({ request, context }: Route.ActionArgs) {
             {
               ...realtimeFailure,
               committed: true,
+              scheduleVersionId: submittedVersionId,
               scheduleRevision: result.scheduleRevision,
               undo: result.undo,
             },
@@ -408,13 +487,14 @@ export async function action({ request, context }: Route.ActionArgs) {
         return {
           ok: true,
           message: "Session returned to the unscheduled list.",
+          scheduleVersionId: submittedVersionId,
           scheduleRevision: result.scheduleRevision,
           undo: result.undo,
         };
       }
       case "undo": {
         const result = await service.undo(viewer, {
-          scheduleVersionId: values.get("scheduleVersionId"),
+          scheduleVersionId: submittedVersionId,
           scheduleRevision: values.get("scheduleRevision"),
           undoToken: values.get("undoToken"),
         });
@@ -428,6 +508,7 @@ export async function action({ request, context }: Route.ActionArgs) {
             {
               ...realtimeFailure,
               committed: true,
+              scheduleVersionId: submittedVersionId,
               scheduleRevision: result.scheduleRevision,
               sessionId: result.sessionId,
               restoredPlacement: result.restoredPlacement,
@@ -437,6 +518,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         return {
           ok: true,
           message: "Schedule change undone.",
+          scheduleVersionId: submittedVersionId,
           scheduleRevision: result.scheduleRevision,
           sessionId: result.sessionId,
           restoredPlacement: result.restoredPlacement,
@@ -529,6 +611,8 @@ export async function action({ request, context }: Route.ActionArgs) {
             scheduleRevision: values.get("scheduleRevision"),
             sessionId: values.get("sessionId"),
             sessionRevision: values.get("sessionRevision"),
+            reviewedEventRevision:
+              values.get("reviewedEventRevision") ?? undefined,
             idempotencyKey: values.get("idempotencyKey"),
             title: values.get("title"),
             description: values.get("description"),
@@ -553,6 +637,7 @@ export async function action({ request, context }: Route.ActionArgs) {
             message: result.warnings.length
               ? `Session content saved with ${result.warnings.length} schedule warning${result.warnings.length === 1 ? "" : "s"}.`
               : "Session content saved.",
+            scheduleVersionId: submittedVersionId,
             sessionId: result.sessionId,
             revision: result.revision,
             scheduleRevision: result.scheduleRevision,
@@ -690,6 +775,10 @@ export async function action({ request, context }: Route.ActionArgs) {
   } catch (error) {
     const publishIntent =
       intent === "publish" ? { intent: "publish" as const } : {};
+    const rejectedEditorInput =
+      intent === "save-session-content" || intent === "save-schedule-notes"
+        ? { intent, retryable: false as const }
+        : {};
     const rejectedPlacement =
       intent === "place"
         ? { intent: "place" as const, skipRevalidation: true as const }
@@ -701,11 +790,18 @@ export async function action({ request, context }: Route.ActionArgs) {
           ...(autoPlacementIntent ? { intent: autoPlacementIntent } : {}),
           ...publishIntent,
           ...rejectedPlacement,
+          ...rejectedEditorInput,
           error: error.issues[0]?.message ?? "Invalid schedule change.",
         },
         { status: 422 },
       );
-    if (error instanceof ScheduleRevisionConflictError) {
+    // A missing session or draft is a not-found result for the API.
+    // In the planner an open editor needs to recover its unsaved text.
+    if (
+      error instanceof ScheduleRevisionConflictError ||
+      (intent === "save-session-content" &&
+        error instanceof ScheduleNotFoundError)
+    ) {
       if (intent === "publish") {
         return data(
           {
@@ -721,8 +817,29 @@ export async function action({ request, context }: Route.ActionArgs) {
         intent === "save-session-content" ||
         intent === "save-schedule-notes"
       ) {
-        const current = await service.getWorkspace(viewer);
-        const sessionId = String(values.get("sessionId") ?? "");
+        const current = await service.getWorkspace(viewer, {
+          bypassCache: true,
+        });
+        const sessionId = values.get("sessionId");
+        const currentSession =
+          intent === "save-session-content"
+            ? current.sessions.find((session) => session.id === sessionId)
+            : null;
+        if (
+          !current.version ||
+          current.version.id !== submittedVersionId ||
+          (intent === "save-session-content" && !currentSession)
+        ) {
+          return data(
+            {
+              ok: false,
+              intent,
+              plannerChanged: true,
+              error: "The schedule version or session is no longer current.",
+            },
+            { status: 409 },
+          );
+        }
         return data(
           {
             ok: false,
@@ -730,12 +847,7 @@ export async function action({ request, context }: Route.ActionArgs) {
             conflict: true,
             error: error.message,
             currentVersion: current.version,
-            currentSession:
-              intent === "save-session-content"
-                ? (current.sessions.find(
-                    (session) => session.id === sessionId,
-                  ) ?? null)
-                : null,
+            currentSession,
           },
           { status: 409 },
         );
@@ -754,7 +866,9 @@ export async function action({ request, context }: Route.ActionArgs) {
       return data(
         {
           ok: false,
-          ...(intent === "place" ? { intent: "place" as const } : {}),
+          ...(intent === "place"
+            ? { intent: "place" as const, conflict: true }
+            : {}),
           error: error.message,
         },
         { status: 409 },
@@ -789,8 +903,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       return data(
         {
           ok: false,
+          ...(intent === "place" ? { intent: "place" as const } : {}),
           ...(autoPlacementIntent ? { intent: autoPlacementIntent } : {}),
           ...publishIntent,
+          ...rejectedEditorInput,
           error: error.message,
         },
         { status: 404 },
@@ -799,7 +915,8 @@ export async function action({ request, context }: Route.ActionArgs) {
       return data(
         {
           ok: false,
-          intent: "place",
+          intent,
+          ...rejectedEditorInput,
           skipRevalidation: true,
           error: error.message,
           conflicts: error.conflicts,
@@ -826,6 +943,7 @@ export async function action({ request, context }: Route.ActionArgs) {
           ...(autoPlacementIntent ? { intent: autoPlacementIntent } : {}),
           ...publishIntent,
           ...rejectedPlacement,
+          ...rejectedEditorInput,
           error: error.message,
         },
         { status: 422 },

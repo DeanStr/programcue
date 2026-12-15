@@ -1,9 +1,6 @@
 import type { Viewer } from "~/platform/auth/authorize.server";
 import { replayEditorCommand } from "./schedule-content-workflow-foundation.server";
-import {
-  ScheduleNotFoundError,
-  ScheduleRevisionConflictError,
-} from "./schedule-errors";
+import { ScheduleRevisionConflictError } from "./schedule-errors";
 import type { scheduleNotesSchema } from "./schedule-schema";
 import type { ScheduleWorkflowContext } from "./schedule-service.server";
 
@@ -39,13 +36,9 @@ export async function updateScheduleNotesD1(
   if (
     !workspace.version ||
     workspace.version.id !== parsed.scheduleVersionId ||
-    workspace.version.status !== "draft"
-  ) {
-    throw new ScheduleNotFoundError(
-      "Schedule notes can only be edited on an active draft.",
-    );
-  }
-  if (workspace.version.revision !== parsed.scheduleRevision)
+    workspace.version.status !== "draft" ||
+    workspace.version.revision !== parsed.scheduleRevision
+  )
     throw new ScheduleRevisionConflictError();
 
   const commandId = crypto.randomUUID();

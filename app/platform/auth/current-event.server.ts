@@ -395,6 +395,31 @@ export type CurrentEventAdminShellContext = {
   };
 };
 
+// The bell counts all unresolved blockers for the event, including versions
+// outside the planner's current draft.
+const blockingScheduleConflictsSql = `(SELECT COUNT(*)
+  FROM schedule_conflicts conflict
+  WHERE conflict.event_id = event.id
+    AND conflict.resolved_at IS NULL
+    AND conflict.severity = 'blocking')`;
+
+export async function loadBlockingScheduleConflictCount(
+  env: CloudflareEnvironment,
+  viewer: Viewer,
+) {
+  const count = await env.DB.prepare(
+    `SELECT ${blockingScheduleConflictsSql} AS count
+       FROM events event
+      WHERE event.id = ? AND event.organisation_id = ?
+        AND event.activation_status = 'active'`,
+  )
+    .bind(viewer.eventId, viewer.organisationId)
+    .first<number>("count");
+  if (count === null)
+    throw new Error("Cannot load schedule conflicts for the current event.");
+  return count;
+}
+
 /**
  * Loads the authenticated event context used by the persistent admin shell.
  * The explicit organisation predicate protects the boundary if a stale or
@@ -456,11 +481,7 @@ export async function loadCurrentEventAdminShellContext(
             AND task.status NOT IN ('completed','waived')
             AND (task.status = 'overdue'
                  OR (task.due_at IS NOT NULL AND task.due_at < unixepoch()))) AS overdueTasks,
-        (SELECT COUNT(*)
-           FROM schedule_conflicts conflict
-          WHERE conflict.event_id = event.id
-            AND conflict.resolved_at IS NULL
-            AND conflict.severity = 'blocking') AS scheduleConflicts,
+        ${blockingScheduleConflictsSql} AS scheduleConflicts,
         (SELECT COUNT(*)
            FROM operation_jobs operation
           WHERE operation.event_id = event.id

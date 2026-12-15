@@ -15,7 +15,7 @@ import {
   ScheduleRevisionConflictError,
 } from "./schedule-errors";
 import type { ScheduleConflict } from "./schedule-rules";
-import type { scheduleSessionContentSchema } from "./schedule-schema";
+import type { scheduleSessionCommandSchema } from "./schedule-schema";
 import type {
   ScheduleActionOrigin,
   ScheduleSession,
@@ -27,7 +27,7 @@ import { detectWorkspaceConflicts } from "./schedule-workspace.server";
 export async function updateSessionContentD1(
   context: ScheduleWorkflowContext,
   viewer: Viewer,
-  parsed: ReturnType<typeof scheduleSessionContentSchema.parse>,
+  parsed: ReturnType<typeof scheduleSessionCommandSchema.parse>,
   requestHash: string,
   history: {
     changeKind: "edit" | "restore";
@@ -71,14 +71,20 @@ export async function updateSessionContentD1(
 
   const workspace = await context.getWorkspace(viewer);
   if (
+    parsed.reviewedEventRevision !== undefined &&
+    parsed.reviewedEventRevision !== workspace.event.revision
+  )
+    throw new ScheduleRevisionConflictError(
+      "Event settings changed after the comparison. Review the current session before saving.",
+    );
+  if (
     !workspace.version ||
     workspace.version.id !== parsed.scheduleVersionId ||
     workspace.version.status !== "draft"
-  ) {
+  )
     throw new ScheduleNotFoundError(
       "Create an active draft before editing session content.",
     );
-  }
   if (workspace.version.revision !== parsed.scheduleRevision)
     throw new ScheduleRevisionConflictError();
   const session = workspace.sessions.find(

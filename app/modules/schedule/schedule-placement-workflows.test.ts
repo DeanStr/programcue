@@ -889,6 +889,16 @@ describe("schedule placement workflows", () => {
       scheduleVersionId: versionId,
       scheduleRevision: workspace.version!.revision,
     });
+    await expect(
+      service.place(viewer, {
+        scheduleVersionId: versionId,
+        scheduleRevision: workspace.version!.revision,
+        sessionId: "schedule-test-one",
+        roomId: "main",
+        startsAt,
+        endsAt: startsAt + 5_400,
+      }),
+    ).rejects.toBeInstanceOf(ScheduleRevisionConflictError);
     const publishedDraftId = await service.createDraft(viewer);
     workspace = await service.getWorkspace(viewer);
     const resized = await service.place(viewer, {

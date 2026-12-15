@@ -115,6 +115,7 @@ export function AutoPlacementPreviewDialog({
   clearError,
   title = "Preview auto-placement",
   intro,
+  returnFocus,
   applyDisabledReason = null,
   onApplySubmit,
   error = null,
@@ -128,6 +129,7 @@ export function AutoPlacementPreviewDialog({
   clearError: () => void;
   title?: string;
   intro?: string;
+  returnFocus?: RefObject<HTMLElement | null>;
   applyDisabledReason?: string | null;
   onApplySubmit?: () => void;
   error?: string | null;
@@ -141,6 +143,7 @@ export function AutoPlacementPreviewDialog({
   return (
     <Dialog
       title={title}
+      returnFocus={returnFocus}
       onClose={() => {
         if (fetcher.state === "idle") dismiss();
       }}
@@ -213,7 +216,7 @@ export function AutoPlacementPreviewDialog({
         </p>
         {applyDisabledReason ? (
           <div className="validation-item warn" role="status">
-            <strong>This scenario cannot be applied.</strong>
+            <strong>These placements cannot be applied.</strong>
             <span>{applyDisabledReason}</span>
           </div>
         ) : null}

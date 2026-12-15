@@ -287,6 +287,12 @@ export const scheduleSessionContentSchema = z
     }
   });
 
+// Only the interactive overwrite follows a comparison of event configuration.
+export const scheduleSessionCommandSchema =
+  scheduleSessionContentSchema.safeExtend({
+    reviewedEventRevision: z.coerce.number().int().positive().optional(),
+  });
+
 export const scheduleNotesSchema = z.object({
   scheduleVersionId: z.string().trim().min(1),
   scheduleRevision: z.coerce.number().int().positive(),

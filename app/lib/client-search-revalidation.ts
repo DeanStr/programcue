@@ -1,3 +1,13 @@
+export function serverOwnedSearch(
+  search: string,
+  clientOwnedParameters: readonly string[],
+) {
+  const params = new URLSearchParams(search);
+  for (const parameter of clientOwnedParameters) params.delete(parameter);
+  params.sort();
+  return params.toString();
+}
+
 export function onlyClientSearchParametersChanged(
   currentUrl: URL,
   nextUrl: URL,
@@ -10,14 +20,10 @@ export function onlyClientSearchParametersChanged(
     return false;
   }
 
-  const serverOwnedSearch = (url: URL) => {
-    const search = new URLSearchParams(url.search);
-    for (const parameter of clientOwnedParameters) search.delete(parameter);
-    search.sort();
-    return search.toString();
-  };
-
-  return serverOwnedSearch(currentUrl) === serverOwnedSearch(nextUrl);
+  return (
+    serverOwnedSearch(currentUrl.search, clientOwnedParameters) ===
+    serverOwnedSearch(nextUrl.search, clientOwnedParameters)
+  );
 }
 
 export const PUBLIC_PROGRAMME_CLIENT_SEARCH_PARAMETERS = [

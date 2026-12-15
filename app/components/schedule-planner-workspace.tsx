@@ -1,19 +1,22 @@
 import { DndContext, DragOverlay, type DragStartEvent } from "@dnd-kit/core";
 import { ExternalLink, PanelRightClose, PanelRightOpen } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Form } from "react-router";
 import { SessionCopyAction } from "~/components/contextual-ai-actions";
 import { ScheduleContentWorkflows } from "~/components/schedule-content-workflows";
 import { Button, ButtonLink, IconButton } from "~/components/ui/button";
 import { statusPresentation } from "~/components/ui/domain-status-badge";
 import { StatusNotice } from "~/components/ui/status-notice";
+import { sameAutoPlacementSessionRevisions } from "~/modules/schedule/schedule-auto-placement";
 import { ScheduleBreakDialog } from "./schedule-break-dialog";
+import { useScheduleSaveWarnings } from "./schedule-content-editor-shared";
 import { ScheduleCanvasPanel } from "./schedule-planner-canvas-panel";
 import {
   AutoPlacementPreviewDialog,
   ScheduleDraftDialog,
   SchedulePublicationDialog,
 } from "./schedule-planner-dialogs";
+import { placementDeliveryWarning } from "./schedule-planner-optimistic";
 import type { SchedulePlannerWorkspaceData } from "./schedule-planner-panel-types";
 import { ScheduleSourcePanel } from "./schedule-planner-source-panel";
 import { ScheduleValidationPanel } from "./schedule-planner-validation-panel";
@@ -33,8 +36,15 @@ export {
 
 export function SchedulePlannerWorkspace({
   workspace: loadedWorkspace,
+  refreshFailed,
+  onPlannerRead,
 }: {
+  onPlannerRead: (
+    count: number,
+    recentRecords: SchedulePlannerWorkspaceData["recentRecords"],
+  ) => void;
   workspace: SchedulePlannerWorkspaceData;
+  refreshFailed: boolean;
 }) {
   const [draftOpen, setDraftOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -45,6 +55,16 @@ export function SchedulePlannerWorkspace({
   } | null>(null);
   const inspectorToggleRef = useRef<HTMLButtonElement>(null);
   const publicationReturnFocusRef = useRef<HTMLElement | null>(null);
+  const autoPlacementButton = useRef<HTMLButtonElement>(null);
+  const autoPlacementReturnFocus = useRef<HTMLElement>(null);
+  const plannerHeading = useRef<HTMLHeadingElement>(null);
+  // Applying the last proposal can disable the opener in the same commit
+  // that unmounts the dialog. Resolve focus from the updated controls.
+  useLayoutEffect(() => {
+    const button = autoPlacementButton.current;
+    autoPlacementReturnFocus.current =
+      button && !button.disabled ? button : plannerHeading.current;
+  });
   const inspectorTitleRef = useRef<HTMLHeadingElement>(null);
   const inspectorFocusAfterToggle = useRef(false);
   useEffect(() => {
@@ -77,6 +97,7 @@ export function SchedulePlannerWorkspace({
     fetcher,
     moveInStandardCalendar,
     navigation,
+    onPlannerRefresh,
     place,
     placementAvailable,
     placementBusy,
@@ -95,6 +116,7 @@ export function SchedulePlannerWorkspace({
     revealedEntryIds,
     roomScrollRef,
     scheduledSessionIds,
+    unscheduledSessions,
     selectQuickSession,
     selectedDay,
     sensors,
@@ -116,7 +138,56 @@ export function SchedulePlannerWorkspace({
     view,
     visibleSessions,
     workspace,
-  } = useSchedulePlannerController(loadedWorkspace);
+  } = useSchedulePlannerController(loadedWorkspace, refreshFailed);
+  const { reportWarning, warningNotice } = useScheduleSaveWarnings();
+  useEffect(() => {
+    reportWarning(placementDeliveryWarning(fetcher.data));
+  }, [fetcher.data, reportWarning]);
+  const actionMessage =
+    actionResult &&
+    "message" in actionResult &&
+    !placementDeliveryWarning(actionResult)
+      ? actionResult.message
+      : null;
+  const undoForm =
+    undoAvailable && placementAvailable && workspace.version ? (
+      <fetcher.Form method="post">
+        <input type="hidden" name="intent" value="undo" />
+        <input
+          type="hidden"
+          name="scheduleVersionId"
+          value={workspace.version.id}
+        />
+        <input
+          type="hidden"
+          name="scheduleRevision"
+          value={undoAvailable.scheduleRevision}
+        />
+        <input type="hidden" name="undoToken" value={undoAvailable.token} />
+        <Button size="small" type="submit" disabled={fetcher.state !== "idle"}>
+          Undo
+        </Button>
+      </fetcher.Form>
+    ) : null;
+  // Active sensors listen on the document even when the board is inert.
+  // Expire the drag so a retry cannot re-enable this particular drop.
+  useLayoutEffect(() => {
+    if (refreshFailed) setDraggingSessionId(null);
+  }, [refreshFailed, setDraggingSessionId]);
+  // Each full planner read has a new intent ID. A reconciled placement
+  // keeps the old projection while the shell receives a newer count.
+  const reportedRead = useRef<string>(null);
+  useLayoutEffect(() => {
+    if (refreshFailed || reportedRead.current === workspace.intentId) return;
+    reportedRead.current = workspace.intentId;
+    onPlannerRead(workspace.blockingConflictCount, workspace.recentRecords);
+  }, [
+    onPlannerRead,
+    refreshFailed,
+    workspace.intentId,
+    workspace.recentRecords,
+    workspace.blockingConflictCount,
+  ]);
   function inspectSession(sessionId: string) {
     selectQuickSession(sessionId);
     setInspectorOpen(true);
@@ -126,16 +197,16 @@ export function SchedulePlannerWorkspace({
     setInspectorOpen(open);
   }
   const unscheduledCount = workspace.sessions.length - scheduledSessionIds.size;
-  const showAutoPlaceButton =
-    placementAvailable || workspace.autoPlacementReadiness.canPreview;
   const showAutoPlaceReadiness =
     placementAvailable && !workspace.autoPlacementReadiness.canPreview;
 
   return (
-    <div className="schedule-page">
+    <div className="schedule-page" inert={refreshFailed}>
       <div className="page-head schedule-page-head">
         <div>
-          <h1>Schedule planner</h1>
+          <h1 ref={plannerHeading} tabIndex={-1}>
+            Schedule planner
+          </h1>
           <p className="schedule-page-stats">
             {workspace.entries.length} placed · {unscheduledCount} to place ·{" "}
             {workspace.conflicts.length ? (
@@ -180,8 +251,9 @@ export function SchedulePlannerWorkspace({
           >
             Create break
           </Button>
-          {showAutoPlaceButton ? (
+          {placementAvailable ? (
             <Button
+              ref={autoPlacementButton}
               type="button"
               disabled={
                 !workspace.autoPlacementReadiness.canPreview ||
@@ -233,6 +305,7 @@ export function SchedulePlannerWorkspace({
               variant="primary"
               type="button"
               disabled={navigation.state !== "idle"}
+              ref={autoPlacementButton}
               onClick={() => setDraftOpen(true)}
             >
               Edit next version
@@ -371,6 +444,20 @@ export function SchedulePlannerWorkspace({
           </ButtonLink>
         </div>
       ) : null}
+      {workspace.conflictUnavailable ? (
+        <StatusNotice tone="warning" title="Linked conflict unavailable">
+          The linked conflict is no longer listed for this schedule. Review the
+          current conflicts below.
+        </StatusNotice>
+      ) : null}
+      {workspace.sessionUnavailable ? (
+        <StatusNotice tone="warning" title="Linked session unavailable">
+          The linked session is no longer in this schedule.
+          <ButtonLink size="small" to="/admin/schedule">
+            Clear focus
+          </ButtonLink>
+        </StatusNotice>
+      ) : null}
       {workspace.focusedSessionId ? (
         <div className="validation-item schedule-notice info mb" role="status">
           <strong>Focused session</strong>
@@ -388,6 +475,7 @@ export function SchedulePlannerWorkspace({
           <span>Saving schedule change…</span>
         </div>
       ) : null}
+      {warningNotice}
       {actionNotices.error ? (
         <div className="validation-item schedule-notice error mb" role="alert">
           <span>{actionNotices.error}</span>
@@ -402,40 +490,14 @@ export function SchedulePlannerWorkspace({
               {conflict.message}
             </span>
           ))}
-          {undoAvailable && placementAvailable && workspace.version ? (
-            <fetcher.Form method="post">
-              <input type="hidden" name="intent" value="undo" />
-              <input
-                type="hidden"
-                name="scheduleVersionId"
-                value={workspace.version.id}
-              />
-              <input
-                type="hidden"
-                name="scheduleRevision"
-                value={undoAvailable.scheduleRevision}
-              />
-              <input
-                type="hidden"
-                name="undoToken"
-                value={undoAvailable.token}
-              />
-              <Button
-                size="small"
-                type="submit"
-                disabled={fetcher.state !== "idle"}
-              >
-                Undo
-              </Button>
-            </fetcher.Form>
-          ) : null}
+          {undoForm}
         </div>
-      ) : actionResult?.message ? (
+      ) : actionMessage || actionNotices.warnings.length || undoForm ? (
         <div
           className={`validation-item schedule-notice ${actionNotices.warnings.length ? "warn" : "ok"} mb`}
           role="status"
         >
-          <span>{actionResult.message}</span>
+          {actionMessage ? <span>{actionMessage}</span> : null}
           {actionNotices.warnings.map((warning, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: Duplicate stateless warning notices are valid and have no persisted identity.
             <span key={`${warning.type}-${index}`}>
@@ -443,38 +505,13 @@ export function SchedulePlannerWorkspace({
               {warning.message}
             </span>
           ))}
-          {undoAvailable && placementAvailable && workspace.version ? (
-            <fetcher.Form method="post">
-              <input type="hidden" name="intent" value="undo" />
-              <input
-                type="hidden"
-                name="scheduleVersionId"
-                value={workspace.version.id}
-              />
-              <input
-                type="hidden"
-                name="scheduleRevision"
-                value={undoAvailable.scheduleRevision}
-              />
-              <input
-                type="hidden"
-                name="undoToken"
-                value={undoAvailable.token}
-              />
-              <Button
-                size="small"
-                type="submit"
-                disabled={fetcher.state !== "idle"}
-              >
-                Undo
-              </Button>
-            </fetcher.Form>
-          ) : null}
+          {undoForm}
         </div>
       ) : null}
       <DndContext
         id="schedule-planner-dnd-instructions"
-        sensors={placementBusy ? [] : sensors}
+        sensors={placementBusy || refreshFailed ? [] : sensors}
+        cancelDrop={() => refreshFailed || !draggingSessionId}
         accessibility={{
           screenReaderInstructions: {
             draggable:
@@ -510,6 +547,7 @@ export function SchedulePlannerWorkspace({
           className={`schedule-workspace${inspectorOpen ? " is-inspecting" : ""}`}
         >
           <ScheduleSourcePanel
+            refreshFailed={refreshFailed}
             workspace={workspace}
             fetcher={fetcher}
             placementAvailable={placementAvailable}
@@ -631,7 +669,14 @@ export function SchedulePlannerWorkspace({
               ) : null}
 
               <ScheduleContentWorkflows
+                inspectorOpen={inspectorOpen}
+                refreshFailed={refreshFailed}
+                key={JSON.stringify([
+                  workspace.recoveryScope.eventId,
+                  workspace.recoveryScope.personId,
+                ])}
                 workspace={workspace}
+                onPlannerRefresh={onPlannerRefresh}
                 session={quickSession ?? null}
                 recoveryScope={workspace.recoveryScope}
                 calendarPreview={
@@ -691,6 +736,23 @@ export function SchedulePlannerWorkspace({
       {autoPreview ? (
         <AutoPlacementPreviewDialog
           preview={autoPreview}
+          returnFocus={autoPlacementReturnFocus}
+          applyDisabledReason={
+            editLock.reason?.detail ??
+            (autoPreview.scheduleVersionId !== workspace.version?.id ||
+            autoPreview.scheduleRevision !== workspace.version.revision ||
+            autoPreview.eventRevision !== workspace.event.revision ||
+            autoPreview.policyRevision !== workspace.policyRevision ||
+            !sameAutoPlacementSessionRevisions(
+              autoPreview.sessionRevisions,
+              unscheduledSessions.map(({ id: sessionId, revision }) => ({
+                sessionId,
+                revision,
+              })),
+            )
+              ? "The schedule changed. Prepare a new auto-placement preview."
+              : null)
+          }
           workspace={workspace}
           sessionById={sessionById}
           fetcher={autoPlacementFetcher}

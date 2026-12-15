@@ -424,7 +424,20 @@ export function canonicalAutoPlacementPlan(computation: {
   };
 }
 
-export function canonicalAutoPlacementSessionRevisions(
+export function sameAutoPlacementSessionRevisions(
+  left: ReadonlyArray<AutoPlacementSessionRevision>,
+  right: ReadonlyArray<AutoPlacementSessionRevision>,
+) {
+  if (left.length !== right.length) return false;
+  const ordered = canonicalAutoPlacementSessionRevisions(right);
+  return canonicalAutoPlacementSessionRevisions(left).every(
+    ({ sessionId, revision }, index) =>
+      ordered[index].sessionId === sessionId &&
+      ordered[index].revision === revision,
+  );
+}
+
+function canonicalAutoPlacementSessionRevisions(
   revisions: ReadonlyArray<AutoPlacementSessionRevision>,
 ) {
   return [...revisions].sort((left, right) =>

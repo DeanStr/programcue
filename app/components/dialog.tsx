@@ -1,6 +1,16 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useId, useRef } from "react";
+import {
+  Activity,
+  type ComponentProps,
+  createContext,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+} from "react";
 import { IconButton } from "~/components/ui/button";
 
 /** Width class. The default stays at the historical 680px. */
@@ -19,7 +29,20 @@ type DialogSize = "sm" | "md" | "lg";
  */
 type DialogPlacement = "center" | "top" | "top-start" | "top-end";
 
-export function Dialog({
+// Dialog portals live outside an inert page. Pause the portal and its
+// focus trap together, retaining any form input until the page is current.
+export const DialogsPaused = createContext(false);
+
+export function Dialog(props: ComponentProps<typeof ActiveDialog>) {
+  const paused = useContext(DialogsPaused);
+  return (
+    <Activity mode={paused ? "hidden" : "visible"}>
+      <ActiveDialog {...props} />
+    </Activity>
+  );
+}
+
+function ActiveDialog({
   title,
   description,
   icon,
@@ -74,7 +97,12 @@ export function Dialog({
         // Capture at portal mount, immediately before Radix moves focus into the
         // dialog. Capturing during React render is timing-dependent under load
         // and can observe <body> instead of the control that opened the dialog.
-        if (document.activeElement instanceof HTMLElement) {
+        // Resuming an Activity reattaches this ref. Keep the original
+        // opener instead of capturing the refresh button or document body.
+        if (
+          !capturedReturnFocusRef.current?.isConnected &&
+          document.activeElement instanceof HTMLElement
+        ) {
           capturedReturnFocusRef.current = document.activeElement;
         }
         if (returnFocusFrameRef.current !== null) {

@@ -1,7 +1,7 @@
 import { useDraggable } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
-import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { useFetchers, useSearchParams } from "react-router";
 import { Button, ButtonLink } from "~/components/ui/button";
 import { EmptyState } from "~/components/ui/states";
 import { requireValue } from "~/lib/required-value";
@@ -91,6 +91,7 @@ function DraggableSession({
 }
 
 export function ScheduleSourcePanel({
+  refreshFailed,
   workspace,
   fetcher,
   placementAvailable,
@@ -112,6 +113,7 @@ export function ScheduleSourcePanel({
   unassign,
   submitQuickPlacement,
 }: {
+  refreshFailed: boolean;
   workspace: SchedulePlannerWorkspaceData;
   fetcher: ScheduleFetcher;
   placementAvailable: boolean;
@@ -138,7 +140,16 @@ export function ScheduleSourcePanel({
   const [sessionQuery, setSessionQuery] = useState(
     searchParams.get("sourceQuery") ?? "",
   );
-  useEffect(() => {
+  // Keep filtering locally, but do not let an automatic URL update
+  // interrupt an editor save or the refresh that confirms its revision.
+  const saving = useFetchers().some(({ formData }) => {
+    const intent = formData?.get("intent");
+    return (
+      intent === "save-schedule-notes" || intent === "save-session-content"
+    );
+  });
+  useLayoutEffect(() => {
+    if (refreshFailed || saving) return;
     const timer = window.setTimeout(() => {
       const next = new URLSearchParams(searchParams);
       if (sessionQuery.trim()) next.set("sourceQuery", sessionQuery.trim());
@@ -147,7 +158,7 @@ export function ScheduleSourcePanel({
         setSearchParams(next, { replace: true, preventScrollReset: true });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [searchParams, sessionQuery, setSearchParams]);
+  }, [refreshFailed, saving, searchParams, sessionQuery, setSearchParams]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only route navigation should synchronize URL state back into the input; depending on sessionQuery would erase each keystroke before the debounced URL update.
   useEffect(() => {
     const routeQuery = searchParams.get("sourceQuery") ?? "";

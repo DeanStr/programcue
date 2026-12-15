@@ -38,11 +38,9 @@ export async function placeScheduleEntry(
   if (
     !workspace.version ||
     workspace.version.id !== parsed.scheduleVersionId ||
-    workspace.version.status !== "draft"
-  ) {
-    throw new Error("Choose an active draft schedule before placing sessions.");
-  }
-  if (workspace.version.revision !== parsed.scheduleRevision)
+    workspace.version.status !== "draft" ||
+    workspace.version.revision !== parsed.scheduleRevision
+  )
     throw new ScheduleRevisionConflictError();
   const session = workspace.sessions.find(
     (item) => item.id === parsed.sessionId,

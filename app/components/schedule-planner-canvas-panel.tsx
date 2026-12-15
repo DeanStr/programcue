@@ -245,20 +245,6 @@ export function ScheduleCanvasPanel({
     observer.observe(scroll);
     return () => observer.disconnect();
   }, [roomScrollRef, view, workspace.rooms.length]);
-  const roomScrollSignature = `${view}:${selectedDay}:${entriesBySlot.size}`;
-  useEffect(() => {
-    const scroll = roomScrollRef.current;
-    if (!scroll || view !== "room") return;
-    void roomScrollSignature;
-    const first = scroll.querySelector(".schedule-entry");
-    if (!(first instanceof HTMLElement)) return;
-    const nextTop =
-      first.getBoundingClientRect().top -
-      scroll.getBoundingClientRect().top +
-      scroll.scrollTop -
-      72;
-    scroll.scrollTop = Math.max(0, nextTop);
-  }, [roomScrollRef, roomScrollSignature, view]);
   /* Only the formats actually on this day: a key listing formats nobody has
      placed is a legend for nothing. */
   const placedFormatKeys = new Set(

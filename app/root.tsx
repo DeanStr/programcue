@@ -49,6 +49,8 @@ import type { Route } from "./+types/root";
 import "./styles/index.css";
 import { Button, ButtonLink } from "~/components/ui/button";
 
+export { shouldRevalidateScheduleParent as shouldRevalidate } from "~/modules/schedule/schedule-editor-revalidation";
+
 export const links: Route.LinksFunction = () => [
   {
     rel: "preload",

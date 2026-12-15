@@ -4,6 +4,7 @@ import { eventLocalTimeEpoch } from "~/lib/schedule-time";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import {
   ScheduleConfigurationError,
+  ScheduleRevisionConflictError,
   ScheduleService,
 } from "./schedule-service.server";
 import {
@@ -117,6 +118,7 @@ describe("schedule content and draft workflows", () => {
       scheduleRevision: workspace.version!.revision,
       sessionId: session.id,
       sessionRevision: session.revision,
+      reviewedEventRevision: workspace.event.revision,
       idempotencyKey,
       title: "A frozen draft title",
       description: "The exact public and calendar description.",
@@ -127,7 +129,24 @@ describe("schedule content and draft workflows", () => {
       requiredResources: [],
     };
 
+    await expect(
+      service.updateSessionContent(
+        viewer,
+        { ...input, reviewedEventRevision: input.reviewedEventRevision + 1 },
+        "admin_ui",
+      ),
+    ).rejects.toThrow(ScheduleRevisionConflictError);
     const first = await service.updateSessionContent(viewer, input, "admin_ui");
+    await env.DB.prepare("UPDATE events SET revision=revision+1 WHERE id=?")
+      .bind(viewer.eventId)
+      .run();
+    await expect(
+      service.updateSessionContent(
+        viewer,
+        { ...input, reviewedEventRevision: input.reviewedEventRevision + 1 },
+        "admin_ui",
+      ),
+    ).rejects.toThrow(/already used for different content/i);
     const replay = await service.updateSessionContent(
       viewer,
       input,
@@ -285,7 +304,7 @@ describe("schedule content and draft workflows", () => {
         idempotencyKey: crypto.randomUUID(),
         notes: "This must not mutate the published version.",
       }),
-    ).rejects.toThrow(/only be edited on an active draft/i);
+    ).rejects.toBeInstanceOf(ScheduleRevisionConflictError);
     expect(
       await env.DB.prepare(
         "SELECT notes FROM schedule_versions WHERE id = ? AND event_id = ?",

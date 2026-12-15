@@ -715,6 +715,49 @@ describe("versioned administration commands", () => {
         administrator.personId,
       )
       .run();
+    const sessionEdit = {
+      scheduleVersionId: workspace.version!.id,
+      scheduleRevision: workspace.version!.revision,
+      sessionId: editableSession!.id,
+      sessionRevision: editableSession!.revision,
+      title: `${editableSession!.title} API edit`,
+      description: editableSession!.description,
+      format: editableSession!.format,
+      durationMinutes: editableSession!.durationMinutes,
+      trackId: editableSession!.trackId,
+      visibility: editableSession!.visibility,
+      requiredResources: editableSession!.requiredResources,
+    };
+    for (const [changes, status, code] of [
+      [{ sessionId: "missing-session" }, 404, "SCHEDULE_NOT_FOUND_ERROR"],
+      [{ scheduleVersionId: "missing-draft" }, 404, "SCHEDULE_NOT_FOUND_ERROR"],
+      [
+        { sessionRevision: sessionEdit.sessionRevision + 1 },
+        409,
+        "SCHEDULE_REVISION_CONFLICT_ERROR",
+      ],
+      [
+        { scheduleRevision: sessionEdit.scheduleRevision + 1 },
+        409,
+        "SCHEDULE_REVISION_CONFLICT_ERROR",
+      ],
+    ] as const) {
+      const input = {
+        ...sessionEdit,
+        ...changes,
+        idempotencyKey: crypto.randomUUID(),
+      };
+      const rejected = await command(
+        "administrator",
+        "sessions",
+        input.sessionId,
+        "edit",
+        input,
+        input.idempotencyKey,
+      );
+      expect(rejected.status).toBe(status);
+      await expect(rejected.json()).resolves.toMatchObject({ error: { code } });
+    }
     const editKey = crypto.randomUUID();
     const edited = await result(
       await command(
@@ -722,20 +765,7 @@ describe("versioned administration commands", () => {
         "sessions",
         editableSession!.id,
         "edit",
-        {
-          scheduleVersionId: workspace.version!.id,
-          scheduleRevision: workspace.version!.revision,
-          sessionId: editableSession!.id,
-          sessionRevision: editableSession!.revision,
-          idempotencyKey: editKey,
-          title: `${editableSession!.title} API edit`,
-          description: editableSession!.description,
-          format: editableSession!.format,
-          durationMinutes: editableSession!.durationMinutes,
-          trackId: editableSession!.trackId,
-          visibility: editableSession!.visibility,
-          requiredResources: editableSession!.requiredResources,
-        },
+        { ...sessionEdit, idempotencyKey: editKey },
         editKey,
       ),
     );

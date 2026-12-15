@@ -210,7 +210,6 @@ export type DraftRecoveryController<T> = {
   restore(): Promise<void>;
   discard(): Promise<void>;
   retry(): Promise<void>;
-  markServerSaved(): Promise<void>;
   verifySavedCopy(): Promise<boolean>;
   beginSubmission(submittedPayload?: T): void;
   hasSubmissionEdits(): boolean;

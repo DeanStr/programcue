@@ -2,8 +2,8 @@ import type { Viewer } from "~/platform/auth/authorize.server";
 import {
   type AutoPlacementPreview,
   canonicalAutoPlacementPlan,
-  canonicalAutoPlacementSessionRevisions,
   computeAutoPlacements,
+  sameAutoPlacementSessionRevisions,
 } from "./schedule-auto-placement";
 import { previewWorkspaceAutoPlacement } from "./schedule-auto-placement-workflow.server";
 import {
@@ -82,12 +82,10 @@ function scenarioStaleness(
   }
   const current = currentComputation ?? computeAutoPlacements(workspace);
   if (
-    JSON.stringify(
-      canonicalAutoPlacementSessionRevisions(current.sessionRevisions),
-    ) !==
-      JSON.stringify(
-        canonicalAutoPlacementSessionRevisions(preview.sessionRevisions),
-      ) ||
+    !sameAutoPlacementSessionRevisions(
+      current.sessionRevisions,
+      preview.sessionRevisions,
+    ) ||
     JSON.stringify(canonicalAutoPlacementPlan(current)) !==
       JSON.stringify(canonicalAutoPlacementPlan(preview))
   ) {

@@ -45,7 +45,7 @@ import {
 import {
   scheduleAutoPlacementConfirmSchema,
   scheduleNotesSchema,
-  scheduleSessionContentSchema,
+  scheduleSessionCommandSchema,
 } from "./schedule-schema";
 import { updateSessionContentD1 } from "./schedule-session-editor-workflow.server";
 import { updateSessionResourcesD1 } from "./schedule-session-resources-workflow.server";
@@ -120,6 +120,7 @@ export type ScheduleWorkspace = {
   tracks: Array<{
     id: string;
     name: string;
+    slug: string;
     exclusive: boolean;
     isPublic: boolean;
   }>;
@@ -570,7 +571,7 @@ async function commitSessionContent(
     restoredFromRevisionId: string | null;
   },
 ) {
-  const parsed = scheduleSessionContentSchema.parse(input);
+  const parsed = scheduleSessionCommandSchema.parse(input);
   const requestHash = await airtableCommandKey(
     "schedule.session_content.save.request",
     viewer,

@@ -5,6 +5,40 @@ import type {
 
 export { sessionFormatLabel } from "~/modules/events/event-configuration";
 
+export const UNASSIGNED_TRACK_LABEL = "No track (unassigned)";
+
+export function scheduleTrackChoices(
+  tracks: readonly { id: string; name: string; slug: string }[],
+) {
+  // Imports identify tracks by slug and can reuse a display name.
+  const counts = new Map<string, number>();
+  for (const { name } of tracks) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const choices = tracks.map(({ id, name, slug }) => ({
+    id,
+    label: counts.get(name) === 1 ? name : `${name} (${slug})`,
+  }));
+  const labels = new Set(choices.map(({ label }) => label));
+  if (labels.size === choices.length && !labels.has(UNASSIGNED_TRACK_LABEL))
+    return choices;
+  // A literal name can match a generated label. Event slugs are unique
+  // and cannot contain this separator, so every final suffix is distinct.
+  return tracks.map(({ id, name, slug }) => ({
+    id,
+    label: `${name} — ${slug}`,
+  }));
+}
+
+export function scheduleTrackLabel(
+  choices: readonly { id: string; label: string }[],
+  id: string | null,
+  context: "preview" | "comparison",
+) {
+  if (!id) return UNASSIGNED_TRACK_LABEL;
+  const track = choices.find((item) => item.id === id);
+  if (!track) return `Unavailable track (${id})`;
+  return context === "comparison" ? `Track “${track.label}”` : track.label;
+}
+
 export function isHourMark(epoch: number, timezone: string) {
   const minute = new Intl.DateTimeFormat("en", {
     minute: "2-digit",

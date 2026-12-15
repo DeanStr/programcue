@@ -4,6 +4,7 @@ import {
   computeAutoPlacements,
   getAutoPlacementReadiness,
   revalidateSelectedAutoPlacements,
+  sameAutoPlacementSessionRevisions,
 } from "./schedule-auto-placement";
 import { autoPlacementD1StatementCount } from "./schedule-auto-placement-workflow.server";
 import type { ScheduleWorkspace } from "./schedule-service.server";
@@ -108,6 +109,21 @@ function workspace(
 }
 
 describe("deterministic auto-placement", () => {
+  it("compares all eligible sessions and their revisions independently of display order", () => {
+    const one = { sessionId: "one", revision: 4 };
+    const two = { sessionId: "two", revision: 2 };
+    const preview = [one, two];
+    expect(sameAutoPlacementSessionRevisions(preview, [two, one])).toBe(true);
+    for (const current of [
+      [one],
+      [one, two, { sessionId: "three", revision: 1 }],
+      [one, { ...two, revision: 3 }],
+      [one, { ...two, sessionId: "three" }],
+    ]) {
+      expect(sameAutoPlacementSessionRevisions(preview, current)).toBe(false);
+    }
+  });
+
   it("counts the atomic D1 statements, including persisted warnings", () => {
     const proposal = {
       sessionId: "session",

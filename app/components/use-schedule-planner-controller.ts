@@ -5,8 +5,13 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useFetcher, useNavigation, useRevalidator } from "react-router";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useFetcher,
+  useLocation,
+  useNavigation,
+  useRevalidator,
+} from "react-router";
 import {
   eventBoundaryCalendarDate,
   eventCalendarDayBoundaries,
@@ -17,12 +22,15 @@ import {
 import { scheduleEditLock } from "~/modules/schedule/schedule-edit-lock";
 import type { ScheduleWorkspace } from "~/modules/schedule/schedule-service.server";
 import type { action } from "~/routes/schedule-planner.server";
+import { useScheduleWorkspace } from "./schedule-content-editor-shared";
 import {
   applyOptimisticSchedulePlacement,
   committedScheduleMove,
-  needsAuthoritativeScheduleMoveRefresh,
+  mixedPlannerRevisions,
   type PendingSchedulePlacement,
   reconcileCommittedScheduleMove,
+  reconcileScheduleWorkspace,
+  scheduleActionForVersion,
 } from "./schedule-planner-optimistic";
 import type { SchedulePlannerWorkspaceData } from "./schedule-planner-panel-types";
 import {
@@ -38,27 +46,87 @@ import { useScheduleUndoAvailability } from "./use-schedule-undo-availability";
 
 export function useSchedulePlannerController(
   loadedWorkspace: SchedulePlannerWorkspaceData,
+  refreshFailed: boolean,
 ) {
   const fetcher = useFetcher<typeof action>();
   const autoPlacementFetcher = useFetcher<typeof action>();
   const navigation = useNavigation();
   const revalidator = useRevalidator();
   const [committedWorkspace, setCommittedWorkspace] = useState(loadedWorkspace);
+  const { onMixedRead } = useScheduleWorkspace();
+  // An editor fetch can finish after the controller has advanced.
+  const latestWorkspace = useRef(loadedWorkspace);
+  function onPlannerRefresh(refreshed: SchedulePlannerWorkspaceData) {
+    const minimum = mixedPlannerRevisions(latestWorkspace.current, refreshed);
+    if (minimum) {
+      onMixedRead(minimum);
+      return false;
+    }
+    // A comparison must use the same read the board accepts. A delayed
+    // response may have older labels even when the edited record matches.
+    if (
+      reconcileScheduleWorkspace(
+        latestWorkspace.current,
+        refreshed,
+        "editor",
+      ) !== refreshed
+    )
+      return false;
+    latestWorkspace.current = refreshed;
+    setCommittedWorkspace((current) =>
+      reconcileScheduleWorkspace(current, refreshed, "editor"),
+    );
+    return true;
+  }
   const [pendingPlacement, setPendingPlacement] =
     useState<PendingSchedulePlacement | null>(null);
   const placementLockRef = useRef(false);
   const handledPlacementResultRef = useRef<unknown>(undefined);
+  const { key: locationKey } = useLocation();
+  const [lastLoad, setLastLoad] = useState({ locationKey, loadedWorkspace });
+  // An acknowledgement and its revalidated loader can arrive together.
+  // Show the reconciled revision to both editors in that very render,
+  // before their effects decide whether to retire local recovery.
+  const incoming =
+    lastLoad.loadedWorkspace === loadedWorkspace
+      ? null
+      : reconcileScheduleWorkspace(
+          committedWorkspace,
+          loadedWorkspace,
+          "loader",
+        );
   const workspace = useMemo(
     () =>
+      incoming ??
       applyOptimisticSchedulePlacement(committedWorkspace, pendingPlacement),
-    [committedWorkspace, pendingPlacement],
+    [incoming, committedWorkspace, pendingPlacement],
   );
 
-  useEffect(() => {
-    setCommittedWorkspace(loadedWorkspace);
+  useLayoutEffect(() => {
+    latestWorkspace.current = workspace;
+  }, [workspace]);
+  useLayoutEffect(() => {
+    if (!incoming) return;
+    setLastLoad({ locationKey, loadedWorkspace });
+    const minimum = mixedPlannerRevisions(incoming, loadedWorkspace);
+    if (minimum) onMixedRead(minimum);
+    else if (incoming === loadedWorkspace) {
+      setCommittedWorkspace(incoming);
+    } else if (lastLoad.locationKey !== locationKey) {
+      // The editor read overtook this navigation. Resolve the destination's
+      // focus and filters against current data without rolling back the board.
+      void revalidator.revalidate();
+    }
     setPendingPlacement(null);
     placementLockRef.current = false;
-  }, [loadedWorkspace]);
+  }, [
+    incoming,
+    onMixedRead,
+    lastLoad.locationKey,
+    loadedWorkspace,
+    locationKey,
+    revalidator,
+  ]);
 
   useEffect(() => {
     if (
@@ -76,12 +144,10 @@ export function useSchedulePlannerController(
       setCommittedWorkspace((current) =>
         reconcileCommittedScheduleMove(current, committed),
       );
-    } else if (needsAuthoritativeScheduleMoveRefresh(fetcher.data)) {
-      void revalidator.revalidate();
     }
     setPendingPlacement(null);
     placementLockRef.current = false;
-  }, [fetcher.data, fetcher.state, revalidator]);
+  }, [fetcher.data, fetcher.state]);
 
   useEffect(() => {
     if (!workspace.focusedConflictId) return;
@@ -310,6 +376,12 @@ export function useSchedulePlannerController(
 
   const quickSession = sessionById.get(quickSessionId);
 
+  // An archived session can still have an editor pending export. Keep the
+  // placement form on a live session, just as on the initial load.
+  useEffect(() => {
+    if (!quickSession) setQuickSessionId(initialQuickSession?.id ?? "");
+  }, [quickSession, initialQuickSession?.id]);
+
   const quickEntry = workspace.entries.find(
     (entry) => entry.sessionId === quickSessionId,
   );
@@ -377,18 +449,36 @@ export function useSchedulePlannerController(
     setQuickRoomId(entry?.roomId ?? workspace.rooms[0]?.id ?? "");
   }
 
+  // Position a new room board or day once. Replacing the entries after
+  // a save must preserve both the current scroll and the editor's focus.
+  const positionedBoard = useRef<{ scroll: HTMLElement; day: number } | null>(
+    null,
+  );
   useEffect(() => {
-    const firstEntryStart = selectedDayEntries[0]?.startsAt;
+    const scroll = roomScrollRef.current;
+    if (!scroll || view !== "room") {
+      positionedBoard.current = null;
+      return;
+    }
+    if (
+      positionedBoard.current?.scroll === scroll &&
+      positionedBoard.current.day === selectedDay
+    )
+      return;
+    // A committed move replaces an entry in place, outside loader order.
     const preferredStart =
-      (firstEntryStart === undefined
-        ? undefined
-        : containingScheduleSlot(slots, firstEntryStart)) ??
+      (selectedDayEntries.length
+        ? containingScheduleSlot(
+            slots,
+            Math.min(...selectedDayEntries.map((entry) => entry.startsAt)),
+          )
+        : undefined) ??
       eventLocalTimeEpoch(selectedDay, workspace.event.timezone, 8);
-    const target = roomScrollRef.current?.querySelector<HTMLElement>(
+    const target = scroll.querySelector<HTMLElement>(
       `[data-starts-at="${preferredStart}"]`,
     );
-    if (target && roomScrollRef.current) {
-      const scroll = roomScrollRef.current;
+    if (target) {
+      positionedBoard.current = { scroll, day: selectedDay };
       const targetTop =
         target.getBoundingClientRect().top -
         scroll.getBoundingClientRect().top +
@@ -401,7 +491,7 @@ export function useSchedulePlannerController(
           ?.offsetHeight ?? 48;
       scroll.scrollTop = Math.max(0, targetTop - headerHeight - 8);
     }
-  }, [selectedDay, selectedDayEntries, slots, workspace.event.timezone]);
+  }, [view, selectedDay, selectedDayEntries, slots, workspace.event.timezone]);
 
   /* Naming a conflict in a 280px rail leaves the operator to find the cards
      themselves. Switching the day first means the jump works for a conflict
@@ -442,13 +532,21 @@ export function useSchedulePlannerController(
     return () => window.clearTimeout(clear);
   }, [revealedEntryIds]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Day and entry changes deliberately retry focus after the target session is rendered in the board.
+  // A revalidation can refresh entries while the user is editing. Focus
+  // a requested session once when it appears, never on a data refresh alone.
+  const focusedCard = useRef<HTMLElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Day and entry changes can bring a requested card into the rendered board.
   useEffect(() => {
-    if (!workspace.focusedSessionId) return;
-    const target = document.getElementById(
-      `schedule-session-${workspace.focusedSessionId}`,
-    );
-    if (!target) return;
+    const target = workspace.focusedSessionId
+      ? document.getElementById(
+          `schedule-session-${workspace.focusedSessionId}`,
+        )
+      : null;
+    if (target === focusedCard.current) return;
+    // Consume URL focus on remount even when an explicit conflict jump
+    // takes priority, so clearing its highlight cannot move focus back.
+    focusedCard.current = target;
+    if (!target || revealedEntryIds.length) return;
     target.focus({ preventScroll: true });
     const roomScroll = target.closest<HTMLElement>(".schedule-room-scroll");
     if (roomScroll) {
@@ -467,7 +565,13 @@ export function useSchedulePlannerController(
       return;
     }
     target.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [selectedDay, workspace.focusedSessionId, workspace.entries]);
+  }, [
+    view,
+    selectedDay,
+    workspace.focusedSessionId,
+    workspace.entries,
+    revealedEntryIds,
+  ]);
 
   function sessionLabel(active: {
     data: { current?: Record<string, unknown> };
@@ -520,6 +624,7 @@ export function useSchedulePlannerController(
     existingEntry: ScheduleWorkspace["entries"][number] | undefined;
   }) {
     if (
+      refreshFailed ||
       workspace.version?.status !== "draft" ||
       placementLockRef.current ||
       fetcher.state !== "idle"
@@ -528,6 +633,8 @@ export function useSchedulePlannerController(
     }
     placementLockRef.current = true;
     setPendingPlacement({
+      scheduleVersionId: workspace.version.id,
+      scheduleRevision: workspace.version.revision,
       entry: {
         id: existingEntry?.id ?? `pending:${sessionId}`,
         sessionId,
@@ -616,8 +723,10 @@ export function useSchedulePlannerController(
     });
   }
 
-  const actionResult = fetcher.data;
-
+  const actionResult = scheduleActionForVersion(
+    fetcher.data,
+    workspace.version,
+  );
   const actionNotices = parseScheduleActionNotices(actionResult);
 
   useEffect(() => {
@@ -702,6 +811,7 @@ export function useSchedulePlannerController(
     fetcher,
     moveInStandardCalendar,
     navigation,
+    onPlannerRefresh,
     place,
     placementAvailable,
     placementBusy: pendingPlacement !== null,

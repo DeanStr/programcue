@@ -5,9 +5,9 @@ import {
   type AutoPlacementPreview,
   type AutoPlacementProposal,
   canonicalAutoPlacementPlan,
-  canonicalAutoPlacementSessionRevisions,
   computeAutoPlacements,
   revalidateSelectedAutoPlacements,
+  sameAutoPlacementSessionRevisions,
 } from "./schedule-auto-placement";
 import { scheduleConflictInsert } from "./schedule-conflict-statement.server";
 import {
@@ -73,16 +73,6 @@ function parseResult(value: unknown): ScheduleAutoPlacementResult {
     );
   }
   return result as ScheduleAutoPlacementResult;
-}
-
-function sameSessionRevisions(
-  left: ReadonlyArray<{ sessionId: string; revision: number }>,
-  right: ReadonlyArray<{ sessionId: string; revision: number }>,
-) {
-  return (
-    JSON.stringify(canonicalAutoPlacementSessionRevisions(left)) ===
-    JSON.stringify(canonicalAutoPlacementSessionRevisions(right))
-  );
 }
 
 function samePlan(
@@ -266,7 +256,10 @@ export async function confirmD1(
   assertSupportedSessionCount(workspace);
   const computation = computeAutoPlacements(workspace);
   if (
-    !sameSessionRevisions(parsed.sessionRevisions, computation.sessionRevisions)
+    !sameAutoPlacementSessionRevisions(
+      parsed.sessionRevisions,
+      computation.sessionRevisions,
+    )
   ) {
     throw previewStale(
       "One or more unscheduled sessions changed after this auto-place preview. Prepare a fresh preview before confirming placements.",
