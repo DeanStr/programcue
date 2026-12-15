@@ -229,9 +229,12 @@ test("Event Setup shows only the latest response across panel changes", async ({
     name: "Event name is required.",
   });
   await expect(retainedError).toBeVisible();
+  // The validation response renders before the panel navigation commits.
+  await expect(page).toHaveURL(/#event-setup-identity$/);
 
   await page.reload();
   await page.locator("body[data-hydrated='true']").waitFor();
+  await expect(eventName).toBeVisible();
   await expect(eventName).toHaveValue(originalName);
   await expect(retainedError).toHaveCount(0);
 

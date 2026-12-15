@@ -600,7 +600,7 @@ describe("outbound webhooks", () => {
       env.DB.prepare(
         `SELECT o.status AS operationStatus, o.last_error AS lastError,
                 o.claim_token AS claimToken, d.status AS deliveryStatus,
-                d.next_attempt_at - unixepoch() AS dueInSeconds,
+                d.next_attempt_at - d.updated_at AS retryDelaySeconds,
                 oi.status AS itemStatus, oi.error_code AS itemErrorCode,
                 (SELECT COUNT(*) FROM webhook_delivery_attempts a
                   WHERE a.delivery_id = d.id) AS attempts,
@@ -619,7 +619,7 @@ describe("outbound webhooks", () => {
         "Webhook endpoint returned HTTP 503. Retrying automatically in 120 seconds.",
       claimToken: null,
       deliveryStatus: "queued",
-      dueInSeconds: 120,
+      retryDelaySeconds: 120,
       itemStatus: "pending",
       itemErrorCode: "HTTP_503",
       attempts: 1,
