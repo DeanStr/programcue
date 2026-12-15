@@ -153,7 +153,7 @@ export default function AdminCrmOutreach({ loaderData }: Route.ComponentProps) {
                   />
                   <span>
                     <strong>{contact.name}</strong>
-                    <small className="subtle" style={{ display: "block" }}>
+                    <small className="subtle pc-block">
                       {contact.email} ·{" "}
                       {contact.organisationName ?? "Company not recorded"}
                     </small>

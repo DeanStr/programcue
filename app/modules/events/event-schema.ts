@@ -3,6 +3,7 @@ import {
   isCredentialFreeHttpsUrl,
   optionalCredentialFreeHttpsUrlSchema,
 } from "~/lib/https-url";
+import { TRACK_COLOUR_PATTERN } from "~/lib/product-colours";
 import {
   type EventFilePolicy,
   eventFilePolicySchema,
@@ -107,7 +108,7 @@ export const trackInputSchema = z.object({
         z
           .string()
           .regex(
-            /^#[0-9a-fA-F]{6}$/,
+            TRACK_COLOUR_PATTERN,
             "Choose a valid track colour in #RRGGBB format.",
           ),
         z.literal(""),

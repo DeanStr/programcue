@@ -169,9 +169,7 @@ export function SubmissionAdminDetailPanel({
                     return (
                       <div key={field.id}>
                         <dt className="label">{field.label}</dt>
-                        <dd
-                          style={{ margin: "4px 0 0", whiteSpace: "pre-wrap" }}
-                        >
+                        <dd className="pc-answer-copy">
                           {displayValue || (!upload ? "—" : null)}
                           {upload ? (
                             <>

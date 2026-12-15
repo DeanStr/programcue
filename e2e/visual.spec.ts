@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
 import { prepareVisualBaseline } from "./support/prepare-visual-baseline";
 import { resetDemoEvent } from "./support/reset-demo-event";
+import { addVisualStyle } from "./support/visual-style";
 
 // Representative snapshots protect each major application shell and complex
 // layout family. Focused browser suites and retained responsive checks own
@@ -251,7 +251,7 @@ async function waitForSurfaceReady(page: Page, name: string) {
 
 async function captureState(page: Page, target: Locator, name: string) {
   await expect(target).toBeVisible();
-  const unrelatedFixedChrome = await page.addStyleTag({
+  const unrelatedFixedChrome = await addVisualStyle(page, {
     content: ".topbar, .skip-link { visibility: hidden !important; }",
   });
   try {
@@ -277,7 +277,7 @@ async function captureLaptopViewport(page: Page, name: string) {
   await expect(page.locator("main#main")).toBeInViewport();
   const dateCopy =
     name === "tasks-readiness"
-      ? await page.addStyleTag({
+      ? await addVisualStyle(page, {
           content: ".task-due-distance { visibility: hidden !important; }",
         })
       : null;
@@ -542,6 +542,18 @@ test.describe
           )
           .locator("body"),
       ).toContainText("Sent with Program Cue");
+      await expect(
+        page.frameLocator("iframe.email-preview-frame").locator("body"),
+      ).toHaveCSS("background-color", "rgb(245, 245, 248)");
+      const frame = page.locator("iframe.email-preview-frame");
+      await expect(frame).toHaveAttribute("sandbox", "");
+      const scriptNonce = await page
+        .locator("script[nonce]")
+        .first()
+        .evaluate((el) => (el as HTMLScriptElement).nonce);
+      const markup = await frame.getAttribute("srcdoc");
+      expect(markup).toContain("<style nonce=");
+      expect(markup).not.toContain(scriptNonce);
       const mergedPreview = page.getByRole("heading", {
         name: "Representative merged email",
       });
@@ -660,12 +672,12 @@ test.describe
           testInfo.project.name === "mobile-chromium" &&
           surface.role === "speaker";
         let fixedNavigationStyle: Awaited<
-          ReturnType<Page["addStyleTag"]>
+          ReturnType<typeof addVisualStyle>
         > | null = null;
         if (isolateFixedSpeakerNavigation) {
           const navigation = page.locator(".speaker-nav");
           await captureState(page, navigation, `${surface.name}-navigation`);
-          fixedNavigationStyle = await page.addStyleTag({
+          fixedNavigationStyle = await addVisualStyle(page, {
             content: ".speaker-nav { visibility: hidden !important; }",
           });
         }
@@ -831,7 +843,7 @@ test.describe
                 ? ".speaker-nav { visibility: hidden !important; }"
                 : null;
         const fullPageCaptureStyle = fullPageCaptureCss
-          ? await page.addStyleTag({ content: fullPageCaptureCss })
+          ? await addVisualStyle(page, { content: fullPageCaptureCss })
           : null;
         try {
           await captureState(page, page.locator("body"), surface.name);

@@ -1,8 +1,16 @@
 import { Search } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { useFetcher } from "react-router";
-
+import { useRouteLoaderData } from "react-router";
+import { requireValue } from "~/lib/required-value";
 import type { OrganisationPersonMatch as PersonMatch } from "~/modules/people/person-duplicate-service.server";
+import type { loader as adminLayoutLoader } from "~/routes/admin-layout";
+
+type SearchResult = {
+  query: string;
+  matches: PersonMatch[];
+  error?: string;
+  needsEventSelection?: boolean;
+};
 
 export type PersonLookupPurpose = "event-roster" | "submission-speaker";
 
@@ -39,37 +47,90 @@ export function PersonLookup({
   const resultsId = `${inputId}-results`;
   const errorId = `${inputId}-error`;
   const [query, setQuery] = useState("");
-  const fetcher = useFetcher<{
-    query: string;
-    matches: PersonMatch[];
-    error?: string;
-  }>();
-  const loadPeople = fetcher.load;
+  // The admin loader returns a fresh event object after roster writes and
+  // event changes. Results belong to that specific snapshot.
+  const event = requireValue(
+    useRouteLoaderData<typeof adminLayoutLoader>("routes/admin-layout")?.event,
+    "Person search requires a current admin event.",
+  );
+  const [result, setResult] = useState<
+    (SearchResult & { event: typeof event }) | null
+  >(null);
+  const trimmedQuery = query.trim();
 
   useEffect(() => {
     if (suggestedQuery !== undefined) setQuery(suggestedQuery.trim());
   }, [suggestedQuery]);
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (trimmed.length < 2) return;
-    const timer = window.setTimeout(() => {
-      void loadPeople(
-        `/admin/people/search?query=${encodeURIComponent(trimmed)}`,
-      );
+    setResult(null);
+    if (trimmedQuery.length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      // This is a read. A router mutation can cancel a concurrent roster refresh.
+      // Keep participant details in a POST body and cancel superseded reads.
+      try {
+        const response = await fetch("/admin/people/search", {
+          method: "POST",
+          body: new URLSearchParams({ query: trimmedQuery, eventId: event.id }),
+          signal: controller.signal,
+          redirect: "error",
+        });
+        if (response.status === 401) {
+          if (!controller.signal.aborted)
+            setResult({
+              event,
+              query: trimmedQuery,
+              matches: [],
+              error:
+                "Your session has expired. Reload the page and sign in again to search for people.",
+            });
+          return;
+        }
+        if (response.status === 409 || response.status === 428) {
+          if (!controller.signal.aborted)
+            setResult({
+              event,
+              query: trimmedQuery,
+              matches: [],
+              error:
+                response.status === 428
+                  ? "Select your current event to search for people."
+                  : "The current event changed. Reload the page.",
+              needsEventSelection: response.status === 428,
+            });
+          return;
+        }
+        if (!response.ok && response.status !== 400 && response.status !== 422)
+          throw new Error("Person search failed.");
+        const data: SearchResult = await response.json();
+        if (
+          data.query !== trimmedQuery ||
+          !Array.isArray(data.matches) ||
+          (!response.ok && !data.error)
+        )
+          throw new Error("Unexpected person search response.");
+        if (!controller.signal.aborted) setResult({ ...data, event });
+      } catch {
+        if (!controller.signal.aborted)
+          setResult({
+            event,
+            query: trimmedQuery,
+            matches: [],
+            error: "Could not search existing people. Try again.",
+          });
+      }
     }, 300);
-    return () => window.clearTimeout(timer);
-  }, [loadPeople, query]);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [event, trimmedQuery]);
 
-  const trimmedQuery = query.trim();
-  const searchError =
-    fetcher.data?.query === trimmedQuery ? fetcher.data.error : undefined;
-  const matches =
-    trimmedQuery.length >= 2 &&
-    fetcher.data?.query === trimmedQuery &&
-    !searchError
-      ? fetcher.data.matches
-      : [];
+  const current =
+    result?.event === event && result.query === trimmedQuery ? result : null;
+  const searchError = current?.error;
+  const matches = current?.matches ?? [];
   return (
     <div className="pc-person-lookup">
       <label className="label" htmlFor={inputId}>
@@ -91,12 +152,18 @@ export function PersonLookup({
         />
       </div>
       <div className="stack-list" id={resultsId} aria-live="polite">
-        {fetcher.state !== "idle" && query.trim().length >= 2 ? (
+        {!current && trimmedQuery.length >= 2 ? (
           <span className="help">Searching existing people…</span>
         ) : null}
-        {fetcher.state === "idle" && searchError ? (
+        {searchError ? (
           <span className="field-error" id={errorId} role="alert">
             {searchError}
+            {current.needsEventSelection ? (
+              <>
+                {" "}
+                <a href="/events/select">Choose an event</a>
+              </>
+            ) : null}
           </span>
         ) : null}
         {matches.map((person) => {
@@ -133,12 +200,7 @@ export function PersonLookup({
             </button>
           );
         })}
-        {fetcher.state === "idle" &&
-        trimmedQuery.length >= 2 &&
-        fetcher.data?.query === trimmedQuery &&
-        fetcher.data &&
-        !searchError &&
-        !matches.length ? (
+        {current && !searchError && !matches.length ? (
           <span className="help">
             No existing person matches. Enter a new record below.
           </span>

@@ -1,5 +1,4 @@
 import { CheckCircle2, Circle, CircleDot, Megaphone, Mic2 } from "lucide-react";
-import type { CSSProperties } from "react";
 import { Link } from "react-router";
 import {
   type SpeakerPortal,
@@ -9,6 +8,7 @@ import {
 import { ButtonLink } from "~/components/ui/button";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { EventDateTime } from "~/components/ui/event-date-time";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 
 export type SpeakerMilestone = {
   key: string;
@@ -282,14 +282,13 @@ export function SpeakerDashboardOverview({
             {completedStages} of {milestones.length} stages complete
           </span>
         </div>
-        <div
+        <ScopedStyle
+          as="div"
           className="speaker-stepper-meter"
           aria-hidden
-          style={
-            {
-              "--speaker-progress": `${(completedStages / milestones.length) * 100}%`,
-            } as CSSProperties
-          }
+          values={{
+            "--speaker-progress": `${(completedStages / milestones.length) * 100}%`,
+          }}
         />
         <ol className="speaker-stepper">
           {milestones.map((milestone) => (

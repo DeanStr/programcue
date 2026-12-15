@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { setNonce } from "get-nonce";
+import { useEffect, useInsertionEffect } from "react";
 import {
   isRouteErrorResponse,
   Links,
@@ -16,6 +17,7 @@ import {
   evaluationBannerHiddenFromCookieHeader,
 } from "~/components/evaluation-banner";
 import { RouteProgress } from "~/components/ui/route-progress";
+import { useStyleNonce } from "~/components/ui/scoped-style";
 import { PRODUCT_THEME_COLOUR } from "~/lib/product-colours";
 import {
   routeErrorCopy,
@@ -110,10 +112,20 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
+  const styleNonce = useStyleNonce();
+  // Radix scroll locking injects a stylesheet on dialog mount. Configure its
+  // nonce in the browser only, before any descendant runs a layout effect.
+  useInsertionEffect(() => setNonce(styleNonce), [styleNonce]);
   return (
     <html lang="en">
       <head>
         <meta charSet="utf-8" />
+        {/* Vite reads this property when it injects styles during development. */}
+        <meta
+          property="csp-nonce"
+          nonce={styleNonce}
+          suppressHydrationWarning
+        />
         {/* viewport-fit=cover is what makes env(safe-area-inset-*) resolve to
             anything other than 0, which three rules already depend on. */}
         <meta
@@ -121,7 +133,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           content="width=device-width, initial-scale=1, viewport-fit=cover"
         />
         <Meta />
-        <Links />
+        <Links nonce={styleNonce} />
       </head>
       <body>
         <a className="skip-link" href="#main">
@@ -198,10 +210,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     <>
       <EvaluationBanner evaluation={rootData?.evaluation} />
       <main className="design-board" id="main" tabIndex={-1}>
-        <section
-          className="card pad"
-          style={{ maxWidth: 680, margin: "8vh auto" }}
-        >
+        <section className="card pad pc-error-card">
           <BrandMark />
           <h1>{title}</h1>
           <p className="subtle">{message}</p>

@@ -1,5 +1,5 @@
 import { CalendarDays, MapPin, Search } from "lucide-react";
-import { type CSSProperties, useState } from "react";
+import { useState } from "react";
 import { Link, useLocation } from "react-router";
 import {
   descriptionSnippet,
@@ -25,6 +25,7 @@ import {
 } from "~/components/public-programme-parts";
 import { TurnstileWidget } from "~/components/turnstile-widget";
 import { Button, ButtonAnchor, ButtonLink } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { requireValue } from "~/lib/required-value";
 import {
   formatProgrammeDuration,
@@ -127,15 +128,10 @@ export function PublicProgrammeHero({
   const heroImage = eventHeroImagePath(programme.event);
   const opening = programme.sessions[0] ?? null;
   return (
-    <section
+    <ScopedStyle
+      as="section"
       className={`hero${heroImage ? " has-image" : ""}`}
-      style={
-        heroImage
-          ? ({
-              "--hero-image": `url(${JSON.stringify(heroImage)})`,
-            } as CSSProperties)
-          : undefined
-      }
+      image={heroImage}
     >
       <div className="hero-body">
         {embedded && programme.event.logoUrl ? (
@@ -199,7 +195,7 @@ export function PublicProgrammeHero({
           </p>
         </div>
       ) : null}
-    </section>
+    </ScopedStyle>
   );
 }
 

@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { renderWithStyleNonce } from "~/components/ui/scoped-style.test-support";
 
 import type {
   PublishedProgramme,
@@ -167,7 +168,7 @@ describe("public programme speaker surfaces", () => {
       sessions: [session],
       speakers: [speaker],
     } as PublishedProgramme;
-    const markup = renderToStaticMarkup(
+    const markup = renderWithStyleNonce(
       <PublicTimetableSurface
         model={model({
           programme: timetableProgramme,
@@ -202,7 +203,7 @@ describe("public programme speaker surfaces", () => {
       sessions: [session],
       speakers: [speaker],
     } as PublishedProgramme;
-    const markup = renderToStaticMarkup(
+    const markup = renderWithStyleNonce(
       <PublicTimetableSurface
         model={model({
           programme: timetableProgramme,

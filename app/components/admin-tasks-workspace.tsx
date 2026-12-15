@@ -132,7 +132,7 @@ function TaskFilters({ filters }: { filters: AdminTasksData["filters"] }) {
           <option value="participant">Participants</option>
         </select>
       </label>
-      <div className="page-actions" style={{ alignItems: "end" }}>
+      <div className="page-actions pc-end-actions">
         <ButtonLink variant="ghost" to="/admin/tasks">
           Clear
         </ButtonLink>

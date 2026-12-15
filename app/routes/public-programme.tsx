@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react";
 import {
   data,
   isRouteErrorResponse,
@@ -6,6 +5,7 @@ import {
   type ShouldRevalidateFunctionArgs,
   useRouteError,
 } from "react-router";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import {
   onlyClientSearchParametersChanged,
   PUBLIC_PROGRAMME_CLIENT_SEARCH_PARAMETERS,
@@ -779,16 +779,17 @@ export function ErrorBoundary() {
       message: string;
     };
     return (
-      <main
+      <ScopedStyle
+        as="main"
         className="public-shell event-branded embedded"
-        style={{ "--event-accent": unavailable.eventAccent } as CSSProperties}
+        values={{ "--event-accent": unavailable.eventAccent }}
       >
         <section className="card pad empty-state" role="status">
           <span className="pc-page-eyebrow">{unavailable.eventName}</span>
           <h1>Programme unavailable</h1>
           <p>{unavailable.message}</p>
         </section>
-      </main>
+      </ScopedStyle>
     );
   }
   const status = isRouteErrorResponse(error) ? error.status : 500;

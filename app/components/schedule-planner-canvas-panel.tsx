@@ -1,14 +1,9 @@
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
-import {
-  type CSSProperties,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useState,
-} from "react";
+import { type ReactNode, type RefObject, useEffect, useState } from "react";
 import { ScheduleReadOnlyMarker } from "~/components/schedule-content-editor-shared";
 import { ScheduleStandardCalendar } from "~/components/schedule-standard-calendar";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import {
   eventBoundaryCalendarDate,
   eventLocalCalendarDate,
@@ -443,9 +438,10 @@ export function ScheduleCanvasPanel({
               tabIndex={0}
               aria-label={`${dateLabel(selectedDay, "UTC")} room schedule. Scroll horizontally to see every room.`}
             >
-              <div
+              <ScopedStyle
+                as="div"
                 className="schedule-room-board"
-                style={{
+                values={{
                   gridTemplateColumns: `4.5rem repeat(${workspace.rooms.length}, minmax(144px, 1fr))`,
                 }}
               >
@@ -491,30 +487,29 @@ export function ScheduleCanvasPanel({
                             const session = sessionById.get(entry.sessionId);
                             if (!session) return null;
                             return (
-                              <div
+                              <ScopedStyle
+                                as="div"
                                 className="schedule-entry"
                                 key={entry.id}
-                                style={
-                                  {
-                                    /* Vertical distance is elapsed time: the card
+                                values={{
+                                  /* Vertical distance is elapsed time: the card
                                        starts where the session starts and is as
                                        tall as the session is long. Two entries
                                        sharing a row split the width, so a room
                                        double-booking is visible before the
                                        server names it. */
-                                    "--pc-entry-offset": Math.max(
-                                      0,
-                                      Math.round(
-                                        (entry.startsAt - startsAt) / 60,
-                                      ),
+                                  "--pc-entry-offset": Math.max(
+                                    0,
+                                    Math.round(
+                                      (entry.startsAt - startsAt) / 60,
                                     ),
-                                    "--pc-entry-minutes": Math.round(
-                                      (entry.endsAt - entry.startsAt) / 60,
-                                    ),
-                                    "--pc-entry-column": index,
-                                    "--pc-entry-columns": entries.length,
-                                  } as CSSProperties
-                                }
+                                  ),
+                                  "--pc-entry-minutes": Math.round(
+                                    (entry.endsAt - entry.startsAt) / 60,
+                                  ),
+                                  "--pc-entry-column": index,
+                                  "--pc-entry-columns": entries.length,
+                                }}
                               >
                                 <ScheduledEntryCard
                                   entry={entry}
@@ -536,7 +531,7 @@ export function ScheduleCanvasPanel({
                                   timezone={workspace.event.timezone}
                                   onSelect={selectQuickSession}
                                 />
-                              </div>
+                              </ScopedStyle>
                             );
                           })}
                         </ScheduleCell>
@@ -544,7 +539,7 @@ export function ScheduleCanvasPanel({
                     }),
                   ];
                 })}
-              </div>
+              </ScopedStyle>
             </section>
           </div>
         </>

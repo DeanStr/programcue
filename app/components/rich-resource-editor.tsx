@@ -1,6 +1,7 @@
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useEffect, useMemo, useRef } from "react";
+import { useStyleNonce } from "~/components/ui/scoped-style";
 import type { TiptapNode } from "~/modules/resources/resource-content";
 
 function editorDocument(document: TiptapNode) {
@@ -20,7 +21,9 @@ export function RichResourceEditor({
   const initial = useMemo(() => editorDocument(document), [document]);
   const documentRef = useRef(document);
   documentRef.current = document;
+  const styleNonce = useStyleNonce();
   const editor = useEditor({
+    injectNonce: styleNonce,
     extensions: [StarterKit],
     content: initial,
     immediatelyRender: false,

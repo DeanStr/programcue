@@ -1,6 +1,6 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
+import { renderWithStyleNonce } from "~/components/ui/scoped-style.test-support";
 
 import type { PublicRecordingWorkspaceItem } from "~/modules/public-site/public-recording-service.server";
 import { defaultPublicSiteDraft } from "~/modules/public-site/public-site";
@@ -67,7 +67,7 @@ function renderRecordings({
     ],
     { initialEntries: ["/admin/site"] },
   );
-  return renderToStaticMarkup(<RouterProvider router={router} />);
+  return renderWithStyleNonce(<RouterProvider router={router} />);
 }
 
 describe("public-site recording controls", () => {

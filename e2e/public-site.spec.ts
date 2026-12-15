@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-
 import { cssColourContrastRatio } from "./support/css-contrast";
 import {
   ensurePageContentOpen,
@@ -14,6 +13,7 @@ import {
   serveSponsorLogo,
 } from "./support/public-site";
 import { resetDemoEvent } from "./support/reset-demo-event";
+import { addVisualStyle } from "./support/visual-style";
 
 /* The editor renders the published homepage markup inside a 390px frame in a
    desktop viewport, so the only way to say the frame behaves as a phone is to
@@ -328,7 +328,7 @@ test("reset restores a published public event site", async ({ page }) => {
   ).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
   const publishedHome = page.locator(".public-site-home");
-  const hiddenHeader = await page.addStyleTag({
+  const hiddenHeader = await addVisualStyle(page, {
     content: ".public-top { visibility: hidden !important; }",
   });
   await expect(publishedHome).toHaveScreenshot("public-site-home-desktop.png");
@@ -348,7 +348,7 @@ test("reset restores a published public event site", async ({ page }) => {
   await expect(page.locator(".public-shell")).toHaveScreenshot(
     "published-public-site-mobile.png",
   );
-  const mobileHiddenHeader = await page.addStyleTag({
+  const mobileHiddenHeader = await addVisualStyle(page, {
     content: ".public-top { visibility: hidden !important; }",
   });
   await expect(publishedHome).toHaveScreenshot("public-site-home-mobile.png");

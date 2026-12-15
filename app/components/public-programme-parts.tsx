@@ -339,7 +339,7 @@ export function PublicSpeakerAvatar({
   size,
 }: {
   speaker: PublishedSpeaker;
-  size: number;
+  size: 32 | 40 | 72;
 }) {
   if (speaker.imageUrl) {
     return (
@@ -350,7 +350,7 @@ export function PublicSpeakerAvatar({
         width={size}
         height={size}
         loading="lazy"
-        style={{ width: size, height: size }}
+        data-size={size}
       />
     );
   }
@@ -358,7 +358,7 @@ export function PublicSpeakerAvatar({
     <span
       className="public-speaker-avatar placeholder"
       aria-hidden="true"
-      style={{ width: size, height: size }}
+      data-size={size}
     >
       {initials(speaker.displayName)}
     </span>

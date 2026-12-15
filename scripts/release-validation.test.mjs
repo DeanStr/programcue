@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
+import { runSequence } from "./process-runner.mjs";
+import { releaseSteps } from "./run-release.mjs";
 import { validateReleaseStateEvidence } from "./validate-release-state.mjs";
 import {
   pendingTaskConfigurationInventoryQuery,
@@ -903,18 +905,82 @@ test("production smoke validation requires the exact deployed source", () => {
   );
 });
 
+test("release refuses missing or blank deployment credentials before any step", () => {
+  const credentials = {
+    CLOUDFLARE_API_TOKEN: "test-token",
+    CLOUDFLARE_ACCOUNT_ID: "test-account",
+  };
+  for (const key of Object.keys(credentials)) {
+    for (const value of [undefined, "", " \t "]) {
+      assert.throws(() => releaseSteps({ ...credentials, [key]: value }), {
+        message: `Production release requires ${key}.`,
+      });
+    }
+  }
+  assert.throws(() => releaseSteps({}), {
+    message:
+      "Production release requires CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.",
+  });
+});
+
+test("only remote release children inherit deployment credentials", async () => {
+  const environment = {
+    CLOUDFLARE_API_TOKEN: "dummy-token",
+    CLOUDFLARE_ACCOUNT_ID: "dummy-account",
+    GITHUB_SHA: "revision",
+  };
+  const remote = new Set(["deploy:secrets", "deploy:ledger", "deploy:release"]);
+  // Exercise the real process runner without invoking a build or a deployment.
+  const probes = releaseSteps(environment).map(({ args, env }) => ({
+    command: process.execPath,
+    label: `credential probe for ${args.join(" ")}`,
+    env,
+    args: [
+      "-e",
+      `
+        const assert = require("node:assert/strict");
+        const remote = process.argv[1] === "remote";
+        assert.equal(process.env.GITHUB_SHA, "revision");
+        assert.ok(process.env.CLOUDFLARE_API_TOKEN === (remote ? "dummy-token" : undefined));
+        assert.ok(process.env.CLOUDFLARE_ACCOUNT_ID === (remote ? "dummy-account" : undefined));
+      `,
+      remote.has(args[1]) ? "remote" : "local",
+    ],
+  }));
+  const result = await runSequence("release environment check", probes, {
+    env: environment,
+  });
+  assert.equal(result.code, 0);
+});
+
 test("repository release commands and workflows enforce the ordered gates", async () => {
   const packageJson = JSON.parse(
     await readFile(resolve(repositoryRoot, "package.json"), "utf8"),
   );
-  assert.equal(
-    packageJson.scripts.deploy,
-    "node scripts/migration-manifest.mjs --release && npm run check && npm run deploy:preflight && npm run deploy:release && npm run deploy:smoke",
+  assert.equal(packageJson.scripts.deploy, "node scripts/run-release.mjs");
+  const steps = releaseSteps({
+    CLOUDFLARE_API_TOKEN: "test-only",
+    CLOUDFLARE_ACCOUNT_ID: "test-account",
+    GITHUB_SHA: "revision",
+  });
+  assert.deepEqual(
+    steps.map(({ args, env }) => [
+      args.join(" "),
+      env.CLOUDFLARE_API_TOKEN,
+      env.CLOUDFLARE_ACCOUNT_ID,
+    ]),
+    [
+      ["scripts/migration-manifest.mjs --release", undefined, undefined],
+      ["run check", undefined, undefined],
+      ["run deploy:check", undefined, undefined],
+      ["run deploy:state", undefined, undefined],
+      ["run deploy:secrets", "test-only", "test-account"],
+      ["run deploy:ledger", "test-only", "test-account"],
+      ["run deploy:release", "test-only", "test-account"],
+      ["run deploy:smoke", undefined, undefined],
+    ],
   );
-  assert.match(
-    packageJson.scripts["deploy:preflight"],
-    /deploy:check.*deploy:state.*deploy:secrets.*deploy:ledger/u,
-  );
+  assert.ok(steps.every(({ env }) => env.GITHUB_SHA === "revision"));
   assert.equal(
     packageJson.scripts["deploy:release"],
     "node scripts/deploy-production.mjs",
@@ -1011,6 +1077,17 @@ test("repository release commands and workflows enforce the ordered gates", asyn
     "utf8",
   );
   const releaseWorkflowConfig = parseYaml(releaseWorkflow);
+  const job = releaseWorkflowConfig.jobs.release;
+  assert.equal(releaseWorkflowConfig.env, undefined);
+  assert.equal(job.env, undefined);
+  for (const step of job.steps) {
+    for (const key of ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"]) {
+      assert.equal(
+        step.env?.[key],
+        step.run === "npm run deploy" ? `\${{ secrets.${key} }}` : undefined,
+      );
+    }
+  }
   const releaseSetupNode = releaseWorkflowConfig.jobs.release.steps.find(
     (step) =>
       typeof step.uses === "string" &&

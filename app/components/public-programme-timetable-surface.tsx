@@ -1,11 +1,6 @@
-import {
-  type CSSProperties,
-  type RefObject,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { Button, ButtonAnchor } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import {
   formatProgrammeDuration,
   formatProgrammeTimeRange,
@@ -113,32 +108,33 @@ function PublicTimetableDay({
     <section className="public-timetable-day" aria-label={`${label} timetable`}>
       <ProgrammeDayHeading label={label} count={sessions.length} />
       <div className="public-timetable-frame">
-        <div
+        <ScopedStyle
+          as="div"
           className="public-timetable-grid"
-          style={
-            {
-              "--timetable-columns": columns,
-              "--timetable-rows": rows,
-              "--timetable-min-width": `${88 + layout.rooms.length * 192}px`,
-            } as CSSProperties
-          }
+          values={{
+            "--timetable-columns": columns,
+            "--timetable-rows": rows,
+            "--timetable-min-width": `${88 + layout.rooms.length * 192}px`,
+          }}
         >
           <div className="public-timetable-corner" aria-hidden="true">
             {model.showEmbedField("time") ? "Time" : null}
           </div>
           {layout.rooms.map((room, index) => (
-            <div
+            <ScopedStyle
+              as="div"
               className="public-timetable-room"
-              style={{ gridColumn: index + 2, gridRow: 1 }}
+              values={{ gridColumn: index + 2, gridRow: 1 }}
               key={room}
             >
               {model.showEmbedField("location") ? room : `Room ${index + 1}`}
-            </div>
+            </ScopedStyle>
           ))}
           {layout.markers.map((marker, index) => (
-            <div
+            <ScopedStyle
+              as="div"
               className={`public-timetable-marker${index === 0 ? " is-first" : ""}`}
-              style={{
+              values={{
                 gridColumn: `1 / ${layout.rooms.length + 2}`,
                 gridRow: Math.floor((marker - layout.rangeStartsAt) / 60) + 2,
               }}
@@ -150,7 +146,7 @@ function PublicTimetableDay({
                   {formatTime(marker, model.programme.event.timezone)}
                 </time>
               ) : null}
-            </div>
+            </ScopedStyle>
           ))}
           {sessions.map((session) => {
             const roomIndex = layout.rooms.indexOf(session.room);
@@ -163,14 +159,13 @@ function PublicTimetableDay({
             );
             const detailsExpanded = selectedSessionId === session.id;
             return (
-              <article
+              <ScopedStyle
+                as="article"
                 className="public-timetable-session"
-                style={
-                  {
-                    "--timetable-column": roomIndex + 2,
-                    "--timetable-row": `${startMinute + 2} / span ${durationMinutes}`,
-                  } as CSSProperties
-                }
+                values={{
+                  "--timetable-column": roomIndex + 2,
+                  "--timetable-row": `${startMinute + 2} / span ${durationMinutes}`,
+                }}
                 key={session.id}
               >
                 <div className="public-timetable-session-heading">
@@ -220,10 +215,10 @@ function PublicTimetableDay({
                   />
                 ) : null}
                 <PublicSessionSpeakerNames session={session} model={model} />
-              </article>
+              </ScopedStyle>
             );
           })}
-        </div>
+        </ScopedStyle>
       </div>
       {model.embedded && detailSession ? (
         <PublicTimetableSessionInlineDetail

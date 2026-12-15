@@ -14,6 +14,7 @@
  *   interaction-surfaces.css  overlays, panels and the command palette.
  *   design-primitives.css     shared pc-* primitives.
  *   schedule-operations.css   planner internals.
+ *   component-layout.css      shared layouts and static component styles.
  *   reviewer-responsive-tables.css  table collapse. Deliberately last.
  *
  * A selector should have exactly one owning file. When two files style the same
@@ -63,5 +64,6 @@
 @import "./interaction-surfaces.css";
 @import "./design-primitives.css";
 @import "./schedule-operations.css";
+@import "./component-layout.css";
 @import "./responsive-data-tables.css";
 @import "./reviewer-responsive-tables.css";

@@ -2,19 +2,13 @@ import { Sparkles } from "lucide-react";
 import { Link, useFetcher } from "react-router";
 import { useReviewWorkbenchModel } from "~/components/review-workbench-model";
 import { Button } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { statusPresentation } from "~/lib/status-presentation";
 import { buildUnansweredReviewerAiImport } from "~/modules/evaluations/reviewer-ai-import";
 import type { action } from "~/routes/review-workbench.server";
 
-const QUEUE_STATE_RAIL: Record<string, string> = {
-  submitted: "var(--state-good-solid)",
-  in_progress: "var(--brand-600)",
-  reopened: "var(--state-warn-solid)",
-};
-
 export function ReviewQueuePanel() {
-  const { workspace, fetcher, dirty, saveFailed, requestAssignmentNavigation } =
-    useReviewWorkbenchModel();
+  const { workspace, requestAssignmentNavigation } = useReviewWorkbenchModel();
   const submittedCount = workspace.assignments.filter(
     (assignment) => assignment.status === "submitted",
   ).length;
@@ -35,8 +29,9 @@ export function ReviewQueuePanel() {
         submitted
       </p>
       <div className="progress" aria-hidden="true">
-        <span
-          style={{
+        <ScopedStyle
+          as="span"
+          values={{
             width: `${assignedCount ? Math.round((submittedCount / assignedCount) * 100) : 0}%`,
           }}
         />
@@ -50,19 +45,21 @@ export function ReviewQueuePanel() {
               to={href}
               key={assignment.id}
               className={`queue-card rail-left${current ? " active" : ""}`}
-              style={
-                {
-                  "--rail":
-                    QUEUE_STATE_RAIL[assignment.status] ??
-                    "var(--border-strong)",
-                } as React.CSSProperties
-              }
+              data-status={assignment.status}
               aria-current={current ? "page" : undefined}
               onClick={(event) => {
-                if (saveFailed || dirty || fetcher.state !== "idle") {
-                  event.preventDefault();
-                  requestAssignmentNavigation(href);
-                }
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                // Even a clean form can have a deferred document exit while
+                // the closed assignment's browser copy is being removed.
+                event.preventDefault();
+                requestAssignmentNavigation(href);
               }}
             >
               <h3>{assignment.title}</h3>

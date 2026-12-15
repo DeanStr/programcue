@@ -7,6 +7,7 @@ import { processCommunicationSend } from "../../../workers/communications-queue"
 import { CommunicationDeliveryService } from "./communication-delivery-service.server";
 import { CommunicationService } from "./communication-service.server";
 import { CommunicationTemplateService } from "./communication-template-service.server";
+import { browserPreview } from "./email-templates/browser-preview.server";
 import { formatTaskDueDate } from "./merge-template";
 import { RecipientQuery } from "./recipient-query.server";
 import { ResendEmailProvider } from "./resend.server";
@@ -739,6 +740,20 @@ describe("Communications D1 vertical slice", () => {
       expect(preview.rendered.subject).toContain("Deliverable");
       expect(preview.rendered.html).toContain("Program Cue");
       expect(preview.rendered.html).toContain("#0f766e");
+      const browser = await browserPreview(preview);
+      expect(browser.html).toContain("Program Cue");
+      expect(browser.html).not.toContain(" style=");
+      expect(browser.styles).toContain("#0f766e");
+      expect(preview.rendered.html).toContain(" style=");
+      await expect(
+        browserPreview({
+          ...preview,
+          rendered: {
+            ...preview.rendered,
+            html: '<div style="background:url(example)"></div>',
+          },
+        }),
+      ).rejects.toThrow("Unexpected email template styles.");
 
       const input = {
         templateVersionId: saved.versionId,

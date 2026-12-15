@@ -520,7 +520,7 @@ export function ApplicationSpeakers({
           )}
           <label className="label">
             Email
-            <div style={{ display: "flex", gap: 6 }}>
+            <div className="pc-answer-actions">
               <input
                 className="field"
                 type="email"

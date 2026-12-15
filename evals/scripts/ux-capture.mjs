@@ -236,9 +236,15 @@ try {
           await expect(row).not.toBeChecked();
         });
       if (values.variant === "unreadable")
-        await page.addStyleTag({
-          content:
-            "main * { color: #eeeeee !important; background-color: #ffffff !important; font-size: 5px !important; }",
+        await page.evaluate(() => {
+          const nonce = document.querySelector('meta[property="csp-nonce"]')?.nonce;
+          if (!nonce) throw new Error("Missing style nonce for unreadable UX control");
+          const style = document.createElement("style");
+          style.nonce = nonce;
+          style.textContent =
+            "main * { color: #eeeeee !important; background-color: #ffffff !important; font-size: 5px !important; }";
+          document.head.append(style);
+          if (!style.sheet) throw new Error("Unreadable UX control was blocked");
         });
       await page.evaluate(() => {
         document.activeElement?.blur();

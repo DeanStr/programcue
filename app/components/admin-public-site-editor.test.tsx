@@ -1,6 +1,6 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
+import { renderWithStyleNonce } from "~/components/ui/scoped-style.test-support";
 
 import { defaultPublicSiteDraft } from "~/modules/public-site/public-site";
 import { AdminPublicSiteEditor } from "./admin-public-site-editor";
@@ -31,7 +31,7 @@ describe("public-site editor programme authority", () => {
       { initialEntries: ["/admin/site"] },
     );
 
-    const markup = renderToStaticMarkup(<RouterProvider router={router} />);
+    const markup = renderWithStyleNonce(<RouterProvider router={router} />);
 
     expect(markup).toContain(
       "Remove unavailable selected speaker: legacy-speaker",

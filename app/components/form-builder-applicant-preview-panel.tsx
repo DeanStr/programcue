@@ -1,16 +1,11 @@
-import {
-  type CSSProperties,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   ApplicantFormStepNav,
   ApplicantFormStepStatus,
 } from "~/components/applicant-form-step-chrome";
 import { BrandMark } from "~/components/brand-mark";
 import { Button } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { programmeAccentPalette } from "~/modules/programme/programme-presentation";
 import {
   APPLICANT_SPEAKERS_STEP_ID,
@@ -37,20 +32,6 @@ const PREVIEW_WIDTHS = { mobile: 390, desktop: 960 } as const;
  *  value would silently block Save draft. Every preview control belongs to
  *  this separate, never-submitted form instead. */
 export const APPLICANT_PREVIEW_FORM_ID = "form-builder-applicant-preview";
-
-/**
- * An event accent is customer-chosen and carries no contrast guarantee against
- * the white hero text, so the ground is the accent's derived ink rather than
- * the accent itself. An unusable value falls through to the token default.
- */
-function heroGround(brandAccent: string | undefined) {
-  if (!brandAccent) return undefined;
-  try {
-    return programmeAccentPalette(brandAccent).ink;
-  } catch {
-    return undefined;
-  }
-}
 
 function FieldPreview({
   field,
@@ -278,18 +259,12 @@ export function ApplicantPreviewPanel({
     setCurrentStepId(previous.id);
   }
 
-  const ground = heroGround(brandAccent);
-  const headStyle: CSSProperties = {
-    ...(ground ? { backgroundColor: ground } : {}),
-    ...(heroImagePath
-      ? {
-          // Density follows the text: the scrim is darkest at the foot, where
-          // the meta lines sit. The old 100deg version faded to 30% opacity
-          // exactly under the wrapped second line.
-          backgroundImage: `linear-gradient(180deg,rgba(10,18,48,.35),rgba(10,18,48,.92)),url(${heroImagePath})`,
-        }
-      : {}),
-  };
+  // New forms have no workspace yet. Derive a readable ground for white text
+  // whenever an event accent is supplied, rejecting invalid stored colours.
+  const heroStyle =
+    brandAccent === undefined
+      ? undefined
+      : { backgroundColor: programmeAccentPalette(brandAccent).ink };
 
   return (
     <section className="fb-dock-panel fb-preview" hidden={hidden}>
@@ -337,7 +312,16 @@ export function ApplicantPreviewPanel({
           </div>
           <div className="fb-preview-scroll">
             <div className={`fb-preview-page is-${viewport}`}>
-              <div className="fb-preview-head" style={headStyle}>
+              <ScopedStyle
+                as="div"
+                className={
+                  heroImagePath
+                    ? "fb-preview-head has-image"
+                    : "fb-preview-head"
+                }
+                values={heroStyle}
+                image={heroImagePath}
+              >
                 <span className="fb-preview-brand">
                   <BrandMark size="small" />
                   Program Cue
@@ -355,7 +339,7 @@ export function ApplicantPreviewPanel({
                     Organised by {input.schema.presentation.organizerName}
                   </span>
                 ) : null}
-              </div>
+              </ScopedStyle>
               <div className="fb-preview-body">
                 <p className="tiny subtle">{input.schema.introduction}</p>
                 {stepped ? (

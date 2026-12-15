@@ -1,13 +1,12 @@
 import { ClipboardCopy, Monitor, Smartphone } from "lucide-react";
-import type { CSSProperties } from "react";
 import { useState } from "react";
-
 import { publicSitePageLabels } from "~/components/admin-public-site-constants";
 import {
   PublicSiteHome,
   PublicSitePageContent,
 } from "~/components/public-site-content";
 import { Button } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import {
   defaultProgrammeEmbedConfiguration,
   programmeEmbedUrl,
@@ -255,13 +254,13 @@ export function AdminPublicSitePreview({
           </label>
         </div>
         <div className="public-site-preview-stage">
-          <section
+          <ScopedStyle
+            as="section"
             className={`public-site-preview-frame${mobilePreview ? " is-mobile" : ""}`}
             aria-label="Event website preview"
             data-public-theme={configuration.theme}
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: This scrollable preview must be keyboard-focusable so users can reach overflow content.
             tabIndex={0}
-            style={programmeAccentCssVars(palette) as CSSProperties}
+            values={programmeAccentCssVars(palette)}
           >
             <header>
               <strong>{event.name}</strong>
@@ -292,7 +291,7 @@ export function AdminPublicSitePreview({
                 />
               </div>
             )}
-          </section>
+          </ScopedStyle>
         </div>
         <div className="branding-preview-commit">
           <p className="help">

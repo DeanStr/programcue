@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { currentEventCookie } from "~/platform/auth/current-event.server";
 import { cloudflareContext } from "~/platform/cloudflare-context";
 import { ensureDemoData } from "~/platform/demo/seed.server";
-import { loader } from "./admin-person-search";
+import { action } from "./admin-person-search";
 
 const administratorId = "person-demo-admin";
 const eventId = "evt-foe-2025";
@@ -51,13 +51,72 @@ beforeEach(async () => {
 });
 
 describe("administrator person search", () => {
+  it("responds with 401 when the administrator session expires", async () => {
+    const environment = productionEnvironment();
+    await expect(
+      action({
+        request: new Request(
+          "https://app.programcue.test/admin/people/search",
+          {
+            method: "POST",
+            headers: {
+              origin: "https://app.programcue.test",
+              cookie: currentEventCookie(eventId, environment).split(";", 1)[0],
+            },
+            body: new URLSearchParams({ eventId, query: "Priya" }),
+          },
+        ),
+        context: context(environment),
+        params: {},
+      } as never),
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it.each([
+    ["POST", "https://app.programcue.test", 409],
+    ["POST", "https://other.example.test", 403],
+    ["POST", "https://app.programcue.test", 413],
+  ] as const)(
+    "rejects an invalid lookup with %s from %s",
+    async (method, origin, status) => {
+      const environment = productionEnvironment();
+      await expect(
+        action({
+          request: new Request(
+            "https://app.programcue.test/admin/people/search",
+            {
+              method,
+              headers: {
+                origin,
+                cookie: await administratorCookies(environment),
+              },
+              body: new URLSearchParams({
+                eventId: status === 409 ? "different-event" : eventId,
+                query: status === 413 ? "x".repeat(4096) : "Priya",
+              }),
+            },
+          ),
+          context: context(environment),
+          params: {},
+        } as never),
+      ).rejects.toMatchObject({ status });
+    },
+  );
+
   it("returns reserved evaluator-alias restrictions through the inline lookup contract", async () => {
     const environment = productionEnvironment();
-    const result = await loader({
-      request: new Request(
-        "https://app.programcue.test/admin/people/search?query=sam.reviewer%40sbek-test.example.com",
-        { headers: { cookie: await administratorCookies(environment) } },
-      ),
+    const result = await action({
+      request: new Request("https://app.programcue.test/admin/people/search", {
+        method: "POST",
+        headers: {
+          origin: "https://app.programcue.test",
+          cookie: await administratorCookies(environment),
+        },
+        body: new URLSearchParams({
+          eventId,
+          query: "sam.reviewer@sbek-test.example.com",
+        }),
+      }),
       params: {},
       context: context(environment),
     } as never);

@@ -1,11 +1,11 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { renderWithStyleNonce } from "~/components/ui/scoped-style.test-support";
 import { DEFAULT_FORM_SCHEMA } from "~/modules/submissions/submission-schema";
 import { PublicApplicationLanding } from "./application-public-landing";
 
 describe("public application landing", () => {
   it("renders UTC event-date markers without shifting them in western timezones", () => {
-    const markup = renderToStaticMarkup(
+    const markup = renderWithStyleNonce(
       <PublicApplicationLanding
         form={{
           name: "Call for proposals",
@@ -38,7 +38,7 @@ describe("public application landing", () => {
   });
 
   it("renders an authored field example instead of inventing or hiding it", () => {
-    const markup = renderToStaticMarkup(
+    const markup = renderWithStyleNonce(
       <PublicApplicationLanding
         form={{
           name: "Call for proposals",

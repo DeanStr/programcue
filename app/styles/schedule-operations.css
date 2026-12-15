@@ -384,6 +384,13 @@
   padding-top: var(--space-10);
   background: var(--surface);
 }
+/* Reserve the same width for every line number in a Scalar example. */
+.program-cue-api-reference code.hljs[data-line-digits="2"] {
+  --line-digits: 2;
+}
+.program-cue-api-reference code.hljs[data-line-digits="3"] {
+  --line-digits: 3;
+}
 body.light-mode .program-cue-api-reference .scalar-api-reference {
   /* Scalar's current light defaults miss 4.5:1 for secondary text. Keep the
      embedded reference within Program Cue's verified text contrast scale. */

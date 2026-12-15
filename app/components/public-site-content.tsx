@@ -5,8 +5,7 @@ import {
   Play,
   UsersRound,
 } from "lucide-react";
-import type { CSSProperties, ReactNode } from "react";
-
+import type { ReactNode } from "react";
 import {
   PublicEventFooter,
   PublicEventHeader,
@@ -14,6 +13,7 @@ import {
 import { eventHeroImagePath } from "~/components/public-programme-model";
 import { RestrictedMarkdown } from "~/components/restricted-markdown";
 import { ButtonAnchor, type ButtonAnchorProps } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import {
   formatProgrammeEventDay,
   programmeAccentCssVars,
@@ -574,21 +574,17 @@ export function PublicEventSiteWorkspace({
   const heroImage = eventHeroImagePath(event);
   const place = [event.venue, event.city].filter(Boolean).join(", ");
   return (
-    <div
+    <ScopedStyle
+      as="div"
       className="public-shell event-branded"
       data-public-theme={configuration.theme}
-      style={programmeAccentCssVars(palette) as CSSProperties}
+      values={programmeAccentCssVars(palette)}
     >
       <PublicEventHeader event={event} programme={null} site={configuration} />
-      <section
+      <ScopedStyle
+        as="section"
         className={`hero${heroImage ? " has-image" : ""}`}
-        style={
-          heroImage
-            ? ({
-                "--hero-image": `url(${JSON.stringify(heroImage)})`,
-              } as CSSProperties)
-            : undefined
-        }
+        image={heroImage}
       >
         <div className="hero-body">
           <h1>{event.name}</h1>
@@ -611,13 +607,13 @@ export function PublicEventSiteWorkspace({
             ) : null}
           </p>
         </div>
-      </section>
+      </ScopedStyle>
       <main id="main" className="public-main" tabIndex={-1}>
         <div className="public-content">
           <PublicSiteHome event={event} programme={null} site={site} />
         </div>
       </main>
       <PublicEventFooter event={event} programme={null} />
-    </div>
+    </ScopedStyle>
   );
 }

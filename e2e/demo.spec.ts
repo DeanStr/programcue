@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { acceptConfirm } from "./support/confirm-dialog";
+import { e2eOrigin } from "./support/e2e-origin";
 
 const resetConfirmation = "Future of Events 2027";
 
@@ -163,6 +164,38 @@ test("the evaluator guide exposes honest identities, a walkthrough and a complet
   await expect(
     page.getByRole("heading", { name: "Page not found" }),
   ).toBeVisible();
+});
+
+test.describe("server-rendered communication preview", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("the current merged email is visible when delivery can be confirmed", async ({
+    page,
+  }) => {
+    await page.context().addCookies([
+      {
+        url: e2eOrigin,
+        name: "program_cue_event",
+        value: "evt-foe-2025",
+        httpOnly: true,
+        sameSite: "Lax",
+      },
+    ]);
+    await page.goto("/admin/communications/compose");
+    await page.getByRole("button", { name: "Save draft" }).click();
+    await page
+      .getByRole("button", { name: "Generate current preview" })
+      .click();
+    const frame = page.frameLocator("iframe.email-preview-frame");
+    await expect(frame.locator("body")).toContainText("Sent with Program Cue");
+    await expect(frame.locator("body")).toHaveCSS(
+      "background-color",
+      "rgb(245, 245, 248)",
+    );
+    await expect(
+      page.getByRole("button", { name: /Confirm \d+ deliver/ }),
+    ).toBeEnabled();
+  });
 });
 
 test("an unselected demo browser is anonymous on private routes", async ({

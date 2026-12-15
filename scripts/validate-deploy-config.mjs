@@ -19,7 +19,6 @@ const profileSpecs = Object.freeze({
     maintenanceMode: "false",
     sourceRevision: null,
     queueName: "program-cue-operations",
-    traceSamplingRate: 0.1,
     crons: ["* * * * *", "17 2 * * *", "47 3 * * *"],
   },
   demo: {
@@ -30,7 +29,6 @@ const profileSpecs = Object.freeze({
     maintenanceMode: "false",
     sourceRevision: "local-demo",
     queueName: "program-cue-operations-demo",
-    traceSamplingRate: 1,
     crons: ["* * * * *"],
   },
   development: {
@@ -41,7 +39,6 @@ const profileSpecs = Object.freeze({
     maintenanceMode: "false",
     sourceRevision: "local-development",
     queueName: "program-cue-operations-development",
-    traceSamplingRate: 1,
     crons: ["* * * * *"],
   },
 });
@@ -488,15 +485,15 @@ function validateCommonProfile(profile, config, spec, issues) {
   if (
     config.observability?.enabled !== true ||
     config.observability?.logs?.enabled !== true ||
-    config.observability?.logs?.invocation_logs !== true ||
-    config.observability?.traces?.enabled !== true ||
-    config.observability?.traces?.head_sampling_rate !== spec.traceSamplingRate
+    // Automatic request telemetry includes URLs of private, filtered views.
+    config.observability?.logs?.invocation_logs !== false ||
+    config.observability?.traces?.enabled !== false
   ) {
     issues.push(
       issue(
         profile,
         "configuration",
-        `${profile} must enable invocation logs and traces at sampling rate ${spec.traceSamplingRate}.`,
+        `${profile} must retain structured logging and disable automatic invocation logs and traces.`,
       ),
     );
   }

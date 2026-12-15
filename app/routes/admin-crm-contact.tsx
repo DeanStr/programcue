@@ -508,7 +508,7 @@ export default function AdminCrmContact({ loaderData }: Route.ComponentProps) {
                         {activity.kind === "note"
                           ? activity.body
                           : `${activity.fromStage ?? "New"} → ${activity.toStage}`}
-                        <small className="subtle" style={{ display: "block" }}>
+                        <small className="subtle pc-block">
                           {activity.actorName} ·{" "}
                           {formatTimestamp(activity.createdAt)}
                         </small>

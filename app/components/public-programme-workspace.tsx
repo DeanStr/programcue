@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react";
 import {
   PublicEventFooter,
   PublicEventHeader,
@@ -9,6 +8,7 @@ import {
 } from "~/components/public-programme-model";
 import { PublicProgrammeSurfaceContent } from "~/components/public-programme-surfaces";
 import { PublicSiteHome } from "~/components/public-site-content";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import {
   programmeAccentCssVars,
   programmeAccentPalette,
@@ -58,14 +58,15 @@ export function PublicProgrammeWorkspace({
     embedOptions.accent ?? programme.event.brandAccent,
   );
   return (
-    <div
+    <ScopedStyle
+      as="div"
       className={`public-shell event-branded${embedded ? " embedded" : ""}${embedded && embedOptions.density === "compact" ? " embed-compact" : ""}${siblingSurface ? " is-sibling" : ""}`}
       data-public-theme={
         embedded
           ? embedOptions.theme
           : (loaderData.site?.configuration.theme ?? "system")
       }
-      style={programmeAccentCssVars(accentPalette) as CSSProperties}
+      values={programmeAccentCssVars(accentPalette)}
     >
       {!embedded ? (
         <PublicEventHeader
@@ -159,6 +160,6 @@ export function PublicProgrammeWorkspace({
       {!embedded ? (
         <PublicEventFooter event={programme.event} programme={programme} />
       ) : null}
-    </div>
+    </ScopedStyle>
   );
 }

@@ -112,6 +112,29 @@ describe("CSV imports", () => {
   });
 
   describe("event-configuration imports", () => {
+    it("rejects named track colours and accepts blank and six-digit hex colours", async () => {
+      const preview = await new DataImportService(
+        env as unknown as CloudflareEnvironment,
+      ).preview(viewer, {
+        resource: "tracks",
+        fileName: "tracks.csv",
+        csv: [
+          "slug,name,colour,position,exclusive,public",
+          "invalid,Invalid,blue,0,false,true",
+          "hex,Hex,#aBcD01,1,false,true",
+          "blank,Blank,,2,false,true",
+        ].join("\n"),
+      });
+      expect(preview).toMatchObject({ validCount: 2, invalidCount: 1 });
+      await expect(
+        env.DB.prepare(
+          "SELECT error_message FROM operation_items WHERE operation_id = ? AND error_message IS NOT NULL",
+        )
+          .bind(preview.operationId)
+          .first("error_message"),
+      ).resolves.toContain("#RRGGBB");
+    });
+
     it("reports invalid session attendance in the preview instead of failing during commit", async () => {
       const preview = await new DataImportService(
         env as unknown as CloudflareEnvironment,

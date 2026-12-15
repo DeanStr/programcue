@@ -14,6 +14,7 @@ import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { ErrorSummary } from "~/components/ui/error-summary";
 import { Field } from "~/components/ui/field";
 import { PageHeader } from "~/components/ui/page-header";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { EmptyState, PendingState } from "~/components/ui/states";
 import { StatusBadge } from "~/components/ui/status-badge";
 import { StatusNotice } from "~/components/ui/status-notice";
@@ -123,9 +124,10 @@ export default function DesignSystem() {
           <div className="pc-swatch-grid">
             {SWATCHES.map(([name, token, use]) => (
               <div className="pc-swatch" key={name}>
-                <span
+                <ScopedStyle
+                  as="span"
                   className="pc-swatch-colour"
-                  style={{ background: `var(${token})` }}
+                  values={{ background: `var(${token})` }}
                   aria-hidden
                 />
                 <strong>{name}</strong>
@@ -151,9 +153,9 @@ export default function DesignSystem() {
           <div className="pc-scale-list">
             {TYPE_SCALE.map(([token, use]) => (
               <div className="pc-scale-row" key={token}>
-                <span style={{ fontSize: `var(${token})` }}>
+                <ScopedStyle as="span" values={{ fontSize: `var(${token})` }}>
                   Programme operations
-                </span>
+                </ScopedStyle>
                 <code>{token}</code>
                 <small>{use}</small>
               </div>
@@ -175,7 +177,11 @@ export default function DesignSystem() {
           <div className="pc-space-list">
             {SPACE_SCALE.map((token) => (
               <div className="pc-space-row" key={token}>
-                <span style={{ width: `var(${token})` }} aria-hidden />
+                <ScopedStyle
+                  as="span"
+                  values={{ width: `var(${token})` }}
+                  aria-hidden
+                />
                 <code>{token}</code>
               </div>
             ))}
@@ -192,14 +198,15 @@ export default function DesignSystem() {
           </div>
           <div className="pc-elev-grid">
             {ELEVATION.map(([token, use]) => (
-              <div
+              <ScopedStyle
+                as="div"
                 className="pc-elev-tile"
                 key={token}
-                style={{ boxShadow: `var(${token})` }}
+                values={{ boxShadow: `var(${token})` }}
               >
                 <code>{token}</code>
                 <small>{use}</small>
-              </div>
+              </ScopedStyle>
             ))}
           </div>
         </section>
@@ -223,33 +230,16 @@ export default function DesignSystem() {
             </span>
           </div>
           <div className="pc-rail-row mt">
-            <div
-              className="card pad rail-top"
-              style={
-                { "--rail": "var(--state-bad-solid)" } as React.CSSProperties
-              }
-            >
+            <div className="card pad rail-top pc-rail-bad">
               <div className="label">Overdue tasks</div>
-              <div className="value" style={{ color: "var(--state-bad-text)" }}>
-                12
-              </div>
+              <div className="value pc-bad-number">12</div>
               <small className="subtle">
                 The numeral carries the tone; the container stays neutral.
               </small>
             </div>
-            <div
-              className="card pad rail-top"
-              style={
-                { "--rail": "var(--state-good-solid)" } as React.CSSProperties
-              }
-            >
+            <div className="card pad rail-top pc-rail-good">
               <div className="label">Sessions published</div>
-              <div
-                className="value"
-                style={{ color: "var(--state-good-text)" }}
-              >
-                48
-              </div>
+              <div className="value pc-good-number">48</div>
               <small className="subtle">
                 The rail never carries meaning a word does not also carry.
               </small>

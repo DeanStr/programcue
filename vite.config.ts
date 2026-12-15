@@ -4,6 +4,26 @@ import { cloudflare } from "@cloudflare/vite-plugin";
 import { reactRouter } from "@react-router/dev/vite";
 import { defineConfig, searchForWorkspaceRoot } from "vite";
 
+// Scalar emits an inline style for every example length. Keep the digit
+// count as data so the stylesheet can size the gutter under the page CSP.
+// Apply the same transform when Vite prebundles dependencies in development.
+const scalarLineNumbers = {
+  name: "program-cue-scalar-line-numbers",
+  transform(code: string, id: string) {
+    if (!id.endsWith("/@scalar/highlight/dist/compat/syntax-highlight.js"))
+      return;
+    const attribute = ` style="--line-count: \${count}; --line-digits: \${count.toString().length};"`;
+    if (!code.includes(attribute))
+      throw new Error(
+        "Scalar line-number markup changed. Check its CSP integration.",
+      );
+    return code.replace(
+      attribute,
+      ` data-line-digits="\${count.toString().length}"`,
+    );
+  },
+};
+
 function resolvedDependencyRoot() {
   // Git worktrees often symlink node_modules at the main checkout. Vite will
   // not serve that resolved path unless it is allow-listed.
@@ -25,7 +45,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
         : "./wrangler.jsonc";
   const dependencyRoot = resolvedDependencyRoot();
   return {
+    optimizeDeps: { rolldownOptions: { plugins: [scalarLineNumbers] } },
     plugins: [
+      scalarLineNumbers,
       cloudflare({
         configPath,
         persistState: {

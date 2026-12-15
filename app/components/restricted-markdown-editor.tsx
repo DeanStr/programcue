@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { Button } from "~/components/ui/button";
+import { useStyleNonce } from "~/components/ui/scoped-style";
 import {
   escapeRestrictedMarkdownText,
   parseRestrictedMarkdown,
@@ -183,7 +184,9 @@ export function RestrictedMarkdownEditor({
   const descriptionId = useId();
   const linkInputId = useId();
   const linkErrorId = useId();
+  const styleNonce = useStyleNonce();
   const editor = useEditor({
+    injectNonce: styleNonce,
     extensions: [
       StarterKit.configure({
         blockquote: false,

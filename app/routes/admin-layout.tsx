@@ -190,8 +190,8 @@ export function ErrorBoundary({ error, loaderData }: Route.ErrorBoundaryProps) {
   const showRetry = shouldOfferErrorRetry(routeError?.status ?? null);
 
   const errorContent = (
-    <section className="card pad" style={{ maxWidth: 620 }}>
-      <h1 style={{ fontSize: "var(--text-xl)", margin: 0 }}>{title}</h1>
+    <section className="card pad pc-access-card">
+      <h1 className="pc-access-heading">{title}</h1>
       <p className="subtle">{message}</p>
       <div className="page-actions mt">
         {showRetry ? (

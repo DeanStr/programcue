@@ -93,17 +93,9 @@ export default function CommunicationUnsubscribe() {
   const navigation = useNavigation();
   const submitting = navigation.state === "submitting";
   return (
-    <main
-      className="design-board"
-      id="main"
-      tabIndex={-1}
-      style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}
-    >
-      <section
-        className="card pad"
-        style={{ width: "min(520px, calc(100vw - 32px))" }}
-      >
-        <div className="brand" style={{ color: "var(--ink)", padding: 0 }}>
+    <main className="design-board pc-centred-page" id="main" tabIndex={-1}>
+      <section className="card pad pc-entry-card">
+        <div className="brand pc-brand-plain">
           <BrandMark />
           <span>Program Cue</span>
         </div>

@@ -379,7 +379,7 @@ export function AnonymousVerificationPanel({
           />
           <Button
             variant="primary"
-            style={{ alignSelf: "end" }}
+            className="pc-self-end"
             type="submit"
             disabled={pending || !requestSecurityReady}
           >
@@ -478,10 +478,7 @@ export function ClaimPanel({
 }) {
   const navigation = useNavigation();
   return (
-    <section
-      className="card pad"
-      style={{ maxWidth: 620, margin: "48px auto" }}
-    >
+    <section className="card pad pc-claim-panel">
       <span
         className={`status ${claim && !claim.expired ? "success" : "warning"}`}
       >
@@ -573,10 +570,7 @@ export function AuthenticatedApplicationWorkspace({
   } = loaderData;
   return (
     <>
-      <section
-        className="card pad mb"
-        style={{ borderTop: `4px solid ${form.brandAccent}` }}
-      >
+      <section className="card pad mb pc-branded-card">
         <div className="card-title">
           <div>
             <span
@@ -867,7 +861,7 @@ export function AuthenticatedApplicationWorkspace({
               timezone={form.eventTimezone}
             />
           ) : (
-            <div style={{ textAlign: "center", padding: "52px 20px" }}>
+            <div className="pc-application-message">
               <span className="pc-state-icon" aria-hidden="true">
                 <Plus size={20} />
               </span>

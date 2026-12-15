@@ -15,6 +15,7 @@ import {
 import { Button, ButtonLink } from "~/components/ui/button";
 import { CharacterCount } from "~/components/ui/character-count";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { requireValue } from "~/lib/required-value";
 import type { ScheduleEditLock } from "~/modules/schedule/schedule-edit-lock";
 import type {
@@ -706,13 +707,10 @@ function SessionContentPreviewPanel() {
           </button>
         ))}
       </fieldset>
-      <div
+      <ScopedStyle
+        as="div"
         className="card pad"
-        style={{
-          marginInline: "auto",
-          maxWidth: viewport === "mobile" ? 390 : 900,
-          borderColor: workspace.event.brandAccent,
-        }}
+        values={{ borderColor: workspace.event.brandAccent }}
         data-preview-viewport={viewport}
       >
         {surface === "card" ? (
@@ -799,7 +797,7 @@ function SessionContentPreviewPanel() {
             ) : null}
           </article>
         )}
-      </div>
+      </ScopedStyle>
     </section>
   );
 }

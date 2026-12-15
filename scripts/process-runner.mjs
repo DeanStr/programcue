@@ -48,10 +48,10 @@ export function runProcess(command, args, options = {}) {
 export async function runSequence(label, commands, options = {}) {
   const startedAt = performance.now();
   console.log(`\n[start] ${label}`);
-  for (const command of commands) {
-    const result = await runProcess(command.command, command.args, {
+  for (const { command, args, ...stepOptions } of commands) {
+    const result = await runProcess(command, args, {
       ...options,
-      label: command.label,
+      ...stepOptions,
     });
     if (result.code !== 0) {
       return {

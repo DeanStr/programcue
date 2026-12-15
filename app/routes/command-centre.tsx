@@ -20,6 +20,7 @@ import { Button, ButtonLink } from "~/components/ui/button";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { EventDateTime } from "~/components/ui/event-date-time";
 import { PageHeader } from "~/components/ui/page-header";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { EmptyState } from "~/components/ui/states";
 import { StatusBadge } from "~/components/ui/status-badge";
 import { AiAssistantService } from "~/modules/ai/ai-assistant-service.server";
@@ -561,8 +562,9 @@ export default function CommandCentre({ loaderData }: Route.ComponentProps) {
                 </p>
               ) : null}
               <div className="command-score-track" aria-hidden>
-                <span
-                  style={{ width: `${loaderData.readiness.percentage}%` }}
+                <ScopedStyle
+                  as="span"
+                  values={{ width: `${loaderData.readiness.percentage}%` }}
                 />
               </div>
               <details className="command-score-method">
@@ -657,7 +659,10 @@ export default function CommandCentre({ loaderData }: Route.ComponentProps) {
                     className={`command-meter ${progressTone(workflow.score)}${workflow.score === 0 ? " is-zero" : ""}`}
                     aria-hidden
                   >
-                    <span style={{ width: `${workflow.score}%` }} />
+                    <ScopedStyle
+                      as="span"
+                      values={{ width: `${workflow.score}%` }}
+                    />
                   </div>
                   <b className="pc-num">{workflow.score}%</b>
                 </>
@@ -841,8 +846,9 @@ export default function CommandCentre({ loaderData }: Route.ComponentProps) {
                           operation.total,
                         ) > 0 ? (
                           <span className="command-meter" aria-hidden>
-                            <span
-                              style={{
+                            <ScopedStyle
+                              as="span"
+                              values={{
                                 width: `${percentForOperation(operation.completed, operation.total)}%`,
                               }}
                             />

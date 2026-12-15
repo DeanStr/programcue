@@ -135,6 +135,7 @@ describe("Event Setup administrator scope route", () => {
       expect(schedule.tracks).toContainEqual({
         id: track.id,
         name: track.name,
+        slug: track.slug,
         exclusive: false,
         isPublic: true,
       });
@@ -145,6 +146,25 @@ describe("Event Setup administrator scope route", () => {
         .bind(viewer.eventId, track.id)
         .run();
     }
+  });
+
+  it("treats a stored empty track colour as unassigned", async () => {
+    await workerEnv.DB.prepare(
+      "UPDATE tracks SET colour_token = '' WHERE event_id = ? AND id = ?",
+    )
+      .bind(viewer.eventId, "demo-track-leadership")
+      .run();
+    const result = await loader({
+      request: request("administrator"),
+      params: {},
+      context: context(),
+    } as never);
+    expect(result.event.tracks).toContainEqual(
+      expect.objectContaining({
+        id: "demo-track-leadership",
+        colourToken: null,
+      }),
+    );
   });
 
   it("persists an added room through Event Setup and exposes it to scheduling", async () => {

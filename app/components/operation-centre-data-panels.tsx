@@ -217,7 +217,7 @@ export function DataImportPanel({
             required
           />
         </label>
-        <div className="page-actions" style={{ alignItems: "end" }}>
+        <div className="page-actions pc-end-actions">
           <Button
             variant="primary"
             type="submit"

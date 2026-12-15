@@ -12,9 +12,9 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Form, NavLink, useLocation } from "react-router";
-
 import { BrandMark } from "~/components/brand-mark";
 import { Button, ButtonAnchor, ButtonLink } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { PRODUCT_GUIDE_URL } from "~/lib/product-guide";
 import { programmeAccentPalette } from "~/modules/programme/programme-presentation";
 
@@ -220,22 +220,20 @@ export function SpeakerShell({
   }, [moreOpen]);
 
   return (
-    <div
+    <ScopedStyle
+      as="div"
       className="speaker-shell event-branded"
-      style={
-        {
-          "--event-accent": accentPalette.accent,
-          "--accent-ink": accentPalette.ink,
-          "--accent-on-solid": accentPalette.onAccent,
-        } as React.CSSProperties
-      }
+      values={{
+        "--event-accent": accentPalette.accent,
+        "--accent-ink": accentPalette.ink,
+        "--accent-on-solid": accentPalette.onAccent,
+      }}
     >
       <header className="speaker-top">
         <NavLink
           aria-label={`${event.name} participant workspace`}
-          className="brand"
+          className="brand pc-brand-plain"
           to="/participant/dashboard"
-          style={{ color: "var(--ink)", padding: 0 }}
         >
           {event.participantLogoUrl ? (
             <img
@@ -352,6 +350,6 @@ export function SpeakerShell({
           {children}
         </main>
       </div>
-    </div>
+    </ScopedStyle>
   );
 }

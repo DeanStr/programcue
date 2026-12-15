@@ -104,16 +104,19 @@ provider registry; operators do not enter origins. Google Maps additionally
 requires `GOOGLE_MAPS_EMBED_API_KEY`, restricted to the Maps Embed API and the
 Program Cue HTTP referrers in Google Cloud. The production profile enables all
 three providers, so deployment fails its secret inventory and runtime readiness
-checks until that restricted key is installed. Release the tested checkout with
-the single ordered entry point:
+checks until that restricted key is installed.
+
+Export both `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the release
+environment. Run the following command from the tested checkout.
 
 ```bash
 npm run deploy
 ```
 
-The command first requires every migration to be frozen in
+The runner stops before any checks if either variable is missing or blank.
+It then verifies that every migration is frozen in
 `scripts/migration-manifest.json` (`npm run db:migrations:freeze`, then
-commit), then runs the complete release gate once and retains that build.
+commit), runs the complete release gate once and retains that build.
 Before any remote mutation it requires a clean checkout, configuration and
 secret preflights, D1 integrity, unchanged frozen migrations and an applied
 ledger that is an exact prefix of the frozen order.
@@ -158,6 +161,18 @@ uses this same entry point. Configure repository branch protection to require
 the checked-in CI gates and require operator approval for the `production`
 environment. The workflow needs a Cloudflare account ID and deployment token;
 checked-in workflow files do not prove these external settings are configured.
+
+Keep both Cloudflare environment variables scoped to the release step. The
+release runner passes them only to the remote secret inventory, ledger and
+deployment commands. Setup and release still share a runner. Review changes
+to setup, dependencies and the release scripts as privileged changes.
+
+The application Worker keeps structured logs and disables automatic invocation
+logs and traces. After rollout, use a synthetic name and email address in both
+person lookup and the speaker directory. Check Worker logs, any trace collection
+and downstream exports for these values. Confirm that a known correlation ID
+can still be found in an application error event. Review access and retention
+for earlier records separately.
 
 ## Scanner release
 

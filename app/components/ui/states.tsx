@@ -1,5 +1,6 @@
 import { CheckCircle2, Inbox, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 
 import { cn } from "~/lib/cn";
 
@@ -64,8 +65,12 @@ export function PendingState({
       <div className="pc-pending-label">{label}</div>
       <div aria-hidden className="pc-skeleton-stack">
         {Array.from({ length: rows }, (_, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: Skeleton rows are fixed, decorative positional placeholders with no state.
-          <span key={index} style={{ width: `${92 - index * 9}%` }} />
+          <ScopedStyle
+            as="span"
+            // biome-ignore lint/suspicious/noArrayIndexKey: Skeleton rows are fixed, decorative positional placeholders with no state.
+            key={index}
+            values={{ width: `${Math.max(10, 92 - index * 9)}%` }}
+          />
         ))}
       </div>
     </div>

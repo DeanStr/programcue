@@ -36,10 +36,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     : routeErrorCopy(status).message;
   return (
     <main className="design-board" id="main" tabIndex={-1}>
-      <section
-        className="card pad"
-        style={{ maxWidth: 680, margin: "8vh auto" }}
-      >
+      <section className="card pad pc-error-card">
         <BrandMark />
         <h1>{title}</h1>
         <p className="subtle">{message}</p>

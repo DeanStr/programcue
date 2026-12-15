@@ -3,7 +3,8 @@ import { useState } from "react";
 import { Form } from "react-router";
 import { Button } from "~/components/ui/button";
 import { EventDateTime } from "~/components/ui/event-date-time";
-import type { CommunicationPreview } from "~/modules/communications/communication-service.server";
+import { useStyleNonce } from "~/components/ui/scoped-style";
+import type { BrowserPreview } from "~/modules/communications/email-templates/browser-preview.server";
 
 type PendingIntent = FormDataEntryValue | null | undefined;
 
@@ -23,7 +24,7 @@ export function CommunicationDraftPreview({
   pendingIntent,
   configurationDirty,
 }: {
-  preview: CommunicationPreview;
+  preview: BrowserPreview;
   revision: number;
   scheduledAt: number | null;
   eventTimezone: string;
@@ -32,6 +33,13 @@ export function CommunicationDraftPreview({
   configurationDirty: boolean;
 }) {
   const [viewport, setViewport] = useState<"mobile" | "desktop">("desktop");
+  // A client navigation retains the document nonce, even when the preview
+  // came from a subsequent action response with its own CSP.
+  const nonce = useStyleNonce();
+  const previewDocument = preview.html.replace(
+    "</head>",
+    () => `<style nonce="${nonce}">${preview.styles}</style></head>`,
+  );
   const deliveryCount = preview.recipients.deliverable.length;
   const confirmationBlocked =
     configurationDirty ||
@@ -128,7 +136,7 @@ export function CommunicationDraftPreview({
             <iframe
               className={`email-preview-frame${viewport === "mobile" ? " is-mobile" : ""}`}
               title={`Representative merged email · ${viewport} preview`}
-              srcDoc={preview.rendered.html}
+              srcDoc={previewDocument}
               sandbox=""
               referrerPolicy="no-referrer"
             />

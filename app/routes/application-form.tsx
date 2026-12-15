@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Form,
   Link,
@@ -10,6 +10,7 @@ import { claimApplicantVideoUploadOperation } from "~/components/applicant-video
 import { PublicApplicationLanding } from "~/components/application-public-landing";
 import { BrandMark } from "~/components/brand-mark";
 import { Button, ButtonLink } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { StatusNotice } from "~/components/ui/status-notice";
 import { programmeAccentPalette } from "~/modules/programme/programme-presentation";
 import {
@@ -111,10 +112,7 @@ export default function ApplicationForm({ loaderData }: Route.ComponentProps) {
   if ("unavailable" in loaderData)
     return (
       <main id="main" className="design-board" tabIndex={-1}>
-        <section
-          className="card pad"
-          style={{ maxWidth: 620, margin: "8vh auto" }}
-        >
+        <section className="card pad pc-access-message">
           <BrandMark />
           <h1>Applications unavailable</h1>
           <p className="subtle">{loaderData.unavailable}</p>
@@ -169,17 +167,20 @@ export default function ApplicationForm({ loaderData }: Route.ComponentProps) {
     "--event-accent": accentPalette.accent,
     "--accent-ink": accentPalette.ink,
     "--accent-on-solid": accentPalette.onAccent,
-  } as CSSProperties;
+  };
 
   if (!claimRequested && !applicant) {
     return (
-      <div className="public-shell event-branded" style={brandStyle}>
+      <ScopedStyle
+        as="div"
+        className="public-shell event-branded"
+        values={brandStyle}
+      >
         <header className="public-top">
           <Link
             aria-label={`${form.eventName} application home`}
-            className="brand"
+            className="brand pc-brand-plain"
             to={applicationPortalPath}
-            style={{ color: "var(--ink)", padding: 0 }}
           >
             {form.participantLogoUrl ? (
               <img
@@ -236,18 +237,21 @@ export default function ApplicationForm({ loaderData }: Route.ComponentProps) {
             </>
           }
         />
-      </div>
+      </ScopedStyle>
     );
   }
 
   return (
-    <div className="public-shell event-branded" style={brandStyle}>
+    <ScopedStyle
+      as="div"
+      className="public-shell event-branded"
+      values={brandStyle}
+    >
       <header className="public-top application-top">
         <Link
           aria-label={`${form.eventName} application home`}
-          className="brand"
+          className="brand pc-brand-plain"
           to={applicationPortalPath}
-          style={{ color: "var(--ink)", padding: 0 }}
         >
           {form.participantLogoUrl ? (
             <img
@@ -289,13 +293,10 @@ export default function ApplicationForm({ loaderData }: Route.ComponentProps) {
       </header>
       <main
         id="main"
-        className="application-main"
+        className={
+          applicant ? "application-main has-applicant" : "application-main"
+        }
         tabIndex={-1}
-        style={{
-          maxWidth: applicant ? 1120 : 760,
-          margin: "30px auto",
-          padding: "0 16px",
-        }}
       >
         <CommittedDraftRecoveryCleanup scopes={discardedDraftRecoveryScopes} />
         <EvaluationApplicantContextNotice
@@ -323,6 +324,6 @@ export default function ApplicationForm({ loaderData }: Route.ComponentProps) {
           />
         ) : null}
       </main>
-    </div>
+    </ScopedStyle>
   );
 }

@@ -77,7 +77,19 @@ test("an accepted session opens before its first draft and enters content review
   await expect(
     speakersPanel.getByRole("button", { name: "Remove" }),
   ).toHaveCount(0);
+  const lookup = page.waitForRequest((request) =>
+    new URL(request.url()).pathname.startsWith("/admin/people/search"),
+  );
   await speakersPanel.getByLabel(/Find an existing speaker/).fill("Alex");
+  const search = await lookup;
+  expect(search.method()).toBe("POST");
+  expect(search.url()).not.toContain("Alex");
+  expect(new URLSearchParams(search.postData() ?? "").get("eventId")).toBe(
+    "evt-foe-2025",
+  );
+  expect(new URLSearchParams(search.postData() ?? "").get("query")).toBe(
+    "Alex",
+  );
   await speakersPanel.getByRole("button", { name: /Alex Morgan/ }).click();
   await expect(speakersPanel.getByLabel("Speaker email")).toHaveValue(
     "alex.submitter@example.com",

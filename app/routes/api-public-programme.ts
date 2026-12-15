@@ -87,7 +87,7 @@ export function staticProgrammeHtml(
 
 export async function loader({ request, params, context }: Route.LoaderArgs) {
   const { env } = getCloudflareContext(context);
-  const cspNonce = context.get(cspNonceContext);
+  const cspNonce = context.get(cspNonceContext).style;
   const requestCorrelationId = correlationId(request);
   try {
     const rawFormat = new URL(request.url).searchParams.get("format");

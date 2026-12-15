@@ -743,7 +743,10 @@ describe("published programme and itinerary", () => {
       env: env as unknown as CloudflareEnvironment,
       ctx: {} as ExecutionContext,
     });
-    context.set(cspNonceContext, "test-response-nonce-1234567890");
+    context.set(cspNonceContext, {
+      script: "test-script-nonce-1234567890",
+      style: "test-style-nonce-1234567890",
+    });
     const response = await publicProgrammeLoader({
       request: new Request(
         "https://programcue.test/api/v1/public/events/future-of-events-2027/programme",
@@ -768,7 +771,10 @@ describe("published programme and itinerary", () => {
       env: env as unknown as CloudflareEnvironment,
       ctx: {} as ExecutionContext,
     });
-    context.set(cspNonceContext, "test-response-nonce-1234567890");
+    context.set(cspNonceContext, {
+      script: "test-script-nonce-1234567890",
+      style: "test-style-nonce-1234567890",
+    });
     const args = (format: string, headers?: HeadersInit) =>
       ({
         request: new Request(
@@ -797,7 +803,10 @@ describe("published programme and itinerary", () => {
     expect(html.headers.get("content-disposition")).toContain(
       "future-of-events-2027-programme.html",
     );
-    expect(await html.text()).toContain("<!doctype html>");
+    const exported = await html.text();
+    expect(exported).toContain("<!doctype html>");
+    expect(exported).toContain('<style nonce="test-style-nonce-1234567890">');
+    expect(exported).not.toContain("test-script-nonce");
     const htmlNotModified = await publicProgrammeLoader(
       args("html", { "if-none-match": htmlEtag ?? "" }),
     );

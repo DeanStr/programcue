@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   roomInputSchema,
   sessionFormatInputSchema,
+  trackInputSchema,
 } from "~/modules/events/event-schema";
 
 const importResources = [
@@ -218,7 +219,10 @@ export const importSchemas: Record<
         .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u)
         .max(120),
       name: z.string().trim().min(1).max(200),
-      colour: blankToNull.optional().default(""),
+      colour: blankToNull
+        .pipe(trackInputSchema.shape.colourToken)
+        .optional()
+        .default(null),
       position: z.coerce
         .number()
         .int()

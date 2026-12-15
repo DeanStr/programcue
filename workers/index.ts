@@ -5,8 +5,10 @@ import { runCommunicationAutomation } from "../app/modules/communications/commun
 import { cleanupExpiredContentZipExports } from "../app/modules/content/content-archive-service.server";
 import { requireRetiredEventBrandAssetCleanup } from "../app/modules/events/event-brand-asset-cleanup.server";
 import {
+  type CspNonces,
   cloudflareContext,
   cspNonceContext,
+  requestCorrelationContext,
 } from "../app/platform/cloudflare-context";
 import {
   apiCorsHeaders,
@@ -115,7 +117,7 @@ function secure(
   response: Response,
   request: Request,
   env: CloudflareEnvironment,
-  cspNonce: string,
+  cspNonce: CspNonces,
   appEnvironment: unknown = env.APP_ENV,
 ) {
   const headers = new Headers(response.headers);
@@ -170,7 +172,7 @@ function invalidRuntimeConfiguration(
   request: Request,
   env: CloudflareEnvironment,
   correlationId: string,
-  cspNonce: string,
+  cspNonce: CspNonces,
   error: unknown,
 ) {
   console.error(
@@ -361,7 +363,11 @@ export async function rejectUnsupportedQueueMessage(
 export default {
   async fetch(request, env, ctx) {
     const correlationId = requestCorrelationId(request);
-    const cspNonce = crypto.randomUUID().replaceAll("-", "");
+    // Email preview srcdoc contains its style nonce. It must never grant script execution.
+    const cspNonce = {
+      script: crypto.randomUUID().replaceAll("-", ""),
+      style: crypto.randomUUID().replaceAll("-", ""),
+    };
     let sourceRevision: string;
     try {
       requireRuntimeMode(env);
@@ -396,6 +402,7 @@ export default {
       const routerContext = new RouterContextProvider();
       routerContext.set(cloudflareContext, { env, ctx });
       routerContext.set(cspNonceContext, cspNonce);
+      routerContext.set(requestCorrelationContext, correlationId);
       const response = await requestHandler(request, routerContext);
       if (response.status >= 500) {
         console.error(

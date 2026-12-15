@@ -251,11 +251,11 @@ test("resource embed providers are explicit supported identifiers", () => {
   );
 });
 
-test("deployment validation requires invocation logs and sampled traces", () => {
+test("deployment validation keeps automatic request URLs out of application telemetry", () => {
   const configs = readDeploymentConfigs();
-  configs.production.observability.logs.enabled = false;
+  configs.production.observability.logs.invocation_logs = true;
   delete configs.demo.observability.logs;
-  configs.development.observability.traces.enabled = false;
+  configs.development.observability.traces.enabled = true;
 
   const observabilityIssues = validateDeploymentConfigs(configs).filter(
     ({ message }) => message.includes("invocation logs and traces"),

@@ -6,6 +6,7 @@ import { Button } from "~/components/ui/button";
 import { useConfirm } from "~/components/ui/confirm-dialog";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { EventDateTime } from "~/components/ui/event-date-time";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { communicationScheduledLocalValue } from "~/modules/communications/communication-time";
 
 export function EvaluationRoundsPanel() {
@@ -80,8 +81,9 @@ export function EvaluationRoundsPanel() {
                 {criterion.weightPercent > 0 ? (
                   <>
                     <div className="progress">
-                      <span
-                        style={{
+                      <ScopedStyle
+                        as="span"
+                        values={{
                           width: `${(criterion.weightPercent / round.criteria.reduce((total, item) => total + item.weightPercent, 0)) * 100}%`,
                         }}
                       />

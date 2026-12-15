@@ -21,7 +21,6 @@ import {
 } from "~/modules/communications/communication-schema";
 import {
   CommunicationNotFoundError,
-  type CommunicationPreview,
   CommunicationQueueUnavailableError,
   CommunicationService,
   CommunicationStateError,
@@ -32,6 +31,10 @@ import {
   communicationScheduledLocalValue,
   communicationScheduleIssue,
 } from "~/modules/communications/communication-time";
+import {
+  type BrowserPreview,
+  browserPreview,
+} from "~/modules/communications/email-templates/browser-preview.server";
 import { UnknownMergeVariableError } from "~/modules/communications/merge-template";
 import { RecipientLimitError } from "~/modules/communications/recipient-query.server";
 import { EventService } from "~/modules/events/event-service.server";
@@ -48,7 +51,7 @@ type ComposerActionResult = {
   message: string;
   draftId?: string;
   draftRevision?: number;
-  preview?: CommunicationPreview;
+  preview?: BrowserPreview;
   operationId?: string;
 };
 
@@ -176,7 +179,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
         message: `${new Intl.NumberFormat("en").format(result.preview.recipients.deliverable.length)} deliverable recipients. Nothing has been queued.`,
         draftId: result.draft.id,
         draftRevision: result.draft.revision,
-        preview: result.preview,
+        preview: await browserPreview(result.preview),
       });
     }
     if (intent === "confirm-draft") {

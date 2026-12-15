@@ -155,9 +155,7 @@ export function PresentationSettingsPanel({
                 update({ estimatedMinutes: Number(event.target.value) })
               }
             />
-            <span className="subtle" style={{ alignSelf: "center" }}>
-              minutes
-            </span>
+            <span className="subtle pc-self-centre">minutes</span>
           </span>
         </label>
         {presentation.estimatedMinutes !== suggestedMinutes ? (

@@ -3,6 +3,7 @@ import {
   isScheduleReviewPreviewPath,
   scheduleReviewPreviewHeaders,
 } from "~/modules/schedule/schedule-review-preview-http";
+import type { CspNonces } from "~/platform/cloudflare-context";
 import { requiresProductionSecurity } from "~/platform/runtime-environment.server";
 
 export const SECURITY_HEADERS = {
@@ -65,11 +66,31 @@ export function applyScheduleReviewPreviewHeaders(
   }
 }
 
+// Pinned CSS emitted at runtime by Sonner (empty style, then toast sheet)
+// and Scalar (its toast sheet and API theme). No arbitrary inline CSS.
+const runtimeStyles = [
+  "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='",
+  "'sha256-StEaX+se6YS7pqjzrzMIA0KaX9zF/8zAhvQXZAe5epY='",
+  "'sha256-l/2OpPg0d+2VLTLgwjf5mQo2CYwHDEqdj5TjbfEyVJI='",
+  "'sha256-T13Uev3xCax2N28XaoAE8DOzQZKvPp7ZQVAi1iRREjo='",
+].join(" ");
+
+// Only Scalar's two fixed scrollbar probes.
+const scalarStyleAttributes = [
+  "'sha256-im4bR8m0i9OTwS6FwAG4MKlk4URQdZkDu1Tx9kDpKNw='",
+  "'sha256-v6FGbsebOHJ39qjwyswuNyhVylA7DHti/pqoiIvwbXQ='",
+].join(" ");
+
 function contentSecurityPolicy(
   resourceEmbedProviders: unknown,
-  cspNonce: string,
+  cspNonce: CspNonces,
 ) {
-  if (!/^[A-Za-z0-9_-]{16,128}$/u.test(cspNonce)) {
+  const validNonce = /^[A-Za-z0-9_-]{16,128}$/u;
+  if (
+    !validNonce.test(cspNonce.script) ||
+    !validNonce.test(cspNonce.style) ||
+    cspNonce.script === cspNonce.style
+  ) {
     throw new Error("A valid per-response CSP nonce is required.");
   }
   let origins: string[] = [];
@@ -84,14 +105,14 @@ function contentSecurityPolicy(
     "https://challenges.cloudflare.com",
     ...origins,
   ].join(" ");
-  return `default-src 'self'; script-src 'self' 'nonce-${cspNonce}' https://challenges.cloudflare.com https://static.cloudflareinsights.com; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://challenges.cloudflare.com https://*.r2.cloudflarestorage.com; font-src 'self'; frame-src ${frameSources}; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'`;
+  return `default-src 'self'; script-src 'self' 'nonce-${cspNonce.script}' https://challenges.cloudflare.com https://static.cloudflareinsights.com; script-src-attr 'none'; style-src 'self' 'nonce-${cspNonce.style}' ${runtimeStyles}; style-src-attr 'unsafe-hashes' ${scalarStyleAttributes}; img-src 'self' data: blob: https:; connect-src 'self' https://challenges.cloudflare.com https://*.r2.cloudflarestorage.com; font-src 'self'; frame-src ${frameSources}; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'`;
 }
 
 export function applySecurityHeaders(
   headers: Headers,
   environment: string | undefined,
   resourceEmbedProviders: unknown,
-  cspNonce: string,
+  cspNonce: CspNonces,
 ) {
   for (const [name, value] of Object.entries(SECURITY_HEADERS))
     headers.set(name, value);

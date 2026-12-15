@@ -1,3 +1,4 @@
+import { trackInputSchema } from "~/modules/events/event-schema";
 import type { Viewer } from "~/platform/auth/authorize.server";
 import type {
   PreparedWebhookEvent,
@@ -368,6 +369,13 @@ export class DataImportExecutionSupport {
               current.status !== values.expectedStatus;
       }
       if (resource === "tracks") {
+        if (
+          !trackInputSchema.shape.colourToken.safeParse(values.colour).success
+        ) {
+          throw new DataImportStateError(
+            "Use #RRGGBB for track colours or leave them blank. Create a new preview before confirming.",
+          );
+        }
         const current = context.tracks?.[String(values.slug)];
         return row.action === "create"
           ? current !== undefined

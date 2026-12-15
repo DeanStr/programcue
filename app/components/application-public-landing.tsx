@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { ButtonAnchor, ButtonLink } from "~/components/ui/button";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { eventBoundaryCalendarDate } from "~/lib/schedule-time";
 import {
   formFieldsInDisplayOrder,
@@ -107,15 +108,10 @@ export function PublicApplicationLanding({
 
   return (
     <main className="cfp-landing" id="main" tabIndex={-1}>
-      <section
+      <ScopedStyle
+        as="section"
         className={`cfp-masthead${presentation.heroImagePath ? " has-image" : ""}`}
-        style={
-          presentation.heroImagePath
-            ? {
-                backgroundImage: `linear-gradient(90deg, rgba(8, 15, 38, .94), rgba(8, 15, 38, .3)), url(${JSON.stringify(presentation.heroImagePath).slice(1, -1)})`,
-              }
-            : undefined
-        }
+        image={presentation.heroImagePath}
       >
         <div className="cfp-masthead-copy">
           <span className={`cfp-open-state ${accepting ? "open" : "closed"}`}>
@@ -165,7 +161,7 @@ export function PublicApplicationLanding({
             ) : null}
           </div>
         </div>
-      </section>
+      </ScopedStyle>
 
       <div className="cfp-main">
         {form.participantWelcomeText ? (

@@ -187,7 +187,7 @@ export default function AdminFileRetention({
         </section>
         <section className="card metric">
           <div className="label">Eligible from</div>
-          <div className="value" style={{ fontSize: "1.05rem" }}>
+          <div className="value pc-retention-value">
             {dateTime(state.eligibleAt)}
           </div>
         </section>
@@ -289,7 +289,7 @@ export default function AdminFileRetention({
           </div>
           <div className="metric">
             <div className="label">Completed</div>
-            <div className="value" style={{ fontSize: "1.05rem" }}>
+            <div className="value pc-retention-value">
               {dateTime(participantRetention.completedAt)}
             </div>
           </div>

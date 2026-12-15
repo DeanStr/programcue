@@ -1,13 +1,16 @@
 import { X } from "lucide-react";
 import { type Dispatch, type SetStateAction, useState } from "react";
-
 import {
   RecordChevron,
   RecordField,
   RecordHead,
 } from "~/components/event-record-row";
 import { Button, IconButton } from "~/components/ui/button";
-import { DEFAULT_TRACK_COLOUR } from "~/lib/product-colours";
+import { ScopedStyle } from "~/components/ui/scoped-style";
+import {
+  DEFAULT_TRACK_COLOUR,
+  TRACK_COLOUR_PATTERN,
+} from "~/lib/product-colours";
 import type { EventSetup } from "~/modules/events/event-repository.server";
 import type { ActionResponse } from "~/routes/event-setup";
 
@@ -53,6 +56,11 @@ export function EventScheduleConfigurationPanels({
   focusedTrackId: string | null;
   onDraftStateChange: (draftKey: string, value: string) => void;
 }) {
+  const invalidColours = tracks.filter(
+    (track) =>
+      track.colourToken !== null &&
+      !TRACK_COLOUR_PATTERN.test(track.colourToken),
+  );
   const [newTrackName, setNewTrackName] = useState("");
   const [newFormatLabel, setNewFormatLabel] = useState("");
 
@@ -64,6 +72,14 @@ export function EventScheduleConfigurationPanels({
   function updateFormatDraft(value: string) {
     setNewFormatLabel(value);
     onDraftStateChange("format", value);
+  }
+
+  function updateColour(trackId: string, colourToken: string | null) {
+    setTracks((current) =>
+      current.map((track) =>
+        track.id === trackId ? { ...track, colourToken } : track,
+      ),
+    );
   }
 
   function addTrack() {
@@ -123,19 +139,26 @@ export function EventScheduleConfigurationPanels({
           <RecordChevron />
           <div className="event-record-summary">
             <h3>Programme tracks</h3>
+            {invalidColours.length ? (
+              <span className="pc-field-error" role="alert">
+                Clear the invalid colour for{" "}
+                {invalidColours.map((track) => track.name).join(", ")} before
+                saving. You can then choose a new colour.
+              </span>
+            ) : null}
             {tracks.length ? (
               <div className="event-record-preview">
                 {tracks.slice(0, 4).map((track) => (
                   <span className="event-record-chip" key={track.id}>
-                    {/* The dot is the track's own colour, which is the thing a
-                        scheduler checks for a clash. The name carries the
-                        meaning, so a repainted or unseen dot loses nothing. */}
-                    <span
-                      className="event-record-chip-dot"
-                      style={{
-                        background: track.colourToken ?? DEFAULT_TRACK_COLOUR,
-                      }}
-                    />
+                    {invalidColours.includes(track) ? null : (
+                      <ScopedStyle
+                        as="span"
+                        className="event-record-chip-dot"
+                        values={{
+                          background: track.colourToken ?? DEFAULT_TRACK_COLOUR,
+                        }}
+                      />
+                    )}
                     {track.name}
                   </span>
                 ))}
@@ -208,23 +231,25 @@ export function EventScheduleConfigurationPanels({
                       caption="Colour"
                       accessibleCaption={`${track.name} colour`}
                     >
-                      <input
-                        className="field"
-                        type="color"
-                        value={track.colourToken ?? DEFAULT_TRACK_COLOUR}
-                        onChange={(changeEvent) =>
-                          setTracks((current) =>
-                            current.map((candidate) =>
-                              candidate.id === track.id
-                                ? {
-                                    ...candidate,
-                                    colourToken: changeEvent.target.value,
-                                  }
-                                : candidate,
-                            ),
-                          )
-                        }
-                      />
+                      {invalidColours.includes(track) ? (
+                        <Button
+                          type="button"
+                          size="small"
+                          aria-label={`Clear invalid colour for ${track.name}`}
+                          onClick={() => updateColour(track.id, null)}
+                        >
+                          Clear
+                        </Button>
+                      ) : (
+                        <input
+                          className="field"
+                          type="color"
+                          value={track.colourToken ?? DEFAULT_TRACK_COLOUR}
+                          onChange={(event) =>
+                            updateColour(track.id, event.currentTarget.value)
+                          }
+                        />
+                      )}
                     </RecordField>
                     <div className="event-record-toggles">
                       <label className="toggle">

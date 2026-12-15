@@ -6,7 +6,9 @@ export type CloudflareRequestContext = {
 };
 
 export const cloudflareContext = createContext<CloudflareRequestContext>();
-export const cspNonceContext = createContext<string>();
+export const requestCorrelationContext = createContext<string>();
+export type CspNonces = { script: string; style: string };
+export const cspNonceContext = createContext<CspNonces>();
 
 export function getCloudflareContext(context: Readonly<RouterContextProvider>) {
   return context.get(cloudflareContext);

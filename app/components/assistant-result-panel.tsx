@@ -491,7 +491,7 @@ export function ProposalApproval({
               <Button type="submit">Update exact preview</Button>
             </Form>
           ) : (
-            <div style={{ whiteSpace: "pre-wrap" }}>
+            <div className="pc-pre-wrap">
               <strong>{reminder.template.subject}</strong>
               {"\n\n"}
               {reminder.template.content.body}
@@ -621,7 +621,7 @@ export function AssistantResultPanel({
           <h2>Assistant answer</h2>
           <span className="status info">Advisory</span>
         </div>
-        <div style={{ whiteSpace: "pre-wrap" }}>{result.answer}</div>
+        <div className="pc-pre-wrap">{result.answer}</div>
         <details className="pc-disclosure">
           <summary>AI response details</summary>
           <Attribution attribution={result.attribution} />
@@ -671,7 +671,7 @@ export function ContextualAiResultPanel({
           />
         </label>
       ) : (
-        <div style={{ whiteSpace: "pre-wrap" }}>{result.content}</div>
+        <div className="pc-pre-wrap">{result.content}</div>
       )}
       <Attribution attribution={result.attribution} />
       <EvidenceList evidence={result.evidence} />

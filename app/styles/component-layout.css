@@ -1,0 +1,136 @@
+/* Shared standalone pages */
+.design-board.pc-centred-page {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+}
+.design-board.pc-workspace-entry {
+  min-height: 100dvh;
+}
+.card.pc-sign-in-card {
+  width: min(460px, calc(100vw - 32px));
+}
+.card.pc-entry-card {
+  width: min(520px, calc(100vw - 32px));
+}
+.brand.pc-brand-plain {
+  color: var(--ink);
+  padding: 0;
+}
+.btn.pc-full-width {
+  width: 100%;
+}
+.card.pc-error-card {
+  max-width: 680px;
+  margin: 8vh auto;
+}
+.card.pc-access-card {
+  max-width: 620px;
+}
+.card.pc-access-message {
+  max-width: 620px;
+  margin: 8vh auto;
+}
+.card.pc-claim-panel {
+  max-width: 620px;
+  margin: var(--space-9) auto;
+}
+.pc-access-heading {
+  font-size: var(--text-xl);
+  margin: 0;
+}
+.pc-self-end {
+  align-self: end;
+}
+.pc-self-centre {
+  align-self: center;
+}
+.pc-block {
+  display: block;
+}
+.page-actions.pc-end-actions {
+  align-items: end;
+}
+.pc-pre-wrap {
+  white-space: pre-wrap;
+}
+.pc-answer-copy {
+  margin: var(--space-1) 0 0;
+  white-space: pre-wrap;
+}
+.pc-answer-actions {
+  display: flex;
+  gap: calc(var(--space-3) / 2);
+}
+.value.pc-retention-value {
+  font-size: 1.05rem;
+}
+.pc-application-message {
+  text-align: center;
+  padding: calc(var(--space-9) + var(--space-1)) var(--space-5);
+}
+.card.pc-branded-card {
+  border-top: 4px solid var(--event-accent);
+}
+main.application-main {
+  max-width: 760px;
+  margin: calc(var(--space-7) - 2px) auto;
+  padding: 0 var(--space-4);
+}
+main.application-main.has-applicant {
+  max-width: 1120px;
+}
+.card[data-preview-viewport] {
+  margin-inline: auto;
+  max-width: 900px;
+}
+.card[data-preview-viewport="mobile"] {
+  max-width: 390px;
+}
+.pc-rail-bad {
+  --rail: var(--state-bad-solid);
+}
+.pc-rail-good {
+  --rail: var(--state-good-solid);
+}
+.value.pc-bad-number {
+  color: var(--state-bad-text);
+}
+.value.pc-good-number {
+  color: var(--state-good-text);
+}
+.queue-card[data-status] {
+  --rail: var(--border-strong);
+}
+.queue-card[data-status="submitted"] {
+  --rail: var(--state-good-solid);
+}
+.queue-card[data-status="in_progress"] {
+  --rail: var(--brand-600);
+}
+.queue-card[data-status="reopened"] {
+  --rail: var(--state-warn-solid);
+}
+.public-speaker-avatar[data-size="32"] {
+  width: 32px;
+  height: 32px;
+}
+.public-speaker-avatar[data-size="40"] {
+  width: 40px;
+  height: 40px;
+}
+.public-speaker-avatar[data-size="72"] {
+  width: 72px;
+  height: 72px;
+}
+.cfp-masthead.has-image {
+  background-image:
+    linear-gradient(90deg, rgba(8, 15, 38, 0.94), rgba(8, 15, 38, 0.3)),
+    var(--hero-image);
+}
+/* Keep the scrim darkest beneath the preview's wrapped metadata. */
+.fb-preview-head.has-image {
+  background-image:
+    linear-gradient(180deg, rgba(10, 18, 48, 0.35), rgba(10, 18, 48, 0.92)),
+    var(--hero-image);
+}

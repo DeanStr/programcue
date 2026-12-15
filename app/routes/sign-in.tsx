@@ -466,17 +466,9 @@ export default function SignIn({ loaderData }: Route.ComponentProps) {
     loaderData.socialProviders.google || loaderData.socialProviders.microsoft;
   if (loaderData.linkRequest) {
     return (
-      <main
-        className="design-board"
-        id="main"
-        tabIndex={-1}
-        style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}
-      >
-        <section
-          className="card pad"
-          style={{ width: "min(460px, calc(100vw - 32px))" }}
-        >
-          <div className="brand" style={{ color: "var(--ink)", padding: 0 }}>
+      <main className="design-board pc-centred-page" id="main" tabIndex={-1}>
+        <section className="card pad pc-sign-in-card">
+          <div className="brand pc-brand-plain">
             <BrandMark />
             <span>Program Cue</span>
           </div>
@@ -509,18 +501,14 @@ export default function SignIn({ loaderData }: Route.ComponentProps) {
               variant="primary"
               type="submit"
               disabled={submitting}
-              style={{ width: "100%" }}
+              className="pc-full-width"
             >
               {submitting
                 ? "Opening Microsoft…"
                 : "Link Microsoft and continue"}
             </Button>
           </Form>
-          <ButtonAnchor
-            className="mt"
-            href={loaderData.returnTo}
-            style={{ width: "100%" }}
-          >
+          <ButtonAnchor className="mt pc-full-width" href={loaderData.returnTo}>
             Continue without Microsoft
           </ButtonAnchor>
         </section>

@@ -6,13 +6,7 @@ import {
   Smartphone,
   UserRound,
 } from "lucide-react";
-import {
-  type CSSProperties,
-  type ReactNode,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import {
   data,
   Form,
@@ -27,6 +21,7 @@ import { BrandMark } from "~/components/brand-mark";
 import { AdminWorkspaceTabs } from "~/components/ui/admin-workspace-tabs";
 import { Button } from "~/components/ui/button";
 import { useConfirm } from "~/components/ui/confirm-dialog";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { DEFAULT_EVENT_BRAND_ACCENT } from "~/lib/brand";
 import {
   EVENT_BRAND_ASSET_DIMENSION_POLICY,
@@ -339,15 +334,14 @@ function BrandingPreview({
         </fieldset>
       </div>
       <div className="branding-preview-stage">
-        <div
+        <ScopedStyle
+          as="div"
           className={`branding-preview-frame${compact ? " is-mobile" : ""}`}
-          style={
-            {
-              "--event-accent": palette.accent,
-              "--accent-ink": palette.ink,
-              "--accent-on-solid": palette.onAccent,
-            } as CSSProperties
-          }
+          values={{
+            "--event-accent": palette.accent,
+            "--accent-ink": palette.ink,
+            "--accent-on-solid": palette.onAccent,
+          }}
         >
           {surface === "email" ? (
             <div className="branding-email-preview">
@@ -408,7 +402,7 @@ function BrandingPreview({
               <footer>Powered by Program Cue</footer>
             </div>
           )}
-        </div>
+        </ScopedStyle>
       </div>
       {footer}
     </section>
@@ -655,9 +649,10 @@ export default function AdminBranding({ loaderData }: Route.ComponentProps) {
                 Brand accent
               </label>
               <div className="branding-accent-control">
-                <span
+                <ScopedStyle
+                  as="span"
                   className="branding-accent-swatch"
-                  style={{
+                  values={{
                     background: /^#[0-9a-f]{6}$/i.test(accent)
                       ? accent
                       : DEFAULT_EVENT_BRAND_ACCENT,
@@ -673,7 +668,7 @@ export default function AdminBranding({ loaderData }: Route.ComponentProps) {
                     }
                     onChange={(event) => setAccent(event.target.value)}
                   />
-                </span>
+                </ScopedStyle>
                 <input
                   id="branding-accent"
                   className="branding-accent-hex"

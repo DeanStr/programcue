@@ -2,8 +2,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, test } from "@playwright/test";
-
 import { acceptConfirm } from "./support/confirm-dialog";
+import { e2eOrigin } from "./support/e2e-origin";
 import { resetDemoEvent } from "./support/reset-demo-event";
 
 const fixture = path.join(
@@ -80,6 +80,127 @@ test("inactive speaker records explain restoration before onboarding", async ({
       .getByRole("combobox", { name: "Speaker", exact: true })
       .locator("option:checked"),
   ).toContainText("priya.speaker@example.com");
+});
+
+test("person lookup explains how to recover from an expired session", async ({
+  page,
+}) => {
+  await page
+    .context()
+    .addCookies([
+      { url: e2eOrigin, name: "program_cue_event", value: "evt-foe-2025" },
+    ]);
+  await page.goto("/admin/speakers");
+  await page.locator("body[data-hydrated=true]").waitFor();
+  await page.getByRole("button", { name: "Add speaker", exact: true }).click();
+  await page.context().clearCookies({ name: "program_cue_demo_identity" });
+  const form = page.locator("#add-speaker-record form");
+  const response = page.waitForResponse("**/admin/people/search");
+  await form.getByLabel(/Find an existing person/).fill("Priya");
+  expect((await response).status()).toBe(401);
+  await expect(form.getByRole("alert")).toContainText("sign in again");
+});
+
+test("person lookup links to event selection when the current event is missing", async ({
+  page,
+}) => {
+  await page.goto("/admin/speakers");
+  await page.locator("body[data-hydrated=true]").waitFor();
+  await page.context().clearCookies({ name: "program_cue_event" });
+  await page.getByRole("button", { name: "Add speaker", exact: true }).click();
+  const form = page.locator("#add-speaker-record form");
+  const response = page.waitForResponse("**/admin/people/search");
+  await form.getByLabel(/Find an existing person/).fill("Priya");
+  expect((await response).status()).toBe(428);
+  await form
+    .getByRole("alert")
+    .getByRole("link", { name: "Choose an event" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Choose an event" }),
+  ).toBeVisible();
+});
+
+test("person lookup rejects GET and refreshes the match after a roster change", async ({
+  page,
+}) => {
+  await page.context().addCookies([
+    {
+      url: e2eOrigin,
+      name: "program_cue_event",
+      value: "evt-foe-2025",
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+  const response = await page.request.get("/admin/people/search");
+  expect(response.status()).toBe(405);
+  expect(response.headers().allow).toBe("POST");
+  await page.goto("/admin/speakers");
+  await page.locator("body[data-hydrated=true]").waitFor();
+  await page.getByRole("button", { name: "Add speaker", exact: true }).click();
+  const form = page.locator("#add-speaker-record form");
+  const match = form.getByRole("button", { name: /Priya Shah/ });
+  await form.getByLabel(/Find an existing person/).fill("Priya");
+  await expect(match).toBeDisabled();
+  const workflow = page.getByLabel("Workflow status for Priya Shah");
+  await workflow.selectOption("declined");
+  await workflow
+    .locator("..")
+    .getByRole("button", { name: "Save", exact: true })
+    .click();
+  await expect(match).toBeEnabled();
+  await expect(match).toContainText("Previously on this event roster");
+});
+
+test("an in-flight person search cannot cancel the speaker roster refresh", async ({
+  page,
+}) => {
+  await page.context().addCookies([
+    {
+      url: e2eOrigin,
+      name: "program_cue_event",
+      value: "evt-foe-2025",
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+  await page.goto("/admin/speakers");
+  await page.locator("body[data-hydrated=true]").waitFor();
+  await page.getByRole("button", { name: "Add speaker", exact: true }).click();
+  const form = page.locator("#add-speaker-record form");
+  const key = form.locator('input[name="idempotencyKey"]');
+  const previousKey = await key.inputValue();
+  const email = `overlap-${crypto.randomUUID()}@example.com`;
+  await form.locator('input[name="name"]').fill("Avery Lookup");
+  const address = form.locator('input[name="email"]');
+  await address.fill(email);
+
+  // Release the on-blur lookup only once the write is committed and its GET
+  // is outstanding. Hold the GET until the browser has handled the lookup.
+  const refresh = page.waitForRequest(
+    (request) =>
+      request.method() === "GET" &&
+      new URL(request.url()).pathname === "/admin/speakers.data",
+  );
+  await page.route("**/admin/people/search*", async (route) => {
+    await refresh;
+    await route.continue();
+  });
+  const lookup = page.waitForRequest("**/admin/people/search*");
+  await address.blur();
+  const search = await lookup;
+  await page.route("**/admin/speakers.data*", async (route) => {
+    if (route.request().method() === "GET") {
+      // The successful action clears the search and can abort it before a response.
+      const response = await search.response();
+      if (response) await response.finished();
+    }
+    await route.continue();
+  });
+  await form.getByRole("button", { name: "Add speaker record" }).click();
+  await expect(page.getByRole("row").filter({ hasText: email })).toBeVisible();
+  await expect(key).not.toHaveValue(previousKey);
 });
 
 test("adding a speaker hands off to portal access, a session and onboarding", async ({

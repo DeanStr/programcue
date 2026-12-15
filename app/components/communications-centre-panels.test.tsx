@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
+import { renderWithStyleNonce } from "~/components/ui/scoped-style.test-support";
 import type { CommunicationsCentreLoaderData } from "~/routes/communications-centre";
 import {
   CommunicationDraftPreview,
@@ -57,7 +58,8 @@ describe("communications presentation", () => {
         suppressed: [],
         invalid: [],
       },
-      rendered: { html: "<script>window.parent.pwned = true</script>" },
+      html: "<html><head></head><body><script>window.parent.pwned = true</script></body></html>",
+      styles: "body{color:#123456}",
       provider: { configured: true, queueConfigured: true },
       confirmation: {
         recipientFingerprint: "recipients",
@@ -85,9 +87,14 @@ describe("communications presentation", () => {
       { initialEntries: ["/"] },
     );
 
-    const markup = renderToStaticMarkup(<RouterProvider router={router} />);
+    const markup = renderWithStyleNonce(<RouterProvider router={router} />);
 
     expect(markup).toContain('sandbox=""');
+    expect(markup).toContain(
+      "&lt;style nonce=&quot;test-style-nonce-1234567890&quot;&gt;body{color:#123456}",
+    );
+    expect(markup).toContain("&lt;script&gt;window.parent.pwned");
+    expect(markup).not.toContain("<script>");
     expect(markup).toContain('referrerPolicy="no-referrer"');
   });
 

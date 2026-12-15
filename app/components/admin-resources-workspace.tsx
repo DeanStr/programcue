@@ -21,6 +21,7 @@ import { useConfirm } from "~/components/ui/confirm-dialog";
 import { DerivedSlugField } from "~/components/ui/derived-slug-field";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { PageHeader } from "~/components/ui/page-header";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import { requireValue } from "~/lib/required-value";
 import { maximumMegabytes } from "~/modules/files/file-policy";
 import { emptyResourceExternalEmbedDraft } from "~/modules/resources/resource-recovery";
@@ -337,13 +338,12 @@ function ResourcePreviewPanel() {
           <span>{resourcePreview.error}</span>
         </div>
       ) : (
-        <article
+        <ScopedStyle
+          as="article"
           className={`resource-preview-device event-branded is-${previewViewport}`}
-          style={
-            {
-              "--event-accent": loaderData.previewEvent.brandAccent,
-            } as React.CSSProperties
-          }
+          values={{
+            "--event-accent": loaderData.previewEvent.brandAccent,
+          }}
         >
           <header>
             <BrandMark size="small" />
@@ -360,7 +360,7 @@ function ResourcePreviewPanel() {
               configuration={loaderData.embedConfiguration}
             />
           </div>
-        </article>
+        </ScopedStyle>
       )}
       <p className="help">
         This preview is local to your browser. Saving creates the draft version

@@ -490,10 +490,7 @@ export function OperationDetailPanel({
                           ) : (
                             <strong>{label}</strong>
                           )}
-                          <small
-                            className="subtle"
-                            style={{ display: "block" }}
-                          >
+                          <small className="subtle pc-block">
                             {item.entityType
                               ? fieldLabel(item.entityType)
                               : "Operation item"}

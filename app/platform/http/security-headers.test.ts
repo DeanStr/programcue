@@ -7,7 +7,10 @@ import {
 } from "./security-headers";
 
 describe("Worker security headers", () => {
-  const cspNonce = "test-response-nonce-1234567890";
+  const cspNonce = {
+    script: "test-script-nonce-1234567890",
+    style: "test-style-nonce-1234567890",
+  };
 
   it("enforces transport security in production and for invalid environment values", () => {
     const production = new Headers();
@@ -24,13 +27,19 @@ describe("Worker security headers", () => {
       "frame-ancestors 'self'",
     );
     expect(production.get("content-security-policy")).toContain(
-      `script-src 'self' 'nonce-${cspNonce}' https://challenges.cloudflare.com https://static.cloudflareinsights.com`,
+      `script-src 'self' 'nonce-${cspNonce.script}' https://challenges.cloudflare.com https://static.cloudflareinsights.com`,
     );
     expect(production.get("content-security-policy")).toContain(
       "script-src-attr 'none'",
     );
     expect(production.get("content-security-policy")).toContain(
-      "style-src 'self' 'unsafe-inline'",
+      `style-src 'self' 'nonce-${cspNonce.style}'`,
+    );
+    expect(production.get("content-security-policy")).not.toContain(
+      "'unsafe-inline'",
+    );
+    expect(production.get("content-security-policy")).toContain(
+      "style-src-attr 'unsafe-hashes' 'sha256-",
     );
     expect(production.get("content-security-policy")).not.toContain(
       "require-trusted-types-for 'script'",
@@ -79,17 +88,24 @@ describe("Worker security headers", () => {
     expect(headers.get("content-security-policy")).not.toContain("example.com");
   });
 
-  it("rejects a missing or unsafe CSP nonce", () => {
+  it("rejects invalid or reused CSP nonces", () => {
     expect(() =>
-      applySecurityHeaders(new Headers(), "production", "none", "short"),
+      applySecurityHeaders(new Headers(), "production", "none", {
+        ...cspNonce,
+        script: cspNonce.style,
+      }),
     ).toThrow("valid per-response CSP nonce");
     expect(() =>
-      applySecurityHeaders(
-        new Headers(),
-        "production",
-        "none",
-        "unsafe-nonce; script-src *",
-      ),
+      applySecurityHeaders(new Headers(), "production", "none", {
+        ...cspNonce,
+        script: "short",
+      }),
+    ).toThrow("valid per-response CSP nonce");
+    expect(() =>
+      applySecurityHeaders(new Headers(), "production", "none", {
+        ...cspNonce,
+        style: "unsafe-nonce; script-src *",
+      }),
     ).toThrow("valid per-response CSP nonce");
   });
 

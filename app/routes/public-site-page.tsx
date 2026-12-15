@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react";
 import { data } from "react-router";
 import {
   PublicEventFooter,
@@ -6,6 +5,7 @@ import {
 } from "~/components/public-event-chrome";
 import { PublicSitePageContent } from "~/components/public-site-content";
 import { restrictedMarkdownPlainText } from "~/components/restricted-markdown";
+import { ScopedStyle } from "~/components/ui/scoped-style";
 import {
   programmeAccentCssVars,
   programmeAccentPalette,
@@ -124,10 +124,11 @@ export default function PublicSitePage(props: Route.ComponentProps) {
     props.loaderData;
   const palette = programmeAccentPalette(site.event.brandAccent);
   return (
-    <div
+    <ScopedStyle
+      as="div"
       className="public-shell event-branded public-site-page-shell"
       data-public-theme={site.configuration.theme}
-      style={programmeAccentCssVars(palette) as CSSProperties}
+      values={programmeAccentCssVars(palette)}
     >
       <PublicEventHeader
         event={site.event}
@@ -149,6 +150,6 @@ export default function PublicSitePage(props: Route.ComponentProps) {
         programme={null}
         programmeVersion={programmeVersion}
       />
-    </div>
+    </ScopedStyle>
   );
 }
