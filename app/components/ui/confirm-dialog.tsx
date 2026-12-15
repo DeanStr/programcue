@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, type RefObject, useState } from "react";
 
 import { Dialog } from "~/components/dialog";
 import { Button } from "~/components/ui/button";
@@ -21,6 +21,8 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   tone = "danger",
   busy = false,
+  confirmDisabled = false,
+  returnFocus,
   onConfirm,
   onCancel,
 }: {
@@ -34,6 +36,8 @@ export function ConfirmDialog({
   cancelLabel?: string;
   tone?: "danger" | "primary";
   busy?: boolean;
+  confirmDisabled?: boolean;
+  returnFocus?: RefObject<HTMLElement | null>;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -43,10 +47,12 @@ export function ConfirmDialog({
   return (
     <Dialog
       title={title}
+      returnFocus={returnFocus}
       icon={<AlertTriangle aria-hidden size={16} />}
       tone={tone === "danger" ? "danger" : "info"}
       size="sm"
       onClose={onCancel}
+      dismissible={!busy}
       footer={
         <>
           <Button
@@ -61,6 +67,7 @@ export function ConfirmDialog({
             variant={tone === "danger" ? "danger" : "primary"}
             data-dialog-autofocus={tone === "primary" ? true : undefined}
             data-pc-confirm="accept"
+            disabled={confirmDisabled}
             pending={busy}
             pendingLabel="Working…"
             onClick={onConfirm}

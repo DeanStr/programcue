@@ -1,6 +1,7 @@
 import { setNonce } from "get-nonce";
 import { useEffect, useInsertionEffect } from "react";
 import {
+  Form,
   isRouteErrorResponse,
   Links,
   Meta,
@@ -12,6 +13,7 @@ import {
 } from "react-router";
 import { Toaster } from "sonner";
 import { BrandMark } from "~/components/brand-mark";
+import { DraftCleanupWarning } from "~/components/draft-cleanup-warning";
 import {
   EvaluationBanner,
   evaluationBannerHiddenFromCookieHeader,
@@ -30,8 +32,8 @@ import {
   sanitizeRouteErrorMessage,
   shouldOfferErrorRetry,
 } from "~/lib/route-error-recovery";
+import { safeReturnTo } from "~/platform/auth/return-to";
 import { getCloudflareContext } from "~/platform/cloudflare-context";
-import { installDraftRecoverySignOutCleanup } from "~/platform/drafts/draft-recovery";
 import {
   evaluationApplicantGuideLabel,
   evaluationReviewerGuideLabel,
@@ -113,6 +115,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const styleNonce = useStyleNonce();
+  const rootData = useRouteLoaderData<typeof loader>("root");
   // Radix scroll locking injects a stylesheet on dialog mount. Configure its
   // nonce in the browser only, before any descendant runs a layout effect.
   useInsertionEffect(() => setNonce(styleNonce), [styleNonce]);
@@ -139,6 +142,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <a className="skip-link" href="#main">
           Skip to main content
         </a>
+        <EvaluationBanner evaluation={rootData?.evaluation} />
+        <DraftCleanupWarning />
         {children}
         <ScrollRestoration />
         <Scripts />
@@ -147,20 +152,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-export default function App({ loaderData }: Route.ComponentProps) {
+export default function App() {
   const embedded = useLocation().pathname.startsWith("/embed/");
   useEffect(() => {
     document.body.dataset.hydrated = "true";
-    const removeDraftCleanup = installDraftRecoverySignOutCleanup();
     return () => {
       delete document.body.dataset.hydrated;
-      removeDraftCleanup();
     };
   }, []);
   return (
     <>
       <RouteProgress />
-      <EvaluationBanner evaluation={loaderData.evaluation} />
       <Outlet />
       {!embedded ? (
         <Toaster
@@ -205,27 +207,38 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     evaluationWorkspace: rootData?.evaluation?.workspace ?? null,
   });
   const showRetry = shouldOfferErrorRetry(status);
+  const signOutFailed = location.pathname === "/sign-out";
 
   return (
-    <>
-      <EvaluationBanner evaluation={rootData?.evaluation} />
-      <main className="design-board" id="main" tabIndex={-1}>
-        <section className="card pad pc-error-card">
-          <BrandMark />
-          <h1>{title}</h1>
-          <p className="subtle">{message}</p>
-          <div className="page-actions mt">
-            {showRetry ? (
-              <Button onClick={() => window.location.reload()} type="button">
-                Try again
-              </Button>
-            ) : null}
-            <ButtonLink variant="primary" to={recovery.href}>
-              {recovery.label}
-            </ButtonLink>
-          </div>
-        </section>
-      </main>
-    </>
+    <main className="design-board" id="main" tabIndex={-1}>
+      <section className="card pad pc-error-card">
+        <BrandMark />
+        <h1>{title}</h1>
+        <p className="subtle">
+          {signOutFailed
+            ? "Sign-out could not be confirmed. Your session may still be active."
+            : message}
+        </p>
+        <div className="page-actions mt">
+          {signOutFailed ? (
+            <Form method="post" action="/sign-out">
+              <input
+                type="hidden"
+                name="returnTo"
+                value={safeReturnTo(location.state?.returnTo)}
+              />
+              <Button type="submit">Try signing out again</Button>
+            </Form>
+          ) : showRetry ? (
+            <Button onClick={() => window.location.reload()} type="button">
+              Try again
+            </Button>
+          ) : null}
+          <ButtonLink variant="primary" to={recovery.href}>
+            {recovery.label}
+          </ButtonLink>
+        </div>
+      </section>
+    </main>
   );
 }

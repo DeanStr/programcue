@@ -156,6 +156,7 @@ export function TemplateEditor({
   templateDirty,
   draft,
   recoveryState,
+  onSave,
   onChange,
 }: {
   selected: SelectedTemplate;
@@ -164,6 +165,7 @@ export function TemplateEditor({
   templateDirty: boolean;
   draft: TemplateDraftFields;
   recoveryState: DraftRecoveryState;
+  onSave(): void;
   onChange: (draft: TemplateDraftFields) => void;
 }) {
   const bodyRef = useRef<HTMLTextAreaElement>(null);
@@ -220,6 +222,18 @@ export function TemplateEditor({
         key={selected?.id ?? "new-template"}
         method="post"
         className="stack comms-canvas"
+        onSubmit={(event) => {
+          if (working) {
+            event.preventDefault();
+            return;
+          }
+          const submitter = (event.nativeEvent as SubmitEvent).submitter;
+          if (
+            submitter instanceof HTMLButtonElement &&
+            submitter.value === "save-template"
+          )
+            onSave();
+        }}
       >
         {selected ? (
           <input type="hidden" name="templateId" value={selected.templateId} />

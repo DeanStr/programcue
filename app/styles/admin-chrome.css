@@ -125,7 +125,8 @@
    "+", a bell and an avatar, and truncated the one label that says which
    conference you are about to change. Two rows: identity, then tools. */
 @media (max-width: 760px) {
-  .app-admin {
+  .app-admin,
+  .draft-cleanup-warning:has(~ .app-admin) {
     --topbar: 100px;
   }
   .app-admin .topbar {

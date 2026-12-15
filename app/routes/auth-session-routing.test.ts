@@ -349,16 +349,17 @@ describe("production authentication routes", () => {
   it("rejects cross-origin and non-POST sign-out attempts without deleting the session", async () => {
     const testEnv = productionEnv();
     const { token, cookie } = await sessionCookie("person-demo-admin");
-    const crossOrigin = await signOutAction({
-      request: formRequest(
-        "http://localhost/sign-out",
-        { returnTo: "/admin/event" },
-        { cookie, origin: "https://attacker.example" },
-      ),
-      params: {},
-      context: context(testEnv),
-    } as never);
-    expect(crossOrigin.status).toBe(403);
+    await expect(
+      signOutAction({
+        request: formRequest(
+          "http://localhost/sign-out",
+          { returnTo: "/admin/event" },
+          { cookie, origin: "https://attacker.example" },
+        ),
+        params: {},
+        context: context(testEnv),
+      } as never),
+    ).rejects.toMatchObject({ status: 403 });
     expect(
       await env.DB.prepare("SELECT id FROM auth_sessions WHERE token = ?")
         .bind(token)
@@ -369,7 +370,8 @@ describe("production authentication routes", () => {
       request: new Request("http://localhost/sign-out", { method: "DELETE" }),
       params: {},
       context: context(testEnv),
-    } as never);
+    } as never).catch((error: unknown) => error);
+    if (!(wrongMethod instanceof Response)) throw wrongMethod;
     expect(wrongMethod.status).toBe(405);
     expect(wrongMethod.headers.get("allow")).toBe("POST");
   });

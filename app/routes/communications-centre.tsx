@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useActionData, useNavigation } from "react-router";
+import {
+  Link,
+  useActionData,
+  useNavigation,
+  useNavigationType,
+} from "react-router";
 import {
   SenderDnsRecords,
   type TemplateDraftFields,
@@ -9,10 +14,7 @@ import {
   CommunicationsWorkView,
 } from "~/components/communications-centre-workspace";
 import { ButtonLink } from "~/components/ui/button";
-import {
-  clearDraftRecoveryScope,
-  useDraftRecovery,
-} from "~/platform/drafts/draft-recovery";
+import { useDraftRecovery } from "~/platform/drafts/draft-recovery";
 import type { Route } from "./+types/communications-centre";
 import {
   type ActionResult,
@@ -28,8 +30,23 @@ export const meta = () => [{ title: "Communications · Program Cue" }];
 export default function CommunicationsCentre({
   loaderData,
 }: Route.ComponentProps) {
+  // Remount before any editor or recovery effect can observe another
+  // account's dirty fields, even when both viewers selected the same version.
+  const { eventId, personId } = loaderData.recoveryScope;
+  return (
+    <CommunicationsWorkspace
+      key={JSON.stringify([eventId, personId])}
+      loaderData={loaderData}
+    />
+  );
+}
+
+function CommunicationsWorkspace({
+  loaderData,
+}: Pick<Route.ComponentProps, "loaderData">) {
   const actionData = useActionData<typeof action>() as ActionResult | undefined;
   const navigation = useNavigation();
+  const navigationType = useNavigationType();
   const selected = loaderData.selected;
   const working = navigation.state !== "idle";
   const pendingIntent = navigation.formData?.get("intent");
@@ -66,6 +83,20 @@ export default function CommunicationsCentre({
       templateSubject,
     ],
   );
+  const source = useMemo(
+    () => ({
+      recordId: selected?.templateId ?? "new",
+      revision: `${selected?.id ?? "new"}:${selected?.versionNumber ?? 0}`,
+      payload: templateFromServer,
+    }),
+    [
+      selected?.templateId,
+      selected?.id,
+      selected?.versionNumber,
+      templateFromServer,
+    ],
+  );
+  const [loaded, setLoaded] = useState(source);
   const [templateDraft, setTemplateDraft] = useState(templateFromServer);
   const restoreTemplate = useCallback((draft: TemplateDraftFields) => {
     setTemplateDraft(draft);
@@ -75,31 +106,58 @@ export default function CommunicationsCentre({
     scope: {
       ...loaderData.recoveryScope,
       recordType: "communication_template",
-      recordId: selected?.templateId ?? "new",
+      recordId: loaded.recordId,
     },
-    serverRevision: `${selected?.id ?? "new"}:${selected?.versionNumber ?? 0}`,
+    serverRevision: loaded.revision,
     payload: templateDraft,
     dirty: templateDirty,
     onRestore: restoreTemplate,
   });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Template identity deliberately resets the editor even when two saved versions have identical content.
   useEffect(() => {
-    setTemplateDraft(templateFromServer);
-    setTemplateDirty(false);
-  }, [selected?.id, templateFromServer]);
-  useEffect(() => {
-    if (!loaderData.clearedRecoveryRecord) return;
-    void clearDraftRecoveryScope({
-      ...loaderData.recoveryScope,
-      recordType: "communication_template",
-      recordId: loaderData.clearedRecoveryRecord,
-    });
-  }, [loaderData.clearedRecoveryRecord, loaderData.recoveryScope]);
-  useEffect(() => {
-    if (actionData?.ok && actionData.intent === "publish-template") {
-      void recovery.markServerSaved();
+    if (navigation.state !== "idle") return;
+    if (loaded === source) {
+      if (actionData) void recovery.finishSubmission(null);
+      return;
     }
-  }, [actionData?.intent, actionData?.ok, recovery.markServerSaved]);
+    // Process a validated save redirect before moving recovery to the
+    // assigned template ID. History and validation responses are not saves.
+    const savedRecord =
+      !actionData &&
+      navigationType !== "POP" &&
+      loaderData.clearedRecoveryRecord === loaded.recordId
+        ? loaded.recordId
+        : null;
+    const continued =
+      savedRecord &&
+      recovery.hasSubmissionEdits() &&
+      JSON.stringify(templateDraft) !== JSON.stringify(source.payload);
+    void recovery.finishSubmission(
+      savedRecord,
+      savedRecord
+        ? {
+            revision: source.revision,
+            createdRecordId:
+              savedRecord === "new" ? source.recordId : undefined,
+            payload: source.payload,
+          }
+        : undefined,
+    );
+    setLoaded(source);
+    if (!continued) {
+      setTemplateDraft(source.payload);
+      setTemplateDirty(false);
+    }
+  }, [
+    actionData,
+    loaded,
+    loaderData.clearedRecoveryRecord,
+    navigation.state,
+    navigationType,
+    recovery.finishSubmission,
+    recovery.hasSubmissionEdits,
+    source,
+    templateDraft,
+  ]);
   const setup = loaderData.view === "setup";
   return (
     <>

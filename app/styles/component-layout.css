@@ -1,3 +1,23 @@
+.draft-cleanup-warning {
+  flex-direction: column;
+  padding: var(--space-4);
+  font-size: var(--text-sm);
+}
+.draft-cleanup-warning p {
+  margin: 0;
+}
+
+/* The admin shell reserves the topbar height in its own grid. Move that
+   space ahead of the warning so fixed controls cannot obscure the retry. */
+.draft-cleanup-warning:has(~ .app-admin) {
+  margin-block: var(--topbar) calc(-1 * var(--topbar));
+}
+@media (width > 760px) {
+  .draft-cleanup-warning:has(~ .app-admin) {
+    margin-inline-start: var(--sidebar);
+  }
+}
+
 /* Shared standalone pages */
 .design-board.pc-centred-page {
   display: grid;

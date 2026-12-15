@@ -141,14 +141,19 @@ export function CommunicationsWorkView({
         <div className="comms-workbench">
           <TemplateVersionList loaderData={loaderData} selected={selected} />
           <div className="stack comms-workbench-editor">
-            <DraftRecoveryFeedback recovery={recovery} className="" />
+            <DraftRecoveryFeedback
+              recovery={recovery}
+              className=""
+              disabled={working}
+            />
             <TemplateEditor
               selected={selected}
-              working={working}
+              working={working || !!recovery.pendingChoice}
               pendingIntent={pendingIntent}
               templateDirty={templateDirty}
               draft={templateDraft}
               recoveryState={recovery.state}
+              onSave={recovery.beginSubmission}
               onChange={(draft) => {
                 setTemplateDraft(draft);
                 setTemplateDirty(true);

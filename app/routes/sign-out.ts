@@ -13,7 +13,7 @@ import type { Route } from "./+types/sign-out";
 
 export async function action({ request, context }: Route.ActionArgs) {
   if (request.method !== "POST") {
-    return new Response("Method not allowed", {
+    throw new Response("Method not allowed", {
       status: 405,
       headers: { allow: "POST" },
     });
@@ -35,7 +35,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     : null;
   if (evaluationSession) {
     const result = await signOutSession(env, request);
-    if (!result.ok) return result;
+    if (!result.ok) throw result;
     const headers = new Headers(result.headers);
     headers.append(
       "set-cookie",
@@ -48,7 +48,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   const formData = await request.formData();
   const returnTo = safeReturnTo(formData.get("returnTo"));
   const result = await signOutSession(env, request);
-  if (!result.ok) return result;
+  if (!result.ok) throw result;
   const destination = `/sign-in?${new URLSearchParams({ returnTo })}`;
   const headers = new Headers(result.headers);
   headers.append("set-cookie", clearCurrentEventCookie(env));

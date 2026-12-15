@@ -7,6 +7,7 @@ import {
   DRAFT_RECOVERY_TTL_MS,
   draftRecoveryKey,
   indexedDbDraftSnapshotStore,
+  sameDraftCopy,
   shouldPruneDraftSnapshot,
 } from "./draft-recovery";
 
@@ -23,6 +24,10 @@ describe("draft recovery boundaries", () => {
       recordId: "assignment-1",
     };
     const key = draftRecoveryKey(base);
+    expect(draftRecoveryKey({ ...base, assignedAt: 1 })).not.toBe(key);
+    expect(draftRecoveryKey({ ...base, assignedAt: 1 })).not.toBe(
+      draftRecoveryKey({ ...base, assignedAt: 2 }),
+    );
 
     expect(draftRecoveryKey({ ...base, eventId: "event-2" })).not.toBe(key);
     expect(draftRecoveryKey({ ...base, personId: "person-2" })).not.toBe(key);
@@ -103,6 +108,34 @@ describe("draft recovery boundaries", () => {
     ).toBe(true);
   });
 
+  it("distinguishes an acknowledged local copy from replacements with the same text", () => {
+    const snapshot = {
+      key: "key",
+      eventId: "event-1",
+      personId: "person-1",
+      recordType: "schedule_notes",
+      recordId: "version-1",
+      schemaVersion: DRAFT_RECOVERY_SCHEMA_VERSION,
+      serverRevision: "1",
+      payload: { notes: "same notes" },
+      savedAt: 1_800_000_000_000,
+      expiresAt: 1_800_000_000_000 + DRAFT_RECOVERY_TTL_MS,
+      writerId: "writer-1",
+      writeSequence: 1,
+    };
+    expect(sameDraftCopy(structuredClone(snapshot), snapshot)).toBe(true);
+    for (const change of [
+      { writerId: "writer-2" },
+      { writeSequence: 2 },
+      { writeSequence: undefined },
+      { savedAt: snapshot.savedAt + 1 },
+      { key: "other" },
+    ]) {
+      expect(sameDraftCopy({ ...snapshot, ...change }, snapshot)).toBe(false);
+    }
+    expect(sameDraftCopy(null, snapshot)).toBe(false);
+  });
+
   it("marks expired, incompatible and malformed stored payloads for pruning", () => {
     const now = 1_800_000_000_000;
     const snapshot = {
@@ -138,6 +171,21 @@ describe("draft recovery boundaries", () => {
     );
   });
 
+  it("allows concurrent verification until the copy is cleared or the editor changes", () => {
+    const guard = createDraftRecoveryOperationGuard();
+    const reconnect = guard.observe("mutation");
+    const autosave = guard.observe("mutation");
+    guard.begin("load");
+    expect(guard.isCurrent(reconnect)).toBe(true);
+    expect(guard.isCurrent(autosave)).toBe(true);
+    guard.begin("mutation");
+    expect(guard.isCurrent(reconnect)).toBe(false);
+    expect(guard.isCurrent(autosave)).toBe(false);
+    const next = guard.observe("mutation");
+    guard.changeContext();
+    expect(guard.isCurrent(next)).toBe(false);
+  });
+
   it("ignores superseded work and every completion from an older record", () => {
     const guard = createDraftRecoveryOperationGuard();
     guard.changeContext();
@@ -152,10 +200,22 @@ describe("draft recovery boundaries", () => {
     guard.changeContext();
     expect(guard.isCurrent(latestLoad)).toBe(false);
     expect(guard.isCurrent(oldSave)).toBe(false);
+    expect(guard.canPersist(oldSave)).toBe(true);
+
+    const superseded = guard.begin("mutation");
+    const cleanup = guard.begin("mutation");
+    guard.changeContext();
+    expect(guard.isCurrent(cleanup)).toBe(false);
+    expect(guard.canPersist(cleanup)).toBe(true);
+    expect(guard.canPersist(superseded)).toBe(false);
+    expect(guard.canPersist(latestLoad)).toBe(false);
 
     const currentSave = guard.begin("save");
     expect(guard.isCurrent(currentSave)).toBe(true);
     guard.invalidate("save");
     expect(guard.isCurrent(currentSave)).toBe(false);
+    guard.changeContext();
+    expect(guard.canPersist(currentSave)).toBe(false);
+    expect(guard.canPersist(oldSave)).toBe(true);
   });
 });

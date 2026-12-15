@@ -341,11 +341,13 @@ export function FormStructurePanel({
 export function PublicationSettingsFields({
   input,
   passwordConfigured,
+  restoring,
   change,
   eventTimezone,
 }: {
   input: SaveFormInput;
   passwordConfigured: boolean;
+  restoring: boolean;
   change: (next: SaveFormInput) => void;
   eventTimezone: string;
 }) {
@@ -500,6 +502,7 @@ export function PublicationSettingsFields({
           <input
             className="field"
             name="accessPassword"
+            disabled={restoring}
             type="password"
             minLength={8}
             required={!passwordConfigured}

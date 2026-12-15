@@ -1,5 +1,6 @@
 export const DRAFT_RECOVERY_SCHEMA_VERSION = 1;
 export const DRAFT_RECOVERY_TTL_MS = 24 * 60 * 60 * 1_000;
+export const DRAFTS_CLEARED_EVENT = "program-cue-drafts-cleared";
 export const DRAFT_RECOVERY_CHANNEL_NAME = "program-cue-draft-recovery-v1";
 
 export type DraftRecoveryScope = {
@@ -7,6 +8,7 @@ export type DraftRecoveryScope = {
   personId: string;
   recordType: string;
   recordId: string;
+  assignedAt?: number;
 };
 
 export type DraftSnapshot<T> = DraftRecoveryScope & {
@@ -17,6 +19,9 @@ export type DraftSnapshot<T> = DraftRecoveryScope & {
   savedAt: number;
   expiresAt: number;
   writerId: string;
+  // Existing browser copies predate per-writer sequences. Only a read
+  // can lack this value. All newly written copies must have one.
+  writeSequence?: number;
 };
 
 export type DraftRecoveryState =
@@ -37,22 +42,88 @@ export type DraftSnapshotAssessment =
   | "restore_available"
   | "conflict";
 
-export type DraftSnapshotStore = {
-  get<T>(key: string): Promise<DraftSnapshot<T> | null>;
-  put<T>(snapshot: DraftSnapshot<T>): Promise<void>;
-  delete(key: string): Promise<void>;
-  clear(): Promise<void>;
+export type ReviewedDraft = {
+  generation: string;
+  snapshot: DraftSnapshot<unknown>;
 };
 
-export type RecoveryMessage = {
-  type: "saved" | "cleared" | "clear_all";
-  key?: string;
-  writerId: string;
+export type ExpectedDraft =
+  | ReviewedDraft
+  | { generation: string; snapshot: null };
+
+// Conditional deletion needs the identity of a draft, never its private text.
+type DraftIdentity = Pick<
+  DraftSnapshot<unknown>,
+  "key" | "writerId" | "writeSequence" | "savedAt"
+>;
+export type DraftDeleteGuard = {
+  generation: string;
+  snapshot: DraftIdentity | null;
 };
+
+export function sameDraftCopy(
+  snapshot: DraftSnapshot<unknown> | null | undefined,
+  expected: DraftIdentity,
+) {
+  return (
+    snapshot?.key === expected.key &&
+    snapshot.writerId === expected.writerId &&
+    snapshot.writeSequence === expected.writeSequence &&
+    snapshot.savedAt === expected.savedAt
+  );
+}
+
+export type ReviewRecoveryRead = {
+  scope: DraftRecoveryScope;
+  revision: string;
+  closedThrough?: number;
+};
+
+export type DraftSnapshotStore = {
+  generation(): Promise<string>;
+  get<T>(
+    key: string,
+    review?: ReviewRecoveryRead,
+  ): Promise<{
+    snapshot: DraftSnapshot<T> | null;
+    generation: string;
+    closed?: boolean;
+    newlyClosedThrough?: number;
+  }>;
+  discardSubmission(key: string): Promise<void>;
+  closeReview(
+    scope: DraftRecoveryScope,
+    submittedRevision: number | null,
+  ): Promise<void>;
+  put<T>(
+    snapshot: DraftSnapshot<T> & { writeSequence: number },
+    generation: string,
+    expected: DraftSnapshot<unknown> | null,
+    canPersist: () => boolean,
+  ): Promise<{ generation: string; written: boolean }>;
+  delete(key: string, expected?: DraftDeleteGuard): Promise<string>;
+  clear(
+    generation: string,
+    signal: AbortSignal,
+    verify: (currentGeneration: string) => void,
+  ): Promise<void>;
+};
+
+export type RecoveryMessage =
+  | { type: "saved"; key: string; writerId: string }
+  | { type: "cleared"; key: string; writerId?: string }
+  | {
+      type: "review_closed";
+      key: string;
+      submittedRevision: number | null;
+      writerId?: never;
+    }
+  | { type: "clear_all"; writerId: string }
+  | { type: "cleanup_warning_retired" };
 
 type DraftRecoveryOperationKind = "load" | "save" | "mutation";
 type DraftRecoveryOperationToken = {
-  generation: number;
+  context: Record<DraftRecoveryOperationKind, number>;
   kind: DraftRecoveryOperationKind;
   sequence: number;
 };
@@ -60,8 +131,10 @@ type DraftRecoveryOperationToken = {
 export type DraftRecoveryOperationGuard = {
   changeContext(): void;
   begin(kind: DraftRecoveryOperationKind): DraftRecoveryOperationToken;
+  observe(kind: DraftRecoveryOperationKind): DraftRecoveryOperationToken;
   invalidate(kind: DraftRecoveryOperationKind): void;
   isCurrent(token: DraftRecoveryOperationToken): boolean;
+  canPersist(token: DraftRecoveryOperationToken): boolean;
 };
 
 /**
@@ -70,30 +143,32 @@ export type DraftRecoveryOperationGuard = {
  * completion into the currently rendered editor.
  */
 export function createDraftRecoveryOperationGuard(): DraftRecoveryOperationGuard {
-  let generation = 0;
-  const sequences: Record<DraftRecoveryOperationKind, number> = {
-    load: 0,
-    save: 0,
-    mutation: 0,
-  };
+  let sequences = { load: 0, save: 0, mutation: 0 };
+  function observe(kind: DraftRecoveryOperationKind) {
+    return { context: sequences, kind, sequence: sequences[kind] };
+  }
   return {
+    observe,
     changeContext() {
-      generation += 1;
-      sequences.load += 1;
-      sequences.save += 1;
-      sequences.mutation += 1;
+      // Detaching the UI does not revoke an issued write or conditional
+      // cleanup. Invalidation within the original editor still revokes it.
+      sequences = { load: 0, save: 0, mutation: 0 };
+    },
+    canPersist(token) {
+      return (
+        token.kind !== "load" && token.sequence === token.context[token.kind]
+      );
     },
     begin(kind) {
       sequences[kind] += 1;
-      return { generation, kind, sequence: sequences[kind] };
+      return observe(kind);
     },
     invalidate(kind) {
       sequences[kind] += 1;
     },
     isCurrent(token) {
       return (
-        token.generation === generation &&
-        token.sequence === sequences[token.kind]
+        token.context === sequences && token.sequence === sequences[token.kind]
       );
     },
   };
@@ -104,21 +179,48 @@ export type UseDraftRecoveryOptions<T> = {
   serverRevision: string | number;
   payload: T;
   dirty: boolean;
-  onRestore(payload: T): void;
+  /** Only for editors where clean means the payload equals the server value. */
+  clearOnRevert?: boolean;
+  /** A discarded copy must not release a pending automatic server save. */
+  pauseOnDiscard?: boolean;
+  onRestore(payload: T, serverRevision: string): void;
+  onRecordClosed?(): void;
+  reviewClosedThrough?: number;
   isPayloadCompatible?(payload: unknown): payload is T;
   enabled?: boolean;
   debounceMs?: number;
 };
 
+export type DraftCommit<T> = {
+  revision: string;
+  createdRecordId?: string;
+  payload?: T;
+};
+
 export type DraftRecoveryController<T> = {
+  online: boolean;
+  pendingChoice: "restore" | "discard" | null;
+  choiceFailed: boolean;
+  canDiscardRestored: boolean;
+  unresolved: boolean;
+  cleanupPending: boolean;
   state: DraftRecoveryState;
   candidate: DraftSnapshot<T> | null;
   message: string | null;
-  restore(): void;
+  restore(): Promise<void>;
   discard(): Promise<void>;
   retry(): Promise<void>;
   markServerSaved(): Promise<void>;
-  clear(): Promise<void>;
+  verifySavedCopy(): Promise<boolean>;
+  beginSubmission(submittedPayload?: T): void;
+  hasSubmissionEdits(): boolean;
+  preserveCleanup(normalize: (current: T) => T): void;
+  // null ends a failed or interrupted submission without clearing its copy.
+  finishSubmission(
+    savedRecordId: string | null,
+    commit?: DraftCommit<T>,
+  ): Promise<void>;
+  clear(): Promise<boolean>;
 };
 
 function nonEmpty(value: string, field: keyof DraftRecoveryScope) {
@@ -134,6 +236,7 @@ export function draftRecoveryKey(scope: DraftRecoveryScope) {
     nonEmpty(scope.personId, "personId"),
     nonEmpty(scope.recordType, "recordType"),
     nonEmpty(scope.recordId, "recordId"),
+    ...(scope.assignedAt === undefined ? [] : [scope.assignedAt]),
   ]);
 }
 
@@ -153,7 +256,7 @@ export function assessDraftSnapshot(
     : "conflict";
 }
 
-function draftSnapshotExpiry(
+export function draftSnapshotExpiry(
   snapshot: Pick<DraftSnapshot<unknown>, "savedAt" | "expiresAt">,
 ) {
   return Math.min(snapshot.expiresAt, snapshot.savedAt + DRAFT_RECOVERY_TTL_MS);
@@ -177,6 +280,10 @@ export function isDraftSnapshot(
     typeof candidate.expiresAt === "number" &&
     Number.isFinite(candidate.expiresAt) &&
     typeof candidate.writerId === "string" &&
+    (!Object.hasOwn(candidate, "writeSequence") ||
+      (typeof candidate.writeSequence === "number" &&
+        Number.isSafeInteger(candidate.writeSequence) &&
+        candidate.writeSequence > 0)) &&
     Object.hasOwn(candidate, "payload")
   );
 }

@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { data, Form, Link, redirect, useActionData } from "react-router";
 import { ZodError } from "zod";
 import { Dialog } from "~/components/dialog";
 import {
   DraftRecoveryFeedback,
   DraftRecoveryStatus,
+  LoadServerVersionButton,
 } from "~/components/draft-recovery-feedback";
 import {
   type FormBuilderActionResult,
@@ -22,7 +23,6 @@ import {
 import { FormBuilderVisualCanvas } from "~/components/form-builder-visual-canvas";
 import { AdminWorkspaceTabs } from "~/components/ui/admin-workspace-tabs";
 import { Button } from "~/components/ui/button";
-import { useConfirm } from "~/components/ui/confirm-dialog";
 import { DerivedSlugField } from "~/components/ui/derived-slug-field";
 import { ensureDemoSubmissionForm } from "~/modules/submissions/demo-submissions.server";
 import {
@@ -154,14 +154,26 @@ export async function action({ request, context }: Route.ActionArgs) {
   const service = new SubmissionService(env);
   const formData = await request.formData();
   const intent = String(formData.get("_intent") ?? "");
+  const formId = String(formData.get("id") ?? "");
+  function respond(result: FormBuilderActionResult, init?: ResponseInit) {
+    return data(
+      {
+        ...result,
+        eventId: viewer.eventId,
+        personId: viewer.personId,
+        formId: result.ok ? result.committed.id : formId,
+      },
+      init,
+    );
+  }
   if (intent !== "save" && intent !== "publish") {
-    return data<FormBuilderActionResult>(
+    return respond(
       { ok: false, message: "Unsupported form action." },
       { status: 400 },
     );
   }
   if (formData.get("_clientReady") !== "1") {
-    return data<FormBuilderActionResult>(
+    return respond(
       {
         ok: false,
         message: "The form builder requires JavaScript before it can save.",
@@ -171,28 +183,33 @@ export async function action({ request, context }: Route.ActionArgs) {
   }
   try {
     if (intent === "publish") {
-      const id = String(formData.get("id") ?? "");
-      if (!id) {
-        return data<FormBuilderActionResult>(
+      if (!formId) {
+        return respond(
           { ok: false, message: "Save the form before publishing it." },
           { status: 422 },
         );
       }
       await service.publishForm(
         viewer,
-        id,
+        formId,
         formData.get("revision"),
         formData.get("draftRevision"),
       );
-      return data<FormBuilderActionResult>({
+      return respond({
         ok: true,
+        // The checked publication increments the definition and creates
+        // a fresh draft. A subsequent loader may already see another save.
+        committed: {
+          id: formId,
+          revision: Number(formData.get("revision")) + 1,
+          draftRevision: 1,
+        },
         message: "Published a new immutable form version.",
       });
     }
 
-    const id = String(formData.get("id") ?? "") || undefined;
     const savedId = await service.saveForm(viewer, {
-      id,
+      id: formId || undefined,
       revision: formData.get("revision"),
       draftRevision: formData.get("draftRevision"),
       name: formData.get("name"),
@@ -209,17 +226,23 @@ export async function action({ request, context }: Route.ActionArgs) {
       schema: jsonValue(formData, "schema"),
       routing: jsonValue(formData, "routing"),
     });
-    if (!id)
+    if (!formId)
       return redirect(
         `/admin/submissions/form?form=${encodeURIComponent(savedId)}&created=1`,
       );
-    return data<FormBuilderActionResult>({
+    return respond({
       ok: true,
+      // Both validated revisions advance once in the guarded D1 batch.
+      committed: {
+        id: savedId,
+        revision: Number(formData.get("revision")) + 1,
+        draftRevision: Number(formData.get("draftRevision")) + 1,
+      },
       message: "Draft form saved.",
     });
   } catch (error) {
     if (error instanceof ZodError) {
-      return data<FormBuilderActionResult>(
+      return respond(
         {
           ok: false,
           message:
@@ -233,13 +256,10 @@ export async function action({ request, context }: Route.ActionArgs) {
       error instanceof InvalidFormPayloadError ||
       error instanceof SubmissionStateError
     ) {
-      return data<FormBuilderActionResult>(
-        { ok: false, message: error.message },
-        { status: 400 },
-      );
+      return respond({ ok: false, message: error.message }, { status: 400 });
     }
     if (error instanceof SubmissionRevisionConflictError) {
-      return data<FormBuilderActionResult>(
+      return respond(
         { ok: false, message: error.message, conflict: true },
         { status: 409 },
       );
@@ -250,15 +270,33 @@ export async function action({ request, context }: Route.ActionArgs) {
 }
 
 export default function FormBuilder({ loaderData }: Route.ComponentProps) {
-  const actionData = useActionData<typeof action>() as
-    | FormBuilderActionResult
-    | undefined;
+  const { eventId, personId } = loaderData.recoveryScope;
+  return (
+    <FormBuilderEditor
+      key={JSON.stringify([eventId, personId])}
+      loaderData={loaderData}
+    />
+  );
+}
+
+function FormBuilderEditor({
+  loaderData,
+}: Pick<Route.ComponentProps, "loaderData">) {
+  const result = useActionData<typeof action>();
+  const actionData =
+    result &&
+    result.eventId === loaderData.recoveryScope.eventId &&
+    result.personId === loaderData.recoveryScope.personId &&
+    result.formId === (loaderData.input.id ?? "")
+      ? result
+      : undefined;
   const {
     categoryField,
     change,
     clientValidationLocation,
     clientValidationMessage,
     dirty,
+    saveConflict,
     formRef,
     input,
     navigationState,
@@ -273,7 +311,7 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
     setSelectedId,
     submitBuilder,
   } = useFormBuilderController(loaderData, actionData);
-  const { confirm, dialog } = useConfirm();
+  const conflictNotice = useRef<HTMLDivElement>(null);
   const [copyFeedback, setCopyFeedback] = useState<{
     ok: boolean;
     message: string;
@@ -401,8 +439,9 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
           </div>
         ) : null}
 
-        {publishOpen ? (
+        {publishOpen && !saveConflict ? (
           <Dialog
+            returnFocus={conflictNotice}
             title="Publish this application form version?"
             onClose={() => setPublishOpen(false)}
             footer={
@@ -416,7 +455,9 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
                   form="form-builder"
                   name="_intent"
                   value="publish"
-                  disabled={navigationState !== "idle"}
+                  disabled={
+                    navigationState !== "idle" || !!recovery.pendingChoice
+                  }
                 >
                   {pendingIntent === "publish"
                     ? "Publishing…"
@@ -457,9 +498,10 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
           </Dialog>
         ) : null}
 
-        {dialog}
-
-        <DraftRecoveryFeedback recovery={recovery} />
+        <DraftRecoveryFeedback
+          recovery={recovery}
+          disabled={navigationState !== "idle"}
+        />
 
         {clientValidationMessage && !clientValidationLocation ? (
           <div className="validation-item error card pad mb" role="alert">
@@ -480,7 +522,7 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
           </div>
         ) : null}
 
-        {actionData ? (
+        {actionData && (actionData.ok || !saveConflict) ? (
           <div
             className={`validation-item ${actionData.ok ? "ok" : "error"} card pad mb`}
             role={actionData.ok ? "status" : "alert"}
@@ -489,12 +531,18 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
             <span>{actionData.message}</span>
           </div>
         ) : null}
-        {actionData?.conflict ? (
-          <div className="validation-item error card pad mb" role="alert">
+        {saveConflict ? (
+          <div
+            ref={conflictNotice}
+            tabIndex={-1}
+            className="validation-item error card pad mb"
+            role="alert"
+          >
             <strong>Draft conflict</strong>
             <span>
-              Your in-memory and browser recovery edits are intact. Export a
-              copy before explicitly loading the newer server revision.
+              The server has a newer version. Your edits are still in this
+              editor. Export a copy before loading the server version. Passwords
+              are excluded from exports.
             </span>
             <span className="row-actions right">
               <Button
@@ -517,27 +565,12 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
               >
                 Export local edits
               </Button>
-              <Button
-                size="small"
-                type="button"
-                onClick={() =>
-                  confirm(
-                    {
-                      title: "Load the latest server version?",
-                      description:
-                        "The editor contents and the browser recovery draft for this form are discarded and replaced by the newer server revision. Export your local edits first if you have not already.",
-                      confirmLabel: "Discard and load server version",
-                    },
-                    () => {
-                      void recovery
-                        .clear()
-                        .then(() => window.location.reload());
-                    },
-                  )
-                }
-              >
-                Load server version
-              </Button>
+              <LoadServerVersionButton
+                recovery={recovery}
+                title="Load the latest server version?"
+                description="The editor contents and the browser recovery draft for this form are discarded and replaced by the newer server revision. Export your local edits first if you have not already."
+                confirmLabel="Discard and load server version"
+              />
             </span>
           </div>
         ) : null}
@@ -567,7 +600,9 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
             </label>
             <span className="fb-toolbar-rule" aria-hidden="true" />
             <span className="fb-toolbar-state">
-              {dirty ? (
+              {saveConflict ? (
+                <span className="status danger">Newer version available</span>
+              ) : dirty ? (
                 <span className="status warning">Unsaved changes</span>
               ) : input.id ? (
                 <span className="status success">Draft saved</span>
@@ -581,7 +616,12 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
                 type="submit"
                 name="_intent"
                 value="save"
-                disabled={!clientReady || navigationState !== "idle"}
+                disabled={
+                  !clientReady ||
+                  saveConflict ||
+                  navigationState !== "idle" ||
+                  !!recovery.pendingChoice
+                }
               >
                 {pendingIntent === "save" ? "Saving…" : "Save draft"}
               </Button>
@@ -593,6 +633,8 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
                   !clientReady ||
                   !input.id ||
                   dirty ||
+                  saveConflict ||
+                  !!recovery.pendingChoice ||
                   loaderData.eventChoicesChanged ||
                   navigationState !== "idle"
                 }
@@ -821,6 +863,7 @@ export default function FormBuilder({ loaderData }: Route.ComponentProps) {
                     <PublicationSettingsFields
                       input={input}
                       passwordConfigured={loaderData.passwordConfigured}
+                      restoring={recovery.pendingChoice === "restore"}
                       change={change}
                       eventTimezone={eventTimezone}
                     />

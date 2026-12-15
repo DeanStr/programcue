@@ -201,12 +201,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const savedVersion = search.get("saved");
   const savedVersionNumber =
     savedVersion === null ? null : Number(savedVersion);
+  // Publication can race the redirect. It changes the version's status,
+  // but does not invalidate the save acknowledged for this exact version.
   const persistedSave =
     selected &&
     requestedTemplate === selected.id &&
     Number.isSafeInteger(savedVersionNumber) &&
-    savedVersionNumber === selected.versionNumber &&
-    selected.versionStatus === "draft";
+    savedVersionNumber === selected.versionNumber;
   const requestedRecoveryRecord = search.get("recovery");
   const clearedRecoveryRecord =
     persistedSave &&
@@ -272,9 +273,10 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       organisationCommunicationSettings.canManage,
     deliveryHealth,
     scheduleChangeNotificationSetting,
-    notice: persistedSave
-      ? `Draft version ${selected.versionNumber} saved.`
-      : "",
+    notice:
+      persistedSave && selected.versionStatus === "draft"
+        ? `Draft version ${selected.versionNumber} saved.`
+        : "",
     deliveryNotice: composedCommunication
       ? `This communication is ${statusPresentation("communication", composedCommunication.status).label.toLowerCase()}. That is the authoritative delivery result for the draft.`
       : discardedCommunication

@@ -15,9 +15,9 @@ import {
 import {
   DraftRecoveryFeedback,
   DraftRecoveryStatus,
+  LoadServerVersionButton,
 } from "~/components/draft-recovery-feedback";
 import { Button, ButtonLink } from "~/components/ui/button";
-import { useConfirm } from "~/components/ui/confirm-dialog";
 import { DerivedSlugField } from "~/components/ui/derived-slug-field";
 import { DomainStatusBadge } from "~/components/ui/domain-status-badge";
 import { PageHeader } from "~/components/ui/page-header";
@@ -72,11 +72,11 @@ function ResourceSaveIntent() {
 }
 
 function ResourceEditingIdentity() {
-  const { editing } = useResourceAdminModel();
+  const { editing, editorRevision } = useResourceAdminModel();
   return editing ? (
     <>
       <input type="hidden" name="id" value={editing.id} />
-      <input type="hidden" name="revision" value={editing.revision} />
+      <input type="hidden" name="revision" value={editorRevision} />
     </>
   ) : null;
 }
@@ -371,7 +371,8 @@ function ResourcePreviewPanel() {
 }
 
 function ResourceEditorActions() {
-  const { navigation, pendingIntent, recovery } = useResourceAdminModel();
+  const { navigation, pendingIntent, recovery, saveConflict } =
+    useResourceAdminModel();
   return (
     <div className="sticky-actions">
       <DraftRecoveryStatus state={recovery.state} />
@@ -379,7 +380,11 @@ function ResourceEditorActions() {
       <Button
         type="submit"
         variant="primary"
-        disabled={navigation.state !== "idle"}
+        disabled={
+          saveConflict ||
+          navigation.state !== "idle" ||
+          !!recovery.pendingChoice
+        }
       >
         {navigation.state === "submitting" && pendingIntent === "save"
           ? "Saving…"
@@ -398,10 +403,30 @@ function ResourceEditorPanel() {
     setPublishConfirmationOpen,
     editing,
     editorKey,
+    beginSave,
+    recovery,
+    saveConflict,
   } = useResourceAdminModel();
+  const action = editing
+    ? `/admin/resources?resource=${encodeURIComponent(editing.id)}`
+    : "/admin/resources";
   return (
     <section className="pc-res-editor">
-      <Form key={editorKey} method="post" className="resource-edit-form">
+      <Form
+        key={editorKey}
+        method="post"
+        className="resource-edit-form"
+        action={action}
+        onSubmit={(event) => {
+          if (
+            saveConflict ||
+            recovery.pendingChoice ||
+            navigation.state !== "idle"
+          )
+            event.preventDefault();
+          else beginSave("save");
+        }}
+      >
         <ResourceSaveIntent />
         <ResourceEditingIdentity />
         <ResourceDocumentValue />
@@ -434,6 +459,8 @@ function ResourceEditorPanel() {
               description={`PDF, Office document or ZIP attachments upload straight from this browser to private storage (maximum ${maximumMegabytes(loaderData.previewEvent.filePolicy.supportingDocumentMaximumBytes)} MB). Save page edits first; the completed file is linked only to this exact draft version and stays quarantined until scanning passes.`}
               disabled={
                 editing.versionStatus !== "draft" ||
+                saveConflict ||
+                !!recovery.pendingChoice ||
                 dirty ||
                 navigation.state !== "idle"
               }
@@ -486,6 +513,8 @@ function ResourceEditorPanel() {
               onClick={() => setPublishConfirmationOpen(true)}
               disabled={
                 editing.versionStatus !== "draft" ||
+                saveConflict ||
+                !!recovery.pendingChoice ||
                 dirty ||
                 navigation.state !== "idle"
               }
@@ -509,7 +538,15 @@ function ResourceEditorPanel() {
               </Button>
               <Form
                 method="post"
-                onSubmit={() => setPublishConfirmationOpen(false)}
+                action={action}
+                onSubmit={(event) => {
+                  if (recovery.pendingChoice) {
+                    event.preventDefault();
+                    return;
+                  }
+                  beginSave("publish");
+                  setPublishConfirmationOpen(false);
+                }}
               >
                 <input type="hidden" name="intent" value="publish" />
                 <input type="hidden" name="id" value={editing.id} />
@@ -518,6 +555,7 @@ function ResourceEditorPanel() {
                   variant="primary"
                   type="submit"
                   disabled={
+                    !!recovery.pendingChoice ||
                     (editing.publicationImpact?.blockingDependentTasks ?? 0) > 0
                   }
                 >
@@ -642,6 +680,8 @@ function ResourceAdministrationLayout() {
 
 function ResourceAdminHeader() {
   const {
+    navigation,
+    recovery,
     setDocument,
     setExternalEmbedDraft,
     setCreating,
@@ -669,6 +709,7 @@ function ResourceAdminHeader() {
           <Button
             variant="primary"
             type="button"
+            disabled={navigation.state !== "idle" || !!recovery.pendingChoice}
             onClick={() => {
               setCreating(true);
               setDocument(emptyDocument);
@@ -691,11 +732,17 @@ function ResourceAdminHeader() {
 }
 
 function ResourceActionNotice() {
-  const { actionData } = useResourceAdminModel();
-  return actionData ? (
+  const { actionData, saveConflict } = useResourceAdminModel();
+  if (!actionData || actionData.conflict) return null;
+  // A later revision can block further edits without undoing this commit.
+  const saved = actionData.ok || actionData.committed === true;
+  if (saveConflict && !saved) return null;
+  const delayed = saved && !actionData.ok;
+  const label = actionData.intent === "publish" ? "Published" : "Saved";
+  return (
     <div
-      className={`pc-status-notice ${actionData.ok ? "is-success" : "is-danger"} mb`}
-      role={actionData.ok ? "status" : "alert"}
+      className={`pc-status-notice ${delayed ? "is-warning" : saved ? "is-success" : "is-danger"} mb`}
+      role={saved ? "status" : "alert"}
     >
       {actionData.ok ? (
         <CheckCircle2 aria-hidden size={18} />
@@ -703,11 +750,14 @@ function ResourceActionNotice() {
         <AlertTriangle aria-hidden size={18} />
       )}
       <div className="pc-status-notice-copy">
-        <strong>{actionData.ok ? "Saved" : "Action needed"}</strong>
+        <strong>
+          {saved ? label : "Action needed"}
+          {delayed ? " · live update delayed" : null}
+        </strong>
         <div>{actionData.message}</div>
       </div>
     </div>
-  ) : null;
+  );
 }
 
 function ResourceLiveUpdateNotice() {
@@ -726,17 +776,20 @@ function ResourceLiveUpdateNotice() {
 }
 
 function ResourceDraftRecoveryNotice() {
-  const { recovery } = useResourceAdminModel();
-  return <DraftRecoveryFeedback recovery={recovery} />;
+  const { recovery, navigation } = useResourceAdminModel();
+  return (
+    <DraftRecoveryFeedback
+      recovery={recovery}
+      disabled={navigation.state !== "idle"}
+    />
+  );
 }
 
 function ResourceDraftConflictNotice() {
-  const { actionData, slug, recoveryPayload, recovery } =
+  const { slug, recoveryPayload, recovery, saveConflict } =
     useResourceAdminModel();
-  const { confirm, dialog } = useConfirm();
-  return actionData && "conflict" in actionData && actionData.conflict ? (
+  return saveConflict ? (
     <div className="validation-item error card pad mb" role="alert">
-      {dialog}
       <strong>Draft conflict</strong>
       <span>
         The editor and browser recovery copy remain intact. Export them or
@@ -760,25 +813,12 @@ function ResourceDraftConflictNotice() {
         >
           Export local edits
         </Button>
-        <Button
-          size="small"
-          type="button"
-          onClick={() =>
-            confirm(
-              {
-                title: "Load the latest server version?",
-                description:
-                  "Your unsaved edits and the copy kept in this browser are discarded, then the page reloads the latest saved draft. Export your local edits first if you still need them.",
-                confirmLabel: "Discard and reload",
-              },
-              () => {
-                void recovery.clear().then(() => window.location.reload());
-              },
-            )
-          }
-        >
-          Load server version
-        </Button>
+        <LoadServerVersionButton
+          recovery={recovery}
+          title="Load the latest server version?"
+          description="Your unsaved edits and the copy kept in this browser are discarded, then the page reloads the latest saved draft. Export your local edits first if you still need them."
+          confirmLabel="Discard and reload"
+        />
       </span>
     </div>
   ) : null;

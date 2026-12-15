@@ -6,9 +6,15 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
-import { useActionData, useNavigation } from "react-router";
+import {
+  useActionData,
+  useLocation,
+  useNavigation,
+  useNavigationType,
+} from "react-router";
 import type { ResourceAuthoringService } from "~/modules/resources/resource-authoring-service.server";
 import {
   parseResourceDocument,
@@ -23,7 +29,6 @@ import {
   type ResourceRecoveryPayload,
 } from "~/modules/resources/resource-recovery";
 import {
-  clearDraftRecoveryScope,
   type DraftRecoveryController,
   useDraftRecovery,
 } from "~/platform/drafts/draft-recovery";
@@ -37,6 +42,8 @@ export type AdminResourcesData = ResourceAdminWorkspaceData & {
   createdFromLocalDraft: boolean;
   liveUpdateDelayed: boolean;
 };
+
+type ResourceIntent = "save" | "publish";
 
 type AdminResourcesActionData = {
   ok: boolean;
@@ -82,9 +89,11 @@ type ResourceAdminModel = {
   setPreviewViewport: Dispatch<SetStateAction<"mobile" | "desktop">>;
   recoveryPayload: ResourceRecoveryPayload;
   resourcePreview: { error: string | null };
-  restoreDraft(payload: ResourceRecoveryPayload): void;
+  editorRevision: string;
   editing: AdminResourcesData["selected"];
   editorKey: string;
+  beginSave(intent: ResourceIntent): void;
+  saveConflict: boolean;
   recovery: DraftRecoveryController<ResourceRecoveryPayload>;
 };
 
@@ -98,6 +107,8 @@ export function useResourceAdminState(
 ): ResourceAdminModel {
   const actionData = useActionData<AdminResourcesActionData>();
   const navigation = useNavigation();
+  const location = useLocation();
+  const navigationType = useNavigationType();
   const pendingIntent = navigation.formData?.get("intent");
   const selected = loaderData.selected;
   const [document, setDocument] = useState<TiptapNode>(
@@ -160,36 +171,155 @@ export function useResourceAdminState(
       };
     }
   }, [document]);
-  const restoreDraft = useCallback((rawPayload: ResourceRecoveryPayload) => {
-    const payload = parseResourceRecoveryPayload(rawPayload);
-    setTitle(payload.title);
-    setSlug(payload.slug);
-    setCategory(payload.category);
-    setAudienceScope(payload.audienceScope);
-    setAudiencePersonIds(payload.audiencePersonIds);
-    setAcknowledgementRequired(payload.acknowledgementRequired);
-    setDocument(payload.document);
-    setExternalEmbedDraft(payload.externalEmbedDraft);
-    setDirty(true);
-  }, []);
-  const editing = creating ? null : selected;
+  // Advance the recovery scope together with the editor fields, after the
+  // pending submission has been reconciled against the previous version.
+  const [loaded, setLoaded] = useState(selected);
+  // A conflict keeps the editor on its original revision. Track which
+  // loader result we handled separately so New resource stays a user choice.
+  const lastSelection = useRef({ selected, locationKey: location.key });
+  const submitted = useRef<{
+    intent: ResourceIntent;
+    id: string;
+    revision: number;
+  } | null>(null);
+  const [conflictingSave, setConflictingSave] = useState<{
+    id: string;
+    revision: string;
+  } | null>(null);
+  const editing = creating ? null : loaded;
+  const staleCopy = !!conflictingSave && conflictingSave.id === editing?.id;
+  const saveConflict =
+    staleCopy || (!!editing && actionData?.conflict === true);
   const editorKey = editing?.versionId ?? "new";
+  const editorRevision = staleCopy
+    ? conflictingSave.revision
+    : String(editing?.revision ?? 0);
+  const restoreDraft = useCallback(
+    (rawPayload: ResourceRecoveryPayload, revision: string) => {
+      const payload = parseResourceRecoveryPayload(rawPayload);
+      // Reselecting a dirty resource preserves its old editor baseline.
+      // Compare the restored copy with the latest read of that resource.
+      if (
+        editing &&
+        selected?.id === editing.id &&
+        revision === String(selected.revision)
+      ) {
+        setLoaded(selected);
+        setConflictingSave(null);
+      } else {
+        setConflictingSave(editing ? { id: editing.id, revision } : null);
+      }
+      setTitle(payload.title);
+      setSlug(payload.slug);
+      setCategory(payload.category);
+      setAudienceScope(payload.audienceScope);
+      setAudiencePersonIds(payload.audiencePersonIds);
+      setAcknowledgementRequired(payload.acknowledgementRequired);
+      setDocument(payload.document);
+      setExternalEmbedDraft(payload.externalEmbedDraft);
+      setDirty(true);
+    },
+    [editing, selected],
+  );
   const recovery = useDraftRecovery({
     scope: {
       ...loaderData.recoveryScope,
       recordType: "resource_page",
       recordId: editing?.id ?? "new",
     },
-    serverRevision: `${editing?.revision ?? 0}:${editing?.versionId ?? "new"}`,
+    // The guarded page revision advances on every draft save and publish.
+    // The loader may already have the next author's immutable version.
+    serverRevision: editorRevision,
     payload: recoveryPayload,
     dirty,
     onRestore: restoreDraft,
     isPayloadCompatible: isResourceRecoveryPayload,
   });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Reset only when the selected resource or its authoritative version changes; routine loader object replacement must preserve local edits.
+  function beginSave(intent: ResourceIntent) {
+    submitted.current = {
+      intent,
+      id: editing?.id ?? "new",
+      revision: editing?.revision ?? 0,
+    };
+    recovery.beginSubmission();
+  }
+
   useEffect(() => {
-    setDocument(selected?.document ?? emptyResourceDocument);
+    if (navigation.state !== "idle") return;
+    const pending = submitted.current;
+    submitted.current = null;
+    const created =
+      pending?.intent === "save" &&
+      pending.id === "new" &&
+      !actionData &&
+      navigationType !== "POP" &&
+      loaderData.createdFromLocalDraft;
+    const saved =
+      pending &&
+      selected &&
+      (created ||
+        (pending.id === selected.id &&
+          (actionData?.ok || actionData?.committed) &&
+          actionData.intent === pending.intent));
+    const conflict = !!saved && selected.revision !== pending.revision + 1;
+    const continuing = saved && recovery.hasSubmissionEdits();
+    if (pending) {
+      void recovery.finishSubmission(
+        saved ? pending.id : null,
+        saved
+          ? {
+              createdRecordId: created ? selected.id : undefined,
+              revision: String(pending.revision + 1),
+            }
+          : undefined,
+      );
+    }
+    const previous = lastSelection.current;
+    if (previous.selected === selected) return;
+    lastSelection.current = { selected, locationKey: location.key };
+    // The loader selects a default library item even when the administrator
+    // just revisits the page. Only a deliberate selection or a successful
+    // creation should replace the in-progress new resource.
+    const choseResource =
+      selected &&
+      location.key !== previous.locationKey &&
+      new URLSearchParams(location.search).get("resource") === selected.id;
+    if (creating && !saved && !choseResource) return;
+    // Reselecting a resource is not permission to discard a rejected edit.
+    // Keep the original revision and editor key until explicitly resolved.
+    if (
+      !saved &&
+      editing &&
+      selected?.id === editing.id &&
+      (dirty || saveConflict) &&
+      (saveConflict ||
+        selected.revision !== editing.revision ||
+        selected.versionId !== editing.versionId)
+    ) {
+      if (!staleCopy)
+        setConflictingSave({ id: editing.id, revision: editorRevision });
+      return;
+    }
+    setLoaded(selected);
+    if (
+      !saved &&
+      !creating &&
+      selected?.id === loaded?.id &&
+      selected?.versionId === loaded?.versionId
+    )
+      return;
+    setConflictingSave(
+      conflict
+        ? { id: selected.id, revision: String(pending.revision + 1) }
+        : null,
+    );
     setCreating(!selected);
+    setPublishConfirmationOpen(false);
+    if (continuing || conflict) {
+      setDirty(true);
+      return;
+    }
+    setDocument(selected?.document ?? emptyResourceDocument);
     setAudienceScope(selected?.audienceScope ?? "all_speakers");
     setTitle(selected?.title ?? "");
     setSlug(selected?.slug ?? "");
@@ -198,33 +328,29 @@ export function useResourceAdminState(
     setAcknowledgementRequired(selected?.acknowledgementRequired ?? false);
     setExternalEmbedDraft(emptyResourceExternalEmbedDraft);
     setDirty(false);
-    setPublishConfirmationOpen(false);
-  }, [selected?.id, selected?.versionId]);
-  useEffect(() => {
-    const committed = Boolean(
-      actionData && "committed" in actionData && actionData.committed === true,
-    );
-    if (
-      actionData &&
-      (actionData.ok || committed) &&
-      "intent" in actionData &&
-      (actionData.intent === "save" || actionData.intent === "publish")
-    ) {
-      setDirty(false);
-      void recovery.markServerSaved();
-    }
-  }, [actionData, recovery.markServerSaved]);
-  useEffect(() => {
-    if (!loaderData.createdFromLocalDraft) return;
-    void clearDraftRecoveryScope({
-      ...loaderData.recoveryScope,
-      recordType: "resource_page",
-      recordId: "new",
-    });
-  }, [loaderData.createdFromLocalDraft, loaderData.recoveryScope]);
+  }, [
+    actionData,
+    creating,
+    dirty,
+    editing,
+    editorRevision,
+    saveConflict,
+    staleCopy,
+    loaderData.createdFromLocalDraft,
+    loaded,
+    location.key,
+    location.search,
+    navigation.state,
+    navigationType,
+    recovery.finishSubmission,
+    recovery.hasSubmissionEdits,
+    selected,
+  ]);
   return {
     loaderData,
     actionData,
+    beginSave,
+    saveConflict,
     navigation,
     pendingIntent,
     selected,
@@ -254,7 +380,7 @@ export function useResourceAdminState(
     setPreviewViewport,
     recoveryPayload,
     resourcePreview,
-    restoreDraft,
+    editorRevision,
     editing,
     editorKey,
     recovery,

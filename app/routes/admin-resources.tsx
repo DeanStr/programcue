@@ -172,5 +172,11 @@ export async function action({ request, context }: Route.ActionArgs) {
 export { readResourceAttachmentCompletion } from "~/components/admin-resources-workspace";
 
 export default function AdminResources({ loaderData }: Route.ComponentProps) {
-  return <AdminResourcesWorkspace loaderData={loaderData} />;
+  const { eventId, personId } = loaderData.recoveryScope;
+  return (
+    <AdminResourcesWorkspace
+      key={JSON.stringify([eventId, personId])}
+      loaderData={loaderData}
+    />
+  );
 }
